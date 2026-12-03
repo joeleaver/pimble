@@ -101,9 +101,9 @@ jkbase (read the lock of the cargo workspace that contains `source`, walking up 
 The repo has a second git remote, `jkbase` (`jkbase repo connect`, added 2026-09-15; the
 push token lives only in `.git/config`, nothing tracked). The platform builds whatever
 lands on its `main` branch, and that name is fixed on the platform side, while this repo
-ships `master` (work lands on `develop`; CLAUDE.md, "CI"). Deploy only from `master` at a
-promoted commit. The remote's push refspec is set to `HEAD:refs/heads/main`, so
-from any branch:
+ships `master` (work lands on `develop`; CLAUDE.md, "CI"). The remote's push refspec is
+set to `HEAD:refs/heads/main`, so it deploys whatever is checked out; deploy only from the
+`master` checkout at a promoted commit:
 
 ```bash
 git push jkbase          # pushes the current HEAD to the platform's main: build + deploy
@@ -134,9 +134,10 @@ sed -i '0,/^version = "/s/^version = ".*"/version = "X.Y.Z"/' Cargo.toml web/Car
 cargo check --workspace && (cd web && cargo check --target wasm32-unknown-unknown)   # refreshes both locks
 git commit -am "Release X.Y.Z" && git push -u origin HEAD
 gh pr create --base develop --title "Release X.Y.Z"   # merge it once the per-PR tier is green
-# when the landing run of that merge on develop has passed:
-git fetch origin && git push origin <merge sha>:master    # promotion: a fast-forward only
-git tag vX.Y.Z <merge sha> && git push origin vX.Y.Z
+# when a landing run on develop has passed on the merge, or on a later develop commit if a
+# newer push cancelled the merge's own run (promote that commit: it contains the bump):
+git fetch origin && git push origin <green sha>:master    # promotion: a fast-forward only
+git tag vX.Y.Z <green sha> && git push origin vX.Y.Z
 gh run list --workflow Release --limit 1          # about 13 minutes
 # the deploy, from the master checkout brought up to the promoted commit:
 git merge --ff-only origin/master && git push jkbase

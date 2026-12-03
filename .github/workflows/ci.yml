@@ -228,3 +228,10 @@ jobs:
           export PIMBLE_CLOUD_REQUIRED=1
           # shellcheck disable=SC2086 # ARGS is a list of words.
           cargo test --release $ARGS
+
+      # This test scans the sources of every crate (test servers must not use
+      # the real config or data directories), so any change it might see runs
+      # it, whichever crates the scope names.
+      - name: cargo test the test-isolation scan
+        if: steps.scope.outputs.args != '' && steps.scope.outputs.args != '--workspace'
+        run: cargo test --release -p pimble-server --test test_isolation

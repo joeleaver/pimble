@@ -20,6 +20,17 @@ import sys
 # Paths no Rust test reads. `web/` has its own job (check and wasm tests).
 NO_RUST_TESTS = ("docs/", "site/", "web/", "diagnostics/", "tools/")
 
+# Tests that use another crate without a Cargo dependency on it, so cargo
+# metadata cannot see the edge: crate -> the crates its tests use. Add a line
+# whenever a test reads another crate's files or runs its binary.
+#
+# pimble-server's sharing tests (tests/share.rs, tests/vault_link.rs) run the
+# pimble-cloud binary and read its schema.rhype.
+TEST_USES = {"pimble-server": {"pimble-cloud"}}
+
+# pimble-server's tests/test_isolation.rs scans the sources of every crate, so
+# any change under crates/ runs it (the workflow's own step, not this scope).
+
 
 def changed_files(base, head):
     out = subprocess.run(
@@ -43,6 +54,8 @@ def workspace():
         manifest_dir = p["manifest_path"].rsplit("/", 1)[0]
         dirs[p["name"]] = manifest_dir[len(root):] + "/"
         deps[p["name"]] = {d["name"] for d in p["dependencies"] if d["name"] in names}
+    for name, used in TEST_USES.items():
+        deps.setdefault(name, set()).update(used)
     return dirs, deps
 
 
@@ -50,6 +63,8 @@ def scope(files, dirs, deps):
     """None for the whole workspace, else the set of crates to test."""
     touched = set()
     for f in files:
+        # No crate includes a Markdown file (no `include_str!` of a README for
+        # its docs); one that starts to must come out of this rule.
         if f.endswith(".md") or f.startswith(NO_RUST_TESTS):
             continue
         owner = max((n for n, d in dirs.items() if f.startswith(d)),

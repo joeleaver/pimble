@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_scope import scope  # noqa: E402
+from test_scope import TEST_USES, scope  # noqa: E402
 
 DIRS = {
     "core": "crates/core/",
@@ -44,6 +44,17 @@ class ScopeTest(unittest.TestCase):
         for f in ["Cargo.lock", "Cargo.toml", "assets/fonts/x.ttf", "plugins/a/guide.json",
                   ".github/workflows/ci.yml", "scripts/ci/test_scope.py"]:
             self.assertIsNone(scope(["crates/app/src/x.rs", f], DIRS, DEPS), f)
+
+    def test_edges_only_tests_see_count(self):
+        # The real table, on the real names: a change to pimble-cloud tests
+        # pimble-server, whose sharing tests run pimble-cloud.
+        dirs = {"pimble-cloud": "crates/pimble-cloud/", "pimble-server": "crates/pimble-server/",
+                "pimble-cli": "crates/pimble-cli/"}
+        deps = {"pimble-cloud": {"pimble-server"}, "pimble-server": set(), "pimble-cli": {"pimble-server"}}
+        for name, used in TEST_USES.items():
+            deps[name] |= used
+        self.assertEqual(scope(["crates/pimble-cloud/schema.rhype"], dirs, deps),
+                         {"pimble-cloud", "pimble-server", "pimble-cli"})
 
 
 if __name__ == "__main__":
