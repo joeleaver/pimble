@@ -744,7 +744,7 @@ check (web, wasm)` (the browser workspace, checked and tested in wasm) and `carg
 | Tier | When | What runs | Time |
 | --- | --- | --- | --- |
 | Per PR | a pull request into `develop` | all three jobs; `cargo test` only for the crates the PR changes and every crate depending on them (`scripts/ci/test_scope.py`; a file outside every crate, such as `Cargo.lock`, `assets/` or a workflow, runs the whole workspace; docs, `site/` and `web/` run none) | minutes for most PRs |
-| Per landing | every push to `develop`, and a pull request into `master` | all three jobs, `cargo test --workspace --release`, then `landing`, green only when all three passed; a newer push cancels a run still going | about 25-40 minutes |
+| Per landing | every push to `develop`, and a pull request into `master` | all three jobs, `cargo test --workspace --release`, then the `landing` commit status, green only when all three passed; a newer push cancels a run still going | about 25-40 minutes |
 | Per release | a `v*` tag on `master` | `release.yml`: the Linux and Windows packages and the signed plugin library, then the GitHub release | about 15 minutes |
 
 - **Landing.** Branch from `develop`, open a pull request into it, have it reviewed
@@ -755,7 +755,7 @@ check (web, wasm)` (the browser workspace, checked and tested in wasm) and `carg
 - **Watching `develop` and promoting** belong to the master session. Promotion
   fast-forwards `master` to a `develop` commit whose landing run passed:
   `git push origin <sha>:master` (it fails unless it is a fast-forward, and branch
-  protection refuses a commit without a passing `landing` check from GitHub Actions,
+  protection refuses a commit without a `landing` commit status from GitHub Actions,
   which only a full run posts: a pull request into `develop` reports `cargo test` for
   its scoped tests, so that name proves nothing about the whole suite). Promote
   whenever `develop` is green and has something worth shipping, and always before a
