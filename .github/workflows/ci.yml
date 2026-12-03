@@ -235,3 +235,41 @@ jobs:
       - name: cargo test the test-isolation scan
         if: steps.scope.outputs.args != '' && steps.scope.outputs.args != '--workspace'
         run: cargo test --release -p pimble-server --test test_isolation
+
+  # The landing status: green only when a full run (the whole workspace's
+  # tests, never a pull request into develop's scoped ones) passed every job.
+  # master's branch protection requires the `landing` commit status from
+  # GitHub Actions, so a commit that only had the per-PR tier cannot be
+  # promoted, whatever its other checks say. It is a status this job posts,
+  # not the job's own check run: a job skipped on a pull request into develop
+  # still leaves a check run, and GitHub counts a skipped required check as
+  # passing. A pull request into develop gets no `landing` status at all.
+  # `always()` because a job skipped after a failure would otherwise count as
+  # passing here too; a cancelled run posts nothing.
+  landing:
+    name: post landing status
+    needs: [check, web, test]
+    if: always() && (github.event_name != 'pull_request' || github.base_ref == 'master')
+    runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
+    steps:
+      - name: Post the landing status
+        if: needs.check.result != 'cancelled' && needs.web.result != 'cancelled' && needs.test.result != 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # The commit tested: a pull request's head, else the pushed commit.
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.web.result }} ${{ needs.test.result }}
+        run: |
+          echo "check, web, test: $RESULTS"
+          if [ "$RESULTS" = "success success success" ]; then
+            state=success; text="The whole suite passed"
+          else
+            state=failure; text="A full-suite job did not pass"
+          fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$state" -f context=landing \
+            -f description="$text" -f target_url="$RUN_URL" > /dev/null
+          [ "$state" = success ]
