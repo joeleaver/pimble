@@ -235,3 +235,22 @@ jobs:
       - name: cargo test the test-isolation scan
         if: steps.scope.outputs.args != '' && steps.scope.outputs.args != '--workspace'
         run: cargo test --release -p pimble-server --test test_isolation
+
+  # The landing check: green only when a full run (the whole workspace's
+  # tests, never a pull request into develop's scoped ones) passed every job.
+  # master's branch protection requires it from GitHub Actions, so a commit
+  # that only had the per-PR tier cannot be promoted, whatever its other
+  # checks say. `always()` because a job skipped after a failure would
+  # otherwise count as passing.
+  landing:
+    name: landing
+    needs: [check, web, test]
+    if: always() && (github.event_name != 'pull_request' || github.base_ref == 'master')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every full-suite job passed
+        env:
+          RESULTS: ${{ needs.check.result }} ${{ needs.web.result }} ${{ needs.test.result }}
+        run: |
+          echo "check, web, test: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
