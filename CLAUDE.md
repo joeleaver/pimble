@@ -730,8 +730,8 @@ the discovery file's per-session token is required).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push to `master` and on pull requests: `check` (workspace check, the one-path check), `web` (the wasm app and its tests) and `test` (`cargo test --workspace --release` against a built rhypedb-server). A run takes about 25–40 minutes.
+`.github/workflows/ci.yml` runs on every push to `master` and on pull requests. `check` runs the workspace check and the one-path check, `web` builds and tests the wasm app, and `test` runs `cargo test --workspace --release` against a built rhypedb-server. A run takes about 25–40 minutes.
 
-- **How work lands:** usually straight to `master`, with no PR. The author runs the full test suite once on the final head before pushing (`~/.claude/rules/rust-test-cadence.md`, "everywhere else"); CI then confirms it.
-- **Per release:** `release.yml` builds the Linux and Windows packages on a `v*` tag.
+- **How work lands:** mostly straight to `master`, with no PR. The author runs the full test suite once, on the final head, before pushing (`~/.claude/rules/rust-test-cadence.md`, "everywhere else"); CI then confirms it.
+- **Per release:** a version push comes with a desktop release (see the rule above and `docs/DEPLOY.md`). `release.yml` builds the Linux and Windows packages and the signed plugin library on a `v*` tag, and the server deploy is a `git push jkbase`.
 - Global rules: `~/.claude/rules/git-autonomy.md`, `batched-ci.md`.
