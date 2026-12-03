@@ -1,9 +1,25 @@
 name: CI
 
+# Three tiers (CLAUDE.md "CI"). A pull request into `develop` runs the
+# per-PR tier: the checks, the web job, and the tests of the crates it
+# changes and of every crate that depends on them (scripts/ci/test_scope.py).
+# Every push to `develop` runs the per-landing tier: the same jobs with the
+# whole workspace's tests; a newer push cancels a run still going, so a burst
+# of merges is tested once. `master` only moves by promotion, a fast-forward
+# to a `develop` commit whose landing run passed, so nothing runs for it
+# again. A pull request into `master` (an urgent fix) runs the landing tier
+# itself. The release tier (Windows, the packages, the plugin library) is
+# release.yml, on a `v*` tag.
 on:
   push:
-    branches: [master, main]
+    branches: [develop]
   pull_request:
+    branches: [develop, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,6 +32,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: Test the per-PR test scope
+        run: python3 scripts/ci/test_scope_test.py
 
       - name: Install system dependencies
         # A runner whose apt hangs fails here, not six hours later (2026-11-26).
@@ -116,8 +135,33 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The per-PR scope diffs the pull request against its base.
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # The whole workspace, except for a pull request into `develop`, which
+      # tests what it changes (scripts/ci/test_scope.py). An empty scope
+      # (docs, the site, web/) runs no Rust tests here.
+      - name: Decide which tests run
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ] && [ "$BASE_REF" = develop ]; then
+            args="$(python3 scripts/ci/test_scope.py "$BASE_SHA" HEAD)"
+          else
+            args="--workspace"
+          fi
+          echo "Testing: ${args:-nothing}"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
+        if: steps.scope.outputs.args != ''
         # A runner whose apt hangs fails here, not six hours later (2026-11-26).
         timeout-minutes: 15
         run: |
@@ -128,10 +172,8 @@ jobs:
             libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev \
             libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Cache cargo
+        if: steps.scope.outputs.args != ''
         uses: Swatinem/rust-cache@v2
 
       # The accounts service's integration tests (and the sharing tests that
@@ -141,6 +183,7 @@ jobs:
       # protocol must match the client's), once per revision, without the
       # ONNX embedder (the accounts schema has no @vectorize field).
       - name: Find the rhypedb revision Cargo.lock pins
+        if: steps.scope.outputs.args != ''
         id: rhypedb
         run: |
           rev="$(grep -A2 '^name = "rhypedb-client"$' Cargo.lock | grep -oE '#[0-9a-f]{40}' | head -1 | tr -d '#')"
@@ -151,6 +194,7 @@ jobs:
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
 
       - name: Cache rhypedb-server
+        if: steps.scope.outputs.args != ''
         id: rhypedb-cache
         uses: actions/cache@v4
         with:
@@ -158,7 +202,7 @@ jobs:
           key: rhypedb-server-${{ runner.os }}-${{ steps.rhypedb.outputs.rev }}
 
       - name: Build rhypedb-server
-        if: steps.rhypedb-cache.outputs.cache-hit != 'true'
+        if: steps.scope.outputs.args != '' && steps.rhypedb-cache.outputs.cache-hit != 'true'
         env:
           REV: ${{ steps.rhypedb.outputs.rev }}
         run: |
@@ -174,9 +218,20 @@ jobs:
       # the pimble-cloud binary the sharing tests run (built into
       # target/release by this same command, for pimble-cloud's own
       # integration tests).
-      - name: cargo test --workspace --release
+      - name: cargo test --release
+        if: steps.scope.outputs.args != ''
+        env:
+          ARGS: ${{ steps.scope.outputs.args }}
         run: |
           export RHYPEDB_SERVER_BIN="$HOME/rhypedb-server/rhypedb-server"
           export RHYPEDB_SERVER_REQUIRED=1
           export PIMBLE_CLOUD_REQUIRED=1
-          cargo test --workspace --release
+          # shellcheck disable=SC2086 # ARGS is a list of words.
+          cargo test --release $ARGS
+
+      # This test scans the sources of every crate (test servers must not use
+      # the real config or data directories), so any change it might see runs
+      # it, whichever crates the scope names.
+      - name: cargo test the test-isolation scan
+        if: steps.scope.outputs.args != '' && steps.scope.outputs.args != '--workspace'
+        run: cargo test --release -p pimble-server --test test_isolation

@@ -40,7 +40,11 @@ Pimble is an **offline-first personal information manager**:
   device interprets another's edits. A feature that seems to need one has the wrong design;
   say so and stop (Joe, 2026-09-17, after the phase 2b share mirror was built and rejected).
 - One way to write node content. If a second path appears, one of them is a bug.
-- Every time a version is pushed (a deploy, or a push of `master` that changes what ships),
+- Work lands on `develop` through reviewed pull requests, and `master` moves only by
+  promotion (see "CI" at the end). Nobody pushes to `develop` or `master` directly; the
+  one branch push is a promotion, a fast-forward of `master` (a release adds its tag and the
+  deploy, `docs/DEPLOY.md`).
+- Every time a version is promoted (a deploy, or a promotion of `master` that changes what ships),
   cut a desktop release too: bump the workspace version, tag `v<version>` on `master`, push
   the tag, check the Release run and the download page (`docs/DEPLOY.md`, "A desktop
   release with every version").
@@ -727,3 +731,38 @@ the discovery file's per-session token is required).
   content's rich-text schema, the store document uses `yrs` directly (Maps and Arrays)
 - `jsonrpsee` 0.24
 - `rhypedb-engine`/`-schema`/`-query`/`-embed` (git master) for `pimble-search`; `semantic` turns on the code paths, `onnx-download` or `onnx-dynamic` picks the ONNX link mode
+
+## CI
+
+Work lands on `develop`; `master` is what ships (`~/.claude/rules/batched-ci.md`). GitHub's
+default branch is `develop`, so pull requests and new worktrees start from it.
+`.github/workflows/ci.yml` has three jobs, `cargo check` (the workspace with all targets,
+the plugin index tool, the one-path check, the test-scope script's own tests), `cargo
+check (web, wasm)` (the browser workspace, checked and tested in wasm) and `cargo test`
+(`--release`, against a built rhypedb-server and the pimble-cloud binary).
+
+| Tier | When | What runs | Time |
+| --- | --- | --- | --- |
+| Per PR | a pull request into `develop` | all three jobs; `cargo test` only for the crates the PR changes and every crate depending on them (`scripts/ci/test_scope.py`; a file outside every crate, such as `Cargo.lock`, `assets/` or a workflow, runs the whole workspace; docs, `site/` and `web/` run none) | minutes for most PRs |
+| Per landing | every push to `develop`, and a pull request into `master` | all three jobs, `cargo test --workspace --release`; a newer push cancels a run still going | about 25-40 minutes |
+| Per release | a `v*` tag on `master` | `release.yml`: the Linux and Windows packages and the signed plugin library, then the GitHub release | about 15 minutes |
+
+- **Landing.** Branch from `develop`, open a pull request into it, have it reviewed
+  (`~/.claude/rules/git-autonomy.md`), and merge it when the per-PR tier is green. The
+  author's CI watch ends at that merge. Before merging, run locally what CI does not:
+  `cargo check`, and the tests of what you changed (`rust-test-cadence.md`); never the
+  whole suite.
+- **Watching `develop` and promoting** belong to the master session. Promotion
+  fast-forwards `master` to a `develop` commit whose landing run passed:
+  `git push origin <sha>:master` (it fails unless it is a fast-forward, and branch
+  protection refuses a commit without passing `cargo check` and `cargo test`). Promote
+  whenever `develop` is green and has something worth shipping, and always before a
+  release.
+- **A red `develop` stops the line.** Find the merge that broke it, revert it at once
+  through a pull request (`git revert -m 1 <merge>`), and send the failure to its author,
+  who fixes it in a new pull request. No fixing forward while others merge on top.
+- **An urgent fix for what is live** goes through `develop` and promotion too. If `develop`
+  cannot be promoted in time, open the pull request against `master` (it runs the landing
+  tier itself), merge it when green, then merge `master` back into `develop`.
+- **A release** is a version bump landed and promoted like any change, then the tag and
+  the deploy from `master` (`docs/DEPLOY.md`, "A desktop release with every version").
