@@ -727,3 +727,11 @@ the discovery file's per-session token is required).
   content's rich-text schema, the store document uses `yrs` directly (Maps and Arrays)
 - `jsonrpsee` 0.24
 - `rhypedb-engine`/`-schema`/`-query`/`-embed` (git master) for `pimble-search`; `semantic` turns on the code paths, `onnx-download` or `onnx-dynamic` picks the ONNX link mode
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push to `master` and on pull requests: `check` (workspace check, the one-path check), `web` (the wasm app and its tests) and `test` (`cargo test --workspace --release` against a built rhypedb-server). A run takes about 25–40 minutes.
+
+- **How work lands:** usually straight to `master`, with no PR. The author runs the full test suite once on the final head before pushing (`~/.claude/rules/rust-test-cadence.md`, "everywhere else"); CI then confirms it.
+- **Per release:** `release.yml` builds the Linux and Windows packages on a `v*` tag.
+- Global rules: `~/.claude/rules/git-autonomy.md`, `batched-ci.md`.
