@@ -42,7 +42,8 @@ Pimble is an **offline-first personal information manager**:
 - One way to write node content. If a second path appears, one of them is a bug.
 - Work lands on `develop` through reviewed pull requests, and `master` moves only by
   promotion (see "CI" at the end). Nobody pushes to `develop` or `master` directly; the
-  one push is a promotion, a fast-forward of `master`.
+  one branch push is a promotion, a fast-forward of `master` (a release adds its tag and the
+  deploy, `docs/DEPLOY.md`).
 - Every time a version is promoted (a deploy, or a promotion of `master` that changes what ships),
   cut a desktop release too: bump the workspace version, tag `v<version>` on `master`, push
   the tag, check the Release run and the download page (`docs/DEPLOY.md`, "A desktop

@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_scope import TEST_USES, scope  # noqa: E402
+from test_scope import TEST_USES, scope, with_test_uses  # noqa: E402
 
 DIRS = {
     "core": "crates/core/",
@@ -51,10 +51,13 @@ class ScopeTest(unittest.TestCase):
         dirs = {"pimble-cloud": "crates/pimble-cloud/", "pimble-server": "crates/pimble-server/",
                 "pimble-cli": "crates/pimble-cli/"}
         deps = {"pimble-cloud": {"pimble-server"}, "pimble-server": set(), "pimble-cli": {"pimble-server"}}
-        for name, used in TEST_USES.items():
-            deps[name] |= used
+        deps = with_test_uses(deps, TEST_USES)
         self.assertEqual(scope(["crates/pimble-cloud/schema.rhype"], dirs, deps),
                          {"pimble-cloud", "pimble-server", "pimble-cli"})
+
+    def test_a_test_use_naming_no_crate_stops_the_run(self):
+        with self.assertRaises(SystemExit):
+            with_test_uses({"a": set()}, {"a": {"gone"}})
 
 
 if __name__ == "__main__":

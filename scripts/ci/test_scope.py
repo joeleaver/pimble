@@ -54,9 +54,17 @@ def workspace():
         manifest_dir = p["manifest_path"].rsplit("/", 1)[0]
         dirs[p["name"]] = manifest_dir[len(root):] + "/"
         deps[p["name"]] = {d["name"] for d in p["dependencies"] if d["name"] in names}
-    for name, used in TEST_USES.items():
-        deps.setdefault(name, set()).update(used)
-    return dirs, deps
+    return dirs, with_test_uses(deps, TEST_USES)
+
+
+def with_test_uses(deps, uses):
+    """`deps` with the edges only tests see added; every name must be a crate."""
+    for name, used in uses.items():
+        unknown = ({name} | used) - deps.keys()
+        if unknown:
+            raise SystemExit(f"test_scope.py: TEST_USES names no crate called {sorted(unknown)}")
+        deps[name] = deps[name] | used
+    return deps
 
 
 def scope(files, dirs, deps):
