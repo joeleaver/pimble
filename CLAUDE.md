@@ -755,8 +755,9 @@ check (web, wasm)` (the browser workspace, checked and tested in wasm) and `carg
 - **Watching `develop` and promoting** belong to the master session. Promotion
   fast-forwards `master` to a `develop` commit whose landing run passed:
   `git push origin <sha>:master` (it fails unless it is a fast-forward, and branch
-  protection refuses a commit without a `landing` commit status from GitHub Actions,
-  which only a full run posts: a pull request into `develop` reports `cargo test` for
+  protection refuses a commit without a passing `landing` commit status from GitHub
+  Actions, which only a full run posts (a push to `develop`, a pull request into
+  `master`, or a manual dispatch of CI): a pull request into `develop` reports `cargo test` for
   its scoped tests, so that name proves nothing about the whole suite). Promote
   whenever `develop` is green and has something worth shipping, and always before a
   release.
