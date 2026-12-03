@@ -100,8 +100,9 @@ jkbase (read the lock of the cargo workspace that contains `source`, walking up 
 
 The repo has a second git remote, `jkbase` (`jkbase repo connect`, added 2026-09-15; the
 push token lives only in `.git/config`, nothing tracked). The platform builds whatever
-lands on its `main` branch, and that name is fixed on the platform side, while this repo's
-default branch is `master`. The remote's push refspec is set to `HEAD:refs/heads/main`, so
+lands on its `main` branch, and that name is fixed on the platform side, while this repo
+ships `master` (work lands on `develop`; CLAUDE.md, "CI"). Deploy only from `master` at a
+promoted commit. The remote's push refspec is set to `HEAD:refs/heads/main`, so
 from any branch:
 
 ```bash
@@ -120,18 +121,25 @@ needs the remote, run `jkbase repo connect` there and set the same refspec:
 
 ## A desktop release with every version
 
-Every time a version is pushed (a production deploy, or any push of `master` that changes
-what ships), the desktop builds are updated too (Joe, 2026-09-17): the download page must
-never offer a client older than the service it talks to. On 2026-09-17 it was offering
-v0.1.0, ten commits behind production and without the account UI.
+Every time a version is promoted (a production deploy, or any promotion of `master` that
+changes what ships), the desktop builds are updated too (Joe, 2026-09-17): the download
+page must never offer a client older than the service it talks to. On 2026-09-17 it was
+offering v0.1.0, ten commits behind production and without the account UI. Work lands on
+`develop` and reaches `master` only by promotion (CLAUDE.md, "CI"), so a release is a
+version bump landed like any change:
 
 ```bash
-# on master, with the change that ships already committed
+# in a worktree branched from develop, with the change that ships already landed
 sed -i '0,/^version = "/s/^version = ".*"/version = "X.Y.Z"/' Cargo.toml web/Cargo.toml
 cargo check --workspace && (cd web && cargo check --target wasm32-unknown-unknown)   # refreshes both locks
-git commit -am "Release X.Y.Z" && git push origin master
-git tag vX.Y.Z && git push origin vX.Y.Z
+git commit -am "Release X.Y.Z" && git push -u origin HEAD
+gh pr create --base develop --title "Release X.Y.Z"   # merge it once the per-PR tier is green
+# when the landing run of that merge on develop has passed:
+git fetch origin && git push origin <merge sha>:master    # promotion: a fast-forward only
+git tag vX.Y.Z <merge sha> && git push origin vX.Y.Z
 gh run list --workflow Release --limit 1          # about 13 minutes
+# the deploy, from the master checkout brought up to the promoted commit:
+git merge --ff-only origin/master && git push jkbase
 ```
 
 `.github/workflows/release.yml` builds the packages and creates the GitHub release; the
