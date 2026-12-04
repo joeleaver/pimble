@@ -1,5 +1,17 @@
 # Next session: start here
 
+**2026-12-04: 0.35.0 cut.**
+- The first release through `develop` and promotion (CLAUDE.md "CI"): PRs #5 and #6 set up
+  the tiers and the `landing` status that `master` requires; nothing else in the product
+  changed since 0.34.4 except rinch.
+- rinch moves from `68e23c0a` to `main` `578b6b8a` (203 commits), for its memory work: the
+  COLR painter's cap (#3151), softbuffer remaking a surface that shrank to a quarter of its
+  peak, parley at half the bytes per character, style sharing pruned when a document frees
+  half its nodes, text leaves out of Taffy, `BaseStyles::Off` (#3191), and the Markdown
+  writer fixes (#3198). The parley fork moves with it (`909eb3bf` to `3f0748fb`).
+- The web lock was moved by editing the two shas only: `cargo update -p rinch` there
+  re-resolved `ahash`'s and `password-hash`'s `getrandom` again (see 0.34.2).
+
 **2026-11-27: 0.34.4 cut.**
 - In 0.34.4 (branch `claude/claude-config-detect-5ccd8f`, merged as `5006e1c`): "Add to
   Claude" finds every Claude install (`crates/pimble-app/src/agents/locations.rs`) and
