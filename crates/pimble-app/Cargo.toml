@@ -126,6 +126,10 @@ wasm-bindgen = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# rinch's headless harness, for tests that mount a view (`app/tree_row_tests.rs`).
+rinch = { git = "https://github.com/joeleaver/rinch.git", branch = "main", default-features = false, features = [
+    "testing",
+] }
 
 [features]
 # `native` is the desktop app: the embedded server, the tokio backend thread,

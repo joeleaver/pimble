@@ -18,10 +18,6 @@ thread_local! {
     /// The explorer tree's state, for the View menu's "Focus Explorer",
     /// built before the tree is.
     pub(super) static TREE_STATE: Cell<Option<UseTreeReturn>> = const { Cell::new(None) };
-    /// Each tree row's rename box, by tree value, for `start_rename` to give
-    /// the keyboard to. A handle and not an id: `request_focus` is the
-    /// desktop runtime's alone, and a browser needs the element's own focus.
-    pub(super) static RENAME_INPUTS: RefCell<std::collections::HashMap<String, NodeHandle>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// Give the explorer the keyboard (View > "Focus Explorer"): its cursor row,
@@ -113,11 +109,8 @@ pub(crate) fn start_rename(store: AppStore, tree_state: UseTreeReturn, value: &s
         }
         false
     });
-    // A moment later: the box is shown by an effect of `renaming_node`, and
-    // a browser will not focus it while it is still `display: none`.
-    if let Some(input) = RENAME_INPUTS.with(|inputs| inputs.borrow().get(value).cloned()) {
-        let _ = set_timeout(0, move || input.focus());
-    }
+    // The row of `value` builds its rename box now that `renaming_node`
+    // names it, and gives the box the keyboard (`tree_row::rename_box`).
     true
 }
 
