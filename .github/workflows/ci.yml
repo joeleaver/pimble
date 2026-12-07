@@ -48,7 +48,10 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
                      /etc/apt/sources.list.d/google-chrome*.sources
           sudo apt-get update
-          sudo apt-get install -y \
+          # Only what the build links against: libmpv-dev's recommends alone
+          # are 300+ packages (yt-dlp, speech data, video drivers), and a slow
+          # mirror timed this step out three runs in a row (2026-12-07).
+          sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev \
             libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
 
@@ -168,7 +171,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
                      /etc/apt/sources.list.d/google-chrome*.sources
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev \
             libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
 
