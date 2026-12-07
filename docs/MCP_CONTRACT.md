@@ -840,8 +840,122 @@ assistant:
    - a table in the LLM's Markdown is refused with its line, nothing written;
    - the same on Windows: the config, no console window, the server handoff.
 
+## One MCP for every agent, over HTTP on this computer (proposed 2026-12-07)
+
+Status: proposed by the PM, 2026-12-07, from Joe's request of that day ("one MCP served over
+HTTP on a local port, cross-platform"). **Not approved, not built.** The choices marked
+**[Joe]** are his; each has a recommendation.
+
+### Why
+
+Every chat launches its own `pimble-mcp` over stdio, and each process holds its own copy of
+every document it has read. Measured 2026-12-07 on Joe's machine: 36 processes, 511 MB in
+all, 7 to 46 MB each (the large ones hold documents). Most of them act for the same agent
+(one Claude setup, one key), so they hold the same documents many times over.
+
+### The shape
+
+1. **One tool host per computer: the process that runs the Pimble server.** That is the app
+   whenever it runs (it hosts whenever it can, "Which server it talks to" item 5), or the
+   `pimble-mcp` that started the server when the app is closed. The host serves MCP's
+   Streamable HTTP transport (spec 2025-06-18 and later; `rmcp`'s
+   `transport-streamable-http-server`, the crate the tools already use) **at `/mcp` on the
+   server's own address**, `http://127.0.0.1:7462/mcp` (`PIMBLE_APP_ADDR` moves it with the
+   server). **[Joe] Recommended over a port of its own:** the address already has a rule for
+   who answers on it, a handover moves MCP with the server, and there is one port to
+   firewall and document. The cost is that the tool code (`pimble-mcp`'s tools) is linked
+   into the `pimble` binary too.
+2. **The tools stay one code base.** `crates/pimble-mcp` becomes a library (the tools, the
+   handler, the session store) plus its binary. `pimble-server` gains no dependency on it:
+   the server takes an optional extra HTTP service for one path (a `ServerConfig` field
+   holding a tower service), and the app and `pimble-mcp` both hand it the MCP service. The
+   browser's worker server serves no HTTP and gets none.
+3. **Behind the server's own edge** (`auth.rs`), in this order, for `/mcp`:
+   - `Host` must name loopback at the server's port (`127.0.0.1:<port>`, `localhost:<port>`,
+     `[::1]:<port>`), else 421 with a sentence: this is the DNS-rebinding check the MCP spec
+     asks for. **[Joe] Recommended for every request to a loopback server, the WebSocket
+     too**; native clients always send the host they dialed, so nothing that works today stops.
+   - Any `Origin` header is refused (403), as today for the embedded server.
+   - A bearer token is required: no credential is 401 with `WWW-Authenticate: Bearer`, and
+     the sentence "Pimble's MCP needs an agent key: in Pimble, Account > AI Agents...".
+     **[Joe] The token is the agent's key** (`pmbl_agent_<id>_<secret>`, sent as
+     `Authorization: Bearer`), judged by the same `AgentRegistry` as today: an unknown or
+     removed key is 401, and the agent's grants reach exactly what they reach over stdio.
+     Recommended over the "token of its own" this contract's "Later" first named (written
+     before agents existed): a single MCP token file would be an unscoped credential, which
+     Joe's decision of 2026-10-20 ("no unrestricted agent, no key no access") rules out, and
+     agents already are the scoped, revocable, per-app token. No new file is made. The
+     server's static `server-token` and `Service` (no credential) are never accepted on `/mcp`.
+   - The server refuses to bind `/mcp` anywhere but loopback, whatever `--addr` says: a
+     hosted server or a relay face never serves it. **[Joe] Nothing about this is reachable
+     beyond loopback**; remote agents stay deferred (docs/AGENTS_CONTRACT.md section 9).
+4. **Sessions and the cache.** Each MCP client gets its own session (`Mcp-Session-Id`, rmcp's
+   stateful mode): its own handler, with what is per chat today (`last_store`, which store
+   an unscoped search ranks first). **[Joe] Sessions of the same agent share one
+   `pimble_api::Pimble`**, so a document is held once per agent however many chats read it;
+   **sessions of different agents never share one** (an agent's API holds what its grants
+   reached, and a reader must not see what an editor agent read). Each agent's API connects
+   to the server over loopback with that agent's key, as `pimble-mcp` does today, so the
+   server's `Reach` keeps judging every call and edits keep their `agent:<id>` attribution.
+   Presence is the agent's, as now. An agent's API is dropped ten minutes after its last
+   session ends, and at once when its key stops working (removed or replaced): its sessions
+   end with the removed-agent sentence. Limits: 64 sessions per agent, a session idle for
+   an hour is closed (the client starts a new one, below).
+5. **When the server moves or stops.** Sessions live in the host process. When it hands over
+   or exits, the next host does not know them and answers 404 for their id; the spec has
+   the client start a new session then, which costs nothing here (nothing in a session is
+   worth keeping beyond `last_store`). Whether Claude Code and Claude Desktop really
+   re-initialize on that 404 is checked when this is built, and the stdio bridge (item 7)
+   does it for its client itself.
+6. **When nothing runs.** An HTTP client can not start a program: with neither the app nor
+   any `pimble-mcp` running, `127.0.0.1:7462` refuses the connection and the client marks
+   the server failed. Two ways to live with that, both offered (item 8):
+   - the client launches the stdio `pimble-mcp` (item 7), which starts the server as today;
+   - or the client speaks HTTP directly, and the person keeps Pimble running (the tray,
+     since 0.31.0). Cheapest, but chats opened while Pimble is closed have no Pimble tools
+     until it runs and the client reconnects (Claude Code: `/mcp`, reconnect).
+7. **stdio stays, as a bridge.** **[Joe] Recommended: `pimble-mcp` over stdio becomes a pipe
+   to the host's `/mcp`**, not a second tool host. It joins or starts the server by the rule
+   in "Which server it talks to" (unchanged), then forwards each JSON-RPC line from stdin as
+   a POST with its agent key and writes the answers (JSON or SSE events) to stdout. It keeps
+   the client's `initialize` and replays it when the host changes (item 5), so its client
+   never sees the move; a call made in the gap waits up to 10 s, as today. A bridge holds no
+   documents; the target is under 5 MB resident each (measured when built, and written
+   here). When this bridge started the server, it is also the host, serving every other
+   agent's HTTP sessions until it exits; the next bridge or the app then takes over by the
+   same rule. Alternative: stdio unchanged (each process its own host and cache), which
+   keeps today's memory for every stdio client.
+8. **Client setup** (docs/AGENTS_CONTRACT.md section 6 writes these; each format is checked
+   against the client's current docs when built, and recorded there):
+
+   | Client | Linux, macOS, Windows | Entry |
+   | --- | --- | --- |
+   | Claude Code (`claude`, the app's Code tab) | `~/.claude.json` (Windows `%USERPROFILE%\.claude.json`) | `{"type": "http", "url": "http://127.0.0.1:7462/mcp", "headers": {"Authorization": "Bearer pmbl_agent_..."}}`; by hand: `claude mcp add --transport http --scope user pimble-<name> http://127.0.0.1:7462/mcp --header "Authorization: Bearer pmbl_agent_..."` |
+   | Claude Desktop (chat) | `claude_desktop_config.json` in each install's folder (section 6) | the stdio bridge, as today (`command` `pimble-mcp`, `env.PIMBLE_AGENT_KEY`): its local config takes commands, and its "custom connectors" are reached from Anthropic's cloud, which can not reach loopback. Checked again when built. |
+   | Cursor | `~/.cursor/mcp.json` | `{"url": "http://127.0.0.1:7462/mcp", "headers": {"Authorization": "Bearer ..."}}` |
+   | ChatGPT / Codex | `~/.codex/config.toml` | `url = "http://127.0.0.1:7462/mcp"` with `bearer_token_env_var` or the bridge, whichever its current docs support |
+   | Any other client | | the URL and header to paste, or the bridge |
+
+   **[Joe] Which "Add to ..." writes by default.** Recommended: the stdio bridge for every
+   client (it works whether or not Pimble runs, and with item 7 it holds no documents), with
+   a choice "Connect over HTTP (needs Pimble running)" for clients that speak it. The
+   alternative, HTTP by default for Claude Code, saves the bridge's few MB per chat but
+   leaves chats without Pimble whenever the app is closed. Existing entries are rewritten
+   only when the person presses "Add to ..." again (the release notes say so); old
+   `pimble-mcp` entries keep working, as bridges, once the new version is installed.
+9. **Tests.** Edge: no credential, a wrong key, a removed key (401); the static token and
+   `Service` refused on `/mcp`; any `Origin` (403); a foreign `Host` (421); `/mcp` absent on
+   a server bound beyond loopback. Sessions: two sessions of one agent share an API (a
+   document read once); two agents never do; a reader agent's session can not see a document
+   an editor agent's session holds; removing an agent ends its sessions; the 404 after a
+   host change and a new session. The bridge: a full tool call through it; the host handed
+   over mid-session with the client none the wiser. The existing tool tests keep running
+   against the handler as they do today. Walk-through on a scratch app (own port, scratch
+   XDG dirs): Claude Code over HTTP and a bridge at once, editing one note with the app.
+
 ## Later
 
-- Streamable HTTP on the app's server, with a token of its own.
+- Streamable HTTP on the app's server: proposed in "One MCP for every agent, over HTTP on this
+  computer" above (2026-12-07), waiting on Joe.
 - Marking or attributing LLM edits; an undo for them (the options are under "Recovery: an open question for Joe").
 - A write scope narrower than the person's (an allowlist, or read-only mode).
