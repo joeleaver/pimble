@@ -300,12 +300,11 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
             BackendEvent::BlobLoaded { url, result } => {
                 crate::pictures::loaded(*url, result);
                 crate::boards::blob_loaded(url, result);
-                // A canvas in text asks for its picture itself
-                // (`text_boards::held_picture`), not through the canvas view's
-                // asking, so `blob_loaded` does not tell it: told here, it draws
-                // again with the bytes it was waiting for.
+                // A canvas in text shown as its picture alone waits on the
+                // picture itself (`text_boards::held_picture`), not on the
+                // boards' decoded copy: told here, what waited draws again.
                 if result.is_ok() {
-                    crate::text_boards::picture_arrived();
+                    crate::text_boards::blob_arrived(url);
                 }
             }
 

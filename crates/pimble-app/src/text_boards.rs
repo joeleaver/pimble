@@ -180,6 +180,9 @@ struct Rendered {
     images: HashMap<String, Arc<Vec<u8>>>,
     /// Sources asked for and not answered yet.
     asked: HashSet<String>,
+    /// Sources whose image is their picture as it came in (a canvas with
+    /// nothing drawn on it): drawn again, they need no fetch.
+    plain: HashSet<String>,
 }
 
 static RENDERED: Mutex<Option<Rendered>> = Mutex::new(None);
@@ -234,7 +237,7 @@ fn nothing_yet() -> Vec<u8> {
 
 /// Run `f` on the UI thread, a turn later (the loader runs on a thread of
 /// rinch's own on the desktop, and while rinch is busy in the browser).
-fn on_ui_thread(f: impl FnOnce() + Send + 'static) {
+pub(crate) fn on_ui_thread(f: impl FnOnce() + Send + 'static) {
     #[cfg(test)]
     {
         let _ = f;
@@ -282,6 +285,12 @@ thread_local! {
     static RESOLVING: RefCell<HashMap<String, (StoreId, NodeId)>> = RefCell::new(HashMap::new());
     /// Sources to render again, and the pending timer.
     static DIRTY: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Sources showing a picture as it came in that is on its way, by the
+    /// picture ([`blob_arrived`]).
+    static WAITING_BLOB: RefCell<HashMap<BlobUrl, HashSet<String>>> = RefCell::new(HashMap::new());
+    /// Sources drawn without some of their board's pictures
+    /// ([`board_pictures_arrived`]).
+    static WAITING_BOARD: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Sources being drawn now (one render at a time per source), and when
     /// each last began.
     static IN_FLIGHT: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -580,12 +589,25 @@ fn finished(src: &str) {
     pump();
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times each source was drawn: what a test reads to tell a
+    /// source drawn again from one left alone.
+    static DRAWN: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+}
+
 /// Draw `src` now.
 fn start(src: String) {
+    #[cfg(test)]
+    DRAWN.with(|d| *d.borrow_mut().entry(src.clone()).or_default() += 1);
     match prepare(&src) {
         None => finished(&src),
         Some(Job::Ready(bytes)) => {
-            deliver(src.clone(), bytes);
+            deliver(src.clone(), bytes, false);
+            finished(&src);
+        }
+        Some(Job::Plain(bytes)) => {
+            deliver(src.clone(), bytes, true);
             finished(&src);
         }
         Some(Job::Draw { snapshot, pictures, area }) => draw(src, snapshot, pictures, area),
@@ -595,6 +617,11 @@ fn start(src: String) {
 /// A shown source the UI thread has not drawn yet, or should look at again.
 fn wanted(src: &str) {
     let Some(source) = parse_source(src) else { return };
+    rendered(|r| {
+        if !r.images.contains_key(src) {
+            r.asked.insert(src.to_string());
+        }
+    });
     if let Source::Embed(url) = &source {
         hold_embed(url, src);
     }
@@ -603,8 +630,11 @@ fn wanted(src: &str) {
 
 /// What drawing a source takes.
 enum Job {
-    /// Bytes at hand (a placeholder, a picture with no board yet).
+    /// Bytes at hand (a placeholder).
     Ready(Arc<Vec<u8>>),
+    /// The picture as it came in (no board yet, nothing drawn on it, or its
+    /// board's pictures still on their way).
+    Plain(Arc<Vec<u8>>),
     /// A board to render: the whole visible extent, or one frame's rectangle.
     Draw { snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Picture>>, area: Option<Rect> },
 }
@@ -624,24 +654,28 @@ fn prepare(src: &str) -> Option<Job> {
                     None => Some(Job::Ready(placeholder(NOT_ARRIVED))),
                     Some(snapshot) if snapshot.render_rect().is_none() => Some(Job::Ready(placeholder(EMPTY_IN_TEXT))),
                     Some(snapshot) => {
-                        let (pictures, _) = crate::boards::pictures_of(&snapshot);
+                        let (pictures, all) = crate::boards::pictures_of(&snapshot);
+                        if !all {
+                            wait_for_board_pictures(src);
+                        }
                         Some(Job::Draw { snapshot, pictures, area: None })
                     }
                 };
             };
             let Some(snapshot) = snapshot else {
                 // No board here (yet): the picture as it came in.
-                return held_picture(&blob).map(Job::Ready);
+                return held_picture(src, &blob).map(Job::Plain);
             };
             if shows_only_its_picture(&snapshot, &blob) {
                 // Nothing drawn on it: the original picture, sharp at the
                 // screen's scale (docs/CANVAS_CONTRACT.md, decision 2).
-                return held_picture(&blob).map(Job::Ready);
+                return held_picture(src, &blob).map(Job::Plain);
             }
             let (pictures, all) = crate::boards::pictures_of(&snapshot);
             if !all {
                 // Its picture is on its way: the plain picture meanwhile.
-                return held_picture(&blob).map(Job::Ready);
+                wait_for_board_pictures(src);
+                return held_picture(src, &blob).map(Job::Plain);
             }
             Some(Job::Draw { snapshot, pictures, area: None })
         }
@@ -677,7 +711,10 @@ fn prepare(src: &str) -> Option<Job> {
             if snapshot.render_rect().is_none() && area.is_none() {
                 return Some(Job::Ready(placeholder(EMPTY)));
             }
-            let (pictures, _) = crate::boards::pictures_of(&snapshot);
+            let (pictures, all) = crate::boards::pictures_of(&snapshot);
+            if !all {
+                wait_for_board_pictures(src);
+            }
             Some(Job::Draw { snapshot, pictures, area })
         }
     }
@@ -696,15 +733,27 @@ fn shows_only_its_picture(snapshot: &BoardSnapshot, blob: &BlobUrl) -> bool {
         && only.raw.transform == pimble_board::Transform::IDENTITY
 }
 
-/// A picture's own bytes, when this window has them (asked for when not).
-fn held_picture(blob: &BlobUrl) -> Option<Arc<Vec<u8>>> {
-    let held = crate::pictures::held_bytes(blob);
-    if held.is_none() {
-        if let Some(store) = app() {
-            store.send(BackendCommand::GetBlob { url: *blob });
+/// The picture `src` shows as it came in: the one it shows already, else
+/// the cache's, else asked for (once, however often this is called), and
+/// `src` drawn again when it arrives ([`blob_arrived`]).
+fn held_picture(src: &str, blob: &BlobUrl) -> Option<Arc<Vec<u8>>> {
+    // A blob never changes, so the picture shown is the picture.
+    if let Some(bytes) = rendered(|r| if r.plain.contains(src) { r.images.get(src).cloned() } else { None }) {
+        return Some(bytes);
+    }
+    match crate::pictures::want(blob, crate::pictures::Then::ReadsAgain) {
+        crate::pictures::Want::Held(bytes) => Some(bytes),
+        crate::pictures::Want::Coming | crate::pictures::Want::Missing => {
+            WAITING_BLOB.with(|w| w.borrow_mut().entry(*blob).or_default().insert(src.to_string()));
+            None
         }
     }
-    held
+}
+
+/// `src` was drawn without some of its board's pictures: drawn again when
+/// the boards' pictures arrive ([`board_pictures_arrived`]).
+fn wait_for_board_pictures(src: &str) {
+    WAITING_BOARD.with(|w| w.borrow_mut().insert(src.to_string()));
 }
 
 /// Render a board, off the UI thread on the desktop.
@@ -734,7 +783,7 @@ fn draw(src: String, snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Pict
         let bytes = work();
         run_on_main_thread(move || {
             if let Some(bytes) = bytes {
-                deliver(src.clone(), Arc::new(bytes));
+                deliver(src.clone(), Arc::new(bytes), false);
             }
             finished(&src);
         });
@@ -742,19 +791,28 @@ fn draw(src: String, snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Pict
     #[cfg(any(not(feature = "native"), test))]
     {
         if let Some(bytes) = work() {
-            deliver(src.clone(), Arc::new(bytes));
+            deliver(src.clone(), Arc::new(bytes), false);
         }
         finished(&src);
     }
 }
 
-/// A new picture for `src`: kept for the loader, and every `<img>` naming it
-/// asks again. Nothing happens when it is the picture already shown.
-fn deliver(src: String, bytes: Arc<Vec<u8>>) {
+/// A new picture for `src` (`plain`: its picture as it came in): kept for
+/// the loader, and every `<img>` naming it asks again. Nothing happens when
+/// it is the picture already shown, or when nothing shows `src` any more (a
+/// render that ended after its note closed).
+fn deliver(src: String, bytes: Arc<Vec<u8>>, plain: bool) {
     let changed = rendered(|r| {
-        r.asked.remove(&src);
+        if !r.asked.remove(&src) && !r.images.contains_key(&src) {
+            return false;
+        }
+        if plain {
+            r.plain.insert(src.clone());
+        } else {
+            r.plain.remove(&src);
+        }
         match r.images.get(&src) {
-            Some(old) if **old == *bytes => false,
+            Some(old) if Arc::ptr_eq(old, &bytes) || **old == *bytes => false,
             _ => {
                 r.images.insert(src.clone(), bytes);
                 true
@@ -795,10 +853,36 @@ fn placeholder(sentence: &'static str) -> Arc<Vec<u8>> {
     bytes
 }
 
-/// A picture arrived for the boards: whatever shows one is drawn again.
-pub(crate) fn picture_arrived() {
-    let srcs: Vec<String> = rendered(|r| r.asked.iter().chain(r.images.keys()).cloned().collect::<HashSet<_>>()).into_iter().collect();
-    schedule(srcs, false);
+/// A picture's bytes arrived (`BlobLoaded`): what waited for it as it came
+/// in is drawn again, and nothing else.
+pub(crate) fn blob_arrived(url: &BlobUrl) {
+    let srcs = WAITING_BLOB.with(|w| w.borrow_mut().remove(url)).unwrap_or_default();
+    schedule_shown(srcs);
+}
+
+/// Pictures that were not here may have arrived ([`crate::pictures::retry_missing`]):
+/// what waits for them looks again, which asks for them again.
+pub(crate) fn blobs_may_have_arrived(urls: &[BlobUrl]) {
+    let srcs: HashSet<String> = WAITING_BLOB.with(|w| {
+        let mut w = w.borrow_mut();
+        urls.iter().filter_map(|url| w.remove(url)).flatten().collect()
+    });
+    schedule_shown(srcs);
+}
+
+/// A board picture was decoded (`boards`): what was drawn without some of
+/// its board's pictures is drawn again, and nothing else.
+pub(crate) fn board_pictures_arrived() {
+    let srcs = WAITING_BOARD.with(|w| std::mem::take(&mut *w.borrow_mut()));
+    schedule_shown(srcs);
+}
+
+/// Draw again those of `srcs` that something still shows.
+fn schedule_shown(srcs: HashSet<String>) {
+    let srcs: Vec<String> = rendered(|r| srcs.into_iter().filter(|s| r.asked.contains(s) || r.images.contains_key(s)).collect());
+    if !srcs.is_empty() {
+        schedule(srcs, false);
+    }
 }
 
 // ── Embeds ──────────────────────────────────────────────────────────────────
@@ -901,7 +985,8 @@ pub(crate) fn reconnected(store: AppStore, only: Option<StoreId>) {
     }
 }
 
-/// Every board source the open notes show, read from their editors.
+/// Every source of this loader the open notes show (embeds and canvases),
+/// read from their editors, spelled as rinch asks for them.
 fn shown_sources(store: AppStore) -> HashSet<String> {
     let mut out = HashSet::new();
     for pane in PaneId::ALL {
@@ -909,13 +994,23 @@ fn shown_sources(store: AppStore) -> HashSet<String> {
             continue;
         }
         for (_, attrs) in images(&crate::editor::editor(pane).doc()) {
-            let Some(src) = attrs.get_str("src") else { continue };
-            if BoardUrl::parse(src).is_some() {
-                out.insert(src.to_string());
+            if let Some(src) = loader_src(&attrs) {
+                out.insert(src);
             }
         }
     }
     out
+}
+
+/// The source rinch asks this loader for, for an image with `attrs` (the
+/// rule [`install_image_source`] gives rinch), when it is one of ours.
+fn loader_src(attrs: &Attrs) -> Option<String> {
+    let src = attrs.get_str("src")?;
+    let src = match attrs.get_str(BOARD_ATTR).filter(|b| !b.is_empty()) {
+        Some(board) if is_canvas_src(src) => marked_src(src, board),
+        _ => src.to_string(),
+    };
+    parse_source(&src).is_some().then_some(src)
 }
 
 fn schedule_sweep(store: AppStore, ms: u32) {
@@ -948,37 +1043,43 @@ pub(crate) fn text_changed(store: AppStore) {
 /// brings an embed back that rinch remembers and never asks for again).
 fn sweep(store: AppStore) {
     let shown = shown_sources(store);
-    let gone: Vec<((StoreId, NodeId), Option<(StoreId, NodeId)>, Vec<String>)> = EMBEDS.with(|embeds| {
-        let mut embeds = embeds.borrow_mut();
-        let keys: Vec<(StoreId, NodeId)> = embeds.iter().filter(|(_, e)| !e.srcs.iter().any(|s| shown.contains(s))).map(|(k, _)| *k).collect();
-        keys.into_iter()
-            .filter_map(|key| {
-                let embed = embeds.remove(&key)?;
-                let live = match embed.state {
-                    EmbedState::Live { store_id, node_id, .. } => Some((store_id, node_id)),
-                    _ => None,
-                };
-                Some((key, live, embed.srcs.into_iter().collect()))
-            })
-            .collect()
-    });
-    for (_, live, srcs) in gone {
-        rendered(|r| {
-            for src in &srcs {
-                r.images.remove(src);
-                r.asked.remove(src);
-            }
-        });
-        let _ = live;
-    }
+    EMBEDS.with(|embeds| embeds.borrow_mut().retain(|_, e| e.srcs.iter().any(|s| shown.contains(s))));
+    forget_unshown(&shown);
     for src in shown {
-        if let Some(Source::Embed(url)) = parse_source(&src) {
-            let held = EMBEDS.with(|e| e.borrow().get(&(url.store, url.node)).is_some_and(|e| e.srcs.contains(&src)));
-            if !held {
-                wanted(&src);
-            }
+        let held = match parse_source(&src) {
+            Some(Source::Embed(url)) => EMBEDS.with(|e| e.borrow().get(&(url.store, url.node)).is_some_and(|e| e.srcs.contains(&src))),
+            // A canvas let go of while no text showed it, and back (an
+            // undo): rinch may show what it remembers and never ask, so it
+            // is drawn again and kept current from here.
+            Some(Source::Marked { .. }) => rendered(|r| r.asked.contains(&src) || r.images.contains_key(&src)),
+            None => true,
+        };
+        if !held {
+            wanted(&src);
         }
     }
+}
+
+/// Let go of every rendering, wait and pending draw of a source no open
+/// text shows: what this loader keeps is bounded by what is on screen, not
+/// by every note opened since the app started. rinch asking again (a note
+/// opened again) draws it again.
+fn forget_unshown(shown: &HashSet<String>) {
+    rendered(|r| {
+        r.images.retain(|src, _| shown.contains(src));
+        r.asked.retain(|src| shown.contains(src));
+        r.plain.retain(|src| shown.contains(src));
+    });
+    WAITING_BLOB.with(|w| {
+        let mut w = w.borrow_mut();
+        for srcs in w.values_mut() {
+            srcs.retain(|src| shown.contains(src));
+        }
+        w.retain(|_, srcs| !srcs.is_empty());
+    });
+    WAITING_BOARD.with(|w| w.borrow_mut().retain(|src| shown.contains(src)));
+    DIRTY.with(|d| d.borrow_mut().retain(|src| shown.contains(src)));
+    STARTED.with(|s| s.borrow_mut().retain(|src, _| shown.contains(src)));
 }
 
 // ── Pictures in the editor's model ──────────────────────────────────────────
@@ -2379,6 +2480,59 @@ mod tests {
         assert!(!embed_holds(store_id, board_node));
         assert!(!store.is_editing(store_id, board_node));
         crate::editor::stop_editing(store, P[3]);
+    }
+
+    /// A canvas in text showing its picture alone asks for the picture once
+    /// however often it is drawn, is drawn again when that picture comes and
+    /// not when another does, needs no fetch to be drawn again after, and is
+    /// let go of once no open text shows it (2026-12-07: every arrival drew
+    /// every canvas ever shown again, each asking for its picture anew).
+    #[test]
+    fn a_canvas_asks_for_its_picture_once_and_is_let_go_of_when_unshown() {
+        let (store, commands) = store_with_commands();
+        let (store_id, node_id) = (StoreId::new(), NodeId::new());
+        crate::editor::start_editing(store, P[0], store_id, node_id, &[]);
+        let fetches = |commands: &crossbeam_channel::Receiver<BackendCommand>, url: BlobUrl| {
+            commands.try_iter().filter(|c| matches!(c, BackendCommand::GetBlob { url: u } if *u == url)).count()
+        };
+        let _ = commands.try_iter().count();
+
+        let (blob, other) = (BlobUrl::new(store_id, pimble_core::BlobId::new()), BlobUrl::new(store_id, pimble_core::BlobId::new()));
+        let (src, other_src) = (marked_src(&blob.to_string(), "c1"), marked_src(&other.to_string(), "c2"));
+        for _ in 0..50 {
+            wanted(&src);
+            wanted(&other_src);
+        }
+        let sent: Vec<BackendCommand> = commands.try_iter().collect();
+        assert_eq!(sent.iter().filter(|c| matches!(c, BackendCommand::GetBlob { url } if *url == blob)).count(), 1);
+        assert_eq!(sent.iter().filter(|c| matches!(c, BackendCommand::GetBlob { url } if *url == other)).count(), 1);
+
+        let png = Arc::new(pimble_board::RgbaImage { width: 2, height: 2, data: vec![255; 16] }.encode_png().unwrap());
+        let drawn = |src: &str| DRAWN.with(|d| d.borrow().get(src).copied().unwrap_or(0));
+        let other_drawn = drawn(&other_src);
+        crate::pictures::loaded(blob, &Ok(png.clone()));
+        blob_arrived(&blob);
+        assert_eq!(drawn(&other_src), other_drawn, "a canvas whose picture did not come is not drawn again");
+        assert_eq!(rendered(|r| r.images.get(&src).cloned()), Some(png.clone()), "drawn when its picture came");
+        assert!(rendered(|r| r.plain.contains(&src)));
+        assert!(WAITING_BLOB.with(|w| w.borrow().get(&other).is_some_and(|s| s.contains(&other_src))), "the other still waits");
+        assert_eq!(fetches(&commands, other), 0, "and is not asked for again");
+
+        // Drawn again (an edit of the note, another pane): no fetch.
+        for _ in 0..10 {
+            schedule([src.clone(), other_src.clone()], true);
+        }
+        assert_eq!(fetches(&commands, blob), 0);
+        assert_eq!(fetches(&commands, other), 0);
+
+        // No open text shows either: both let go of, and a render that ends
+        // after that keeps nothing.
+        crate::editor::stop_editing(store, P[0]);
+        sweep(store);
+        assert!(rendered(|r| r.images.is_empty() && r.asked.is_empty() && r.plain.is_empty()));
+        assert!(WAITING_BLOB.with(|w| w.borrow().is_empty()));
+        deliver(other_src.clone(), png, true);
+        assert!(rendered(|r| r.images.is_empty()));
     }
 
     #[test]
