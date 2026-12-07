@@ -1891,15 +1891,29 @@ async fn full_reconcile(
             continue;
         }
         let known = if unseen { pimble_crdt::empty_state_vector() } else { progress.known(&doc_id) };
-        let (local_sv, diff) = doc_diff(handler, store_id, &doc_id, &known).await?;
+        // Whether anything is owed is judged before a diff is encoded
+        // (docs/STRUCTURE_INDEX_CONTRACT.md wave 0): a state vector is a few
+        // bytes, a diff from what the remote holds is the document's whole
+        // history when it is new to it, and a reconnect between replicas in
+        // step owes nothing of any document. The vector cannot see a
+        // deletion (a delete moves no clock), which is what `dirty` is for:
+        // every change made while no connection could carry it, and every
+        // push that failed, marks its document, so a delete-only edit is
+        // owed through the mark, never through the vector. The state reports
+        // that follow the reconcile (`compare_at_connect`) compare delete
+        // digests too, and heal what both missed.
+        let state_vector = doc_state_vector(handler, store_id, &doc_id).await?;
         // An undecodable vector reads as "ahead": pushing too much is a
         // merge to nothing, pushing too little is a lost edit.
-        let ahead = pimble_crdt::state_vector_exceeds(&local_sv, &known).unwrap_or(true);
+        let ahead = pimble_crdt::state_vector_exceeds(&state_vector, &known).unwrap_or(true);
         if !(unseen || ahead || progress.is_dirty(&doc_id)) {
             // Nothing of it is owed: nothing of it waits to be sent.
             progress.waiting.clear(&doc_id, Side::Send);
             continue;
         }
+        // The vector and the diff are read again together, under one lock:
+        // an edit merged since the check above is in both or in neither.
+        let (local_sv, diff) = doc_diff(handler, store_id, &doc_id, &known).await?;
         if !progress.parts_ok && diff.len() > MAX_CATCH_UP_BLOB {
             warn!(
                 "Vault link for store {} doc {:?}: a catch-up push of {} bytes is over what the remote takes in one blob, and it takes nothing in parts; the document waits",
@@ -2603,6 +2617,9 @@ async fn doc_diff(handler: &RpcHandler, store_id: StoreId, doc_id: &VaultDocId, 
     let VaultDocId::Node(node_id) = doc_id else {
         return Err(anyhow::anyhow!("the tree document is retired; nothing to read of it"));
     };
+    if let Some(faults) = handler.link_faults() {
+        faults.note_diff_encoded(*node_id);
+    }
     let manager = handler.store_manager_handle();
     let manager = manager.read().await;
     let state_vector = manager
@@ -2612,6 +2629,16 @@ async fn doc_diff(handler: &RpcHandler, store_id: StoreId, doc_id: &VaultDocId, 
         .node_diff_since(store_id, *node_id, known)
         .map_err(|e| anyhow::anyhow!("node document diff failed: {}", e))?;
     Ok((state_vector, diff))
+}
+
+/// `doc_id`'s state vector alone: what deciding whether a diff is owed costs.
+async fn doc_state_vector(handler: &RpcHandler, store_id: StoreId, doc_id: &VaultDocId) -> anyhow::Result<Vec<u8>> {
+    let VaultDocId::Node(node_id) = doc_id else {
+        return Err(anyhow::anyhow!("the tree document is retired; nothing to read of it"));
+    };
+    let manager = handler.store_manager_handle();
+    let manager = manager.read().await;
+    manager.node_state_vector(store_id, *node_id).map_err(|e| anyhow::anyhow!("node document unavailable: {}", e))
 }
 
 /// `doc_id`'s state vector and its whole state (`NodeDoc::save`: a yrs
