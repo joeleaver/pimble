@@ -127,6 +127,11 @@ async fn the_edge_admits_only_an_agent_on_loopback() {
     let local = format!("localhost:{port}");
     let (status, _, _) = post(&url, &[("authorization", &bearer), ("host", &local)]).await;
     assert!(status.is_success(), "localhost is loopback: {status}");
+
+    // A key in the URL is refused: it would end up in logs.
+    let key = bearer.trim_start_matches("Bearer ");
+    let (status, _, _) = post(&format!("{url}?access_token={key}"), &[]).await;
+    assert_eq!(status, 401, "a key in the query is not taken");
 }
 
 #[tokio::test]
@@ -277,6 +282,22 @@ async fn a_stopping_server_ends_every_agents_sessions() {
     // A process that hands its server over serves no one, and holds nothing.
     f.server.stop().await.unwrap();
     assert!(f.hosts.agent_ids().is_empty());
+    wait_until(|| api.upgrade().is_none()).await;
+    mcp.cancel().await.ok();
+}
+
+#[tokio::test]
+async fn a_server_handing_over_ends_every_agents_sessions() {
+    let f = fixture().await;
+    let (id, key) = f.agent("Claude", f.project, AgentRole::Editor).await;
+    let mcp = client(&f.url(), &key, true).await.unwrap();
+    call(&mcp, "get_node", serde_json::json!({ "node": f.project.to_string() })).await.unwrap();
+    let api = f.hosts.api_of(id).expect("the agent is held");
+    // A newer Pimble asks for the port, as the app does at start; the
+    // server stops through `handOver`, never `stop`. (This marks the test
+    // process as handed over, which nothing else here reads.)
+    f.service.hand_over().await.expect("the server hands over");
+    wait_until(|| f.hosts.agent_ids().is_empty()).await;
     wait_until(|| api.upgrade().is_none()).await;
     mcp.cancel().await.ok();
 }

@@ -36,6 +36,9 @@ use crate::connection::REMOVED_AGENT;
 const RECONNECT_WAIT: Duration = Duration::from_secs(10);
 /// The pause before joining or starting a server again after losing one.
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
+/// How long a lost connection's sends in flight have to say why they
+/// failed (they end at once when rmcp's worker has quit; this is a bound).
+const SETTLE_WAIT: Duration = Duration::from_secs(1);
 
 /// What an unanswered request hears when the server went away under it.
 pub const SERVER_MOVED: &str = "Pimble's server stopped while this call was running; try it again.";
@@ -167,7 +170,9 @@ impl PipeState {
         D: Transport<RoleServer>,
         U: Transport<RoleClient>,
     {
-        let (failed_tx, mut failed_rx) = mpsc::unbounded_channel::<(ClientJsonRpcMessage, String)>();
+        let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<Sent>();
+        // Sends not yet reported on `sent_rx`.
+        let mut in_flight = 0usize;
         let mut forwarded = false;
         match (self.init.clone(), self.init_answered) {
             (Some(init), true) => {
@@ -175,25 +180,50 @@ impl PipeState {
                     let _ = up.close().await;
                     return Ended::Lost { sentence, forwarded };
                 }
+                forwarded = true;
             }
             // The client still waits for its answer: send it as its own.
-            (Some(init), false) => send_up(&mut up, init, &failed_tx),
+            (Some(init), false) => {
+                in_flight += 1;
+                send_up(&mut up, init, &sent_tx);
+            }
             (None, _) => {}
         }
         for message in std::mem::take(&mut self.held) {
             self.note(&message);
-            send_up(&mut up, message, &failed_tx);
+            in_flight += 1;
+            send_up(&mut up, message, &sent_tx);
         }
         let ended = loop {
             tokio::select! {
                 from_client = down.receive() => {
                     let Some(message) = from_client else { break Ended::ClientLeft };
                     self.note(&message);
-                    send_up(&mut up, message, &failed_tx);
+                    in_flight += 1;
+                    send_up(&mut up, message, &sent_tx);
                 }
                 from_server = up.receive() => {
                     let Some(message) = from_server else {
-                        break Ended::Lost { sentence: SERVER_MOVED.to_string(), forwarded };
+                        // rmcp's worker quit. Why is in the sends it failed,
+                        // which may report after this: let them settle.
+                        let mut sentence = SERVER_MOVED.to_string();
+                        let settle = tokio::time::sleep(SETTLE_WAIT);
+                        tokio::pin!(settle);
+                        while in_flight > 0 {
+                            tokio::select! {
+                                _ = &mut settle => break,
+                                Some(sent) = sent_rx.recv() => {
+                                    in_flight -= 1;
+                                    if let Some((message, why)) = sent.failed {
+                                        self.failed(message, &why);
+                                        if sentence == SERVER_MOVED {
+                                            sentence = why;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        break Ended::Lost { sentence, forwarded };
                     };
                     forwarded = true;
                     let id = match &message {
@@ -211,15 +241,20 @@ impl PipeState {
                         break Ended::ClientLeft;
                     }
                 }
-                Some((message, sentence)) = failed_rx.recv() => {
-                    self.failed(message, &sentence);
-                    break Ended::Lost { sentence, forwarded };
+                Some(sent) = sent_rx.recv() => {
+                    in_flight -= 1;
+                    if let Some((message, sentence)) = sent.failed {
+                        self.failed(message, &sentence);
+                        break Ended::Lost { sentence, forwarded };
+                    }
                 }
             }
         };
         // Sends that failed alongside the one that ended it.
-        while let Ok((message, sentence)) = failed_rx.try_recv() {
-            self.failed(message, &sentence);
+        while let Ok(sent) = sent_rx.try_recv() {
+            if let Some((message, sentence)) = sent.failed {
+                self.failed(message, &sentence);
+            }
         }
         let _ = up.close().await;
         ended
@@ -331,15 +366,41 @@ impl PipeState {
 
 /// Send `message` up without waiting for it (a long tool call must not hold
 /// the next message back); a failure comes back on `failed`.
-fn send_up<U: Transport<RoleClient>>(up: &mut U, message: ClientJsonRpcMessage, failed: &mpsc::UnboundedSender<(ClientJsonRpcMessage, String)>) {
-    let sending = up.send(message.clone());
-    let failed = failed.clone();
-    tokio::spawn(async move {
-        if let Err(e) = sending.await {
+///
+/// Messages reach the server in the order the client sent them: rmcp's
+/// transport queues a message only when its send future first runs, and
+/// spawned tasks may run in any order (tokio's LIFO slot runs the newest
+/// first), which once posted `tools/list` where rmcp expected
+/// `initialized`. So the future is polled once here, before the next
+/// message's, which queues it (rmcp's queue is a tokio channel, whose
+/// waiters are served first come, first served, should it be full;
+/// `unconstrained` keeps tokio's budget from returning early), and only
+/// the wait for its answer is spawned. Every send reports once on `sent`.
+fn send_up<U: Transport<RoleClient>>(up: &mut U, message: ClientJsonRpcMessage, sent: &mpsc::UnboundedSender<Sent>) {
+    let mut sending = Box::pin(tokio::task::unconstrained(up.send(message.clone())));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let sent = sent.clone();
+    let report = move |message: ClientJsonRpcMessage, result: Result<(), &(dyn std::error::Error + 'static)>| {
+        let failed = result.err().map(|e| {
             tracing::debug!("a message did not reach Pimble's server: {e}");
-            let _ = failed.send((message, failure_sentence(&e)));
+            (message, failure_sentence(e))
+        });
+        let _ = sent.send(Sent { failed });
+    };
+    match sending.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(result) => report(message, result.as_ref().map(|_| ()).map_err(|e| e as _)),
+        std::task::Poll::Pending => {
+            tokio::spawn(async move {
+                let result = sending.await;
+                report(message, result.as_ref().map(|_| ()).map_err(|e| e as _));
+            });
         }
-    });
+    }
+}
+
+/// A send's end: the message and what its server said when it failed.
+struct Sent {
+    failed: Option<(ClientJsonRpcMessage, String)>,
 }
 
 #[cfg(test)]

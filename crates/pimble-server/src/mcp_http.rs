@@ -217,7 +217,10 @@ where
         let Some(endpoint) = self.endpoint.clone() else {
             return Box::pin(async { Ok(text_response(http::StatusCode::NOT_FOUND, NOT_SERVED)) });
         };
-        if request.extensions().get::<AgentConnection>().is_none() {
+        // The key rides a header: one in the URL (`access_token`, for a
+        // browser's WebSocket) ends up in logs, and no MCP client sends one.
+        let in_header = request.headers().contains_key(http::header::AUTHORIZATION) || request.headers().contains_key("x-api-key");
+        if request.extensions().get::<AgentConnection>().is_none() || !in_header {
             return Box::pin(async {
                 let mut response = text_response(http::StatusCode::UNAUTHORIZED, NEEDS_AGENT_KEY);
                 response.headers_mut().insert(http::header::WWW_AUTHENTICATE, http::HeaderValue::from_static("Bearer"));

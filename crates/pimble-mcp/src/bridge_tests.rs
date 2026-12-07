@@ -196,3 +196,42 @@ async fn a_server_that_serves_no_mcp_is_named_as_such() {
     assert!(e.to_string().contains("serves no MCP"), "{e}");
     server.stop().await.unwrap();
 }
+
+/// A transport up that records the order its sends begin in, as rmcp's
+/// queues them, and never answers.
+struct Recording(Arc<StdMutex<Vec<RequestId>>>);
+
+impl Transport<RoleClient> for Recording {
+    type Error = std::io::Error;
+    fn send(&mut self, item: ClientJsonRpcMessage) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        let log = self.0.clone();
+        async move {
+            if let ClientJsonRpcMessage::Request(r) = item {
+                log.lock().unwrap().push(r.id);
+            }
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+    fn receive(&mut self) -> impl Future<Output = Option<rmcp::model::ServerJsonRpcMessage>> + Send {
+        std::future::pending()
+    }
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_go_up_in_the_order_the_client_sent_them() {
+    let log = Arc::new(StdMutex::new(Vec::new()));
+    let mut up = Recording(log.clone());
+    let (sent, _sent_rx) = mpsc::unbounded_channel();
+    let ids: Vec<RequestId> = (0..32).map(RequestId::Number).collect();
+    for id in &ids {
+        let ping = ClientJsonRpcMessage::request(ClientRequest::PingRequest(Default::default()), id.clone());
+        send_up(&mut up, ping, &sent);
+    }
+    // Queued before send_up returned, so before any task could run: a send
+    // left to a spawned task would leave this empty or out of order.
+    assert_eq!(*log.lock().unwrap(), ids);
+}

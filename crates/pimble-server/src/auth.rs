@@ -184,12 +184,9 @@ fn origin_allowed(headers: &http::HeaderMap, allowed_origins: &HashSet<String>) 
     }
 }
 
-/// The credential carried by this request, if any: `Authorization: Bearer`,
-/// then `X-Api-Key`, then the `access_token` query parameter (decision 2) —
-/// checked in that order, the first present one wins (a real client sends
-/// exactly one).
 /// The credential `request` carries: `Authorization: Bearer`, then
-/// `X-Api-Key`, then the `access_token` query parameter.
+/// `X-Api-Key`, then the `access_token` query parameter (decision 2), the
+/// first present one winning (a real client sends exactly one).
 pub fn extract_credential<B>(request: &HttpRequest<B>) -> Option<String> {
     let headers = request.headers();
 

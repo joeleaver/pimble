@@ -153,9 +153,10 @@ impl PimbleServer {
             }
             None => None,
         };
-        // The app's own server: loopback, tokenless, no verifier, not a face.
-        // Only it checks `Host` against DNS rebinding and serves `/mcp`.
-        let app_own = !self.face && self.config.addr.ip().is_loopback() && self.config.auth_token.is_none() && !jwt_configured;
+        // The app's own server: loopback, tokenless, no verifier, not a face,
+        // admitting no browser origin. Only it checks `Host` against DNS
+        // rebinding and serves `/mcp`.
+        let app_own = !self.face && self.config.addr.ip().is_loopback() && self.config.auth_token.is_none() && !jwt_configured && self.config.allowed_origins.is_empty();
         let http_middleware = tower::ServiceBuilder::new()
             .layer(crate::mcp_http::LoopbackHostLayer::new(app_own))
             .layer(
@@ -192,7 +193,7 @@ impl PimbleServer {
 
         info!("Starting Pimble server on {}", local_addr);
         let handle = server.start(methods);
-        handler.set_server_handle(handle.clone());
+        handler.set_server_handle(handle.clone(), self.config.mcp.clone());
         self.handle = Some(handle);
 
         Ok(())
