@@ -454,6 +454,20 @@ storage and residency contract. That is the decision below.
 
 # Part 3: decisions for Joe
 
+**Approved by Joe, 2026-12-07** (all as recommended below):
+- D1: direction B, in Step 1 then Step 2.
+- D2: the index is rebuilt at open first.
+- D3: listings drop `Node.content`.
+- D4: hashtags are index data only.
+- D5: query metanodes run on the server over its index, and text conditions keep today's
+  exact match by loading candidates; no change in what matches.
+- D6: the memory budget is set from Step 2's measurements.
+- D7: no history compaction.
+
+Order: the shared MCP host (`docs/MCP_CONTRACT.md`, "One MCP for every agent") lands first,
+then Step 1. Until Step 1 lands, that host keeps one full `pimble_api` copy per agent inside
+the app's own process. Step 1 shrinks those copies to index entries.
+
 1. **D1, direction.** Approve documents at rest with a derived resident structure index
    (B) as the target, reached through Step 1 and then Step 2. Alternatives: A only, or
    nothing beyond the targeted fixes.
