@@ -1,5 +1,23 @@
 # Next session: start here
 
+**2026-12-07: 0.35.1 cut, the memory fixes.**
+- PR #10, the picture runaway: pictures in text are canvases, and they sent `GetBlob` on
+  every render, every arrival redrew every canvas, and the cache evicted oldest-first. On
+  a 1,000-note store with 309 pictures the app passed 5.5 GB, still climbing, by 200 note opens. Now one fetch
+  per picture goes through `pictures::want` (`pictures/showing.rs`), with an LRU cache,
+  pins until a picture is drawn, and a timer that re-sends lost asks. Over 200 opens it
+  stays near 1.1 GB; "full channel" log lines went from 361 to 0.
+- PR #11, explorer rows: a leaf row is 9 elements instead of 28, the rename box is built
+  only while renaming, and `AppStore` is a pointer, so each row's closures hold bytes
+  instead of ~6 KB. On the rinch session's 1,041-row repro: idle RSS 552 to 249 MB, peak
+  622 to 437 MB.
+- PR #8, embedding threads (2026-12-07 entry below). PR #9: CI installs apt packages
+  without recommends.
+- Open for Joe: every node document is held whole in the server, history included (19.5x
+  its size on disk), and the desktop app's `pimble_api` holds a second full copy once a
+  whole-store read runs. Recommended first step: the app holds structure, not content.
+  The server loading content on demand would change the storage contract.
+
 **2026-12-07: fewer embedding threads (branch `mem/thread-pools`).**
 - Of the app's ~80 threads, 24 were tokio workers, 24 rayon's global pool (started by the
   tokenizer's batch encode, never torn down) and 11 ONNX intra-op threads (rhypedb-embed's
