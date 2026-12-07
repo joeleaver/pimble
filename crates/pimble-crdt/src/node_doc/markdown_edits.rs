@@ -9,7 +9,8 @@ use yrs::{Map, Transact};
 
 use super::split::data_keys_named;
 use super::NodeDoc;
-use crate::content_doc::{model_edit_delta, model_edit_steps, model_of};
+use crate::content_doc::model_of;
+use crate::content_edits::{model_edit_delta, model_edit_steps};
 use crate::error::{CrdtError, Result};
 use crate::markdown::{self, BlockTarget, Echo, HeadingTarget, InsertAt, MarkdownEdit, Quote};
 
@@ -47,7 +48,7 @@ impl NodeDoc {
         let seed = !self.has_projection();
         let held = self.held_canvases();
         let mut echoes = Vec::new();
-        let delta = model_edit_steps(&self.save(), seed, |schema, doc| {
+        let delta = model_edit_steps(&self.save(), seed, &mut self.editor, |schema, doc| {
             let (steps, said) = markdown::steps(schema, doc, edit)?;
             if let Some(last) = steps.last() {
                 markdown::check_canvases(doc, last, &held)?;
@@ -258,7 +259,7 @@ impl NodeDoc {
     ) -> Result<Vec<u8>> {
         let seed = !self.has_projection();
         let held = self.held_canvases();
-        let delta = model_edit_delta(&self.save(), seed, |schema, doc| {
+        let delta = model_edit_delta(&self.save(), seed, &mut self.editor, |schema, doc| {
             let after = edit(schema, doc)?;
             markdown::check_canvases(doc, &after, &held)?;
             Ok(after)

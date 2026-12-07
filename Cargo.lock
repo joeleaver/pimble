@@ -6871,7 +6871,7 @@ dependencies = [
 [[package]]
 name = "rinch"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -6931,7 +6931,7 @@ dependencies = [
 [[package]]
 name = "rinch-android"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "android-activity",
  "base64 0.22.1",
@@ -6944,7 +6944,7 @@ dependencies = [
 [[package]]
 name = "rinch-clipboard"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "arboard",
  "js-sys",
@@ -6957,7 +6957,7 @@ dependencies = [
 [[package]]
 name = "rinch-components"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-core",
  "rinch-macros",
@@ -6969,7 +6969,7 @@ dependencies = [
 [[package]]
 name = "rinch-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "ctor",
  "thiserror 1.0.69",
@@ -6980,7 +6980,7 @@ dependencies = [
 [[package]]
 name = "rinch-debug"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -6992,7 +6992,7 @@ dependencies = [
 [[package]]
 name = "rinch-dom"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "app_units",
  "atomic_refcell",
@@ -7038,7 +7038,7 @@ dependencies = [
 [[package]]
 name = "rinch-editable"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-words",
 ]
@@ -7046,7 +7046,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-collab"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-editor-core",
  "thiserror 1.0.69",
@@ -7056,7 +7056,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -7068,7 +7068,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-view"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-core",
  "rinch-editor-collab",
@@ -7079,7 +7079,7 @@ dependencies = [
 [[package]]
 name = "rinch-macros"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7089,7 +7089,7 @@ dependencies = [
 [[package]]
 name = "rinch-platform"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "peniko",
  "vello",
@@ -7099,7 +7099,7 @@ dependencies = [
 [[package]]
 name = "rinch-renderer"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-core",
  "thiserror 1.0.69",
@@ -7111,7 +7111,7 @@ dependencies = [
 [[package]]
 name = "rinch-spell"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "dispatch2",
  "icu_normalizer",
@@ -7127,7 +7127,7 @@ dependencies = [
 [[package]]
 name = "rinch-tabler-icons"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "heck 0.5.0",
  "rinch-core",
@@ -7139,12 +7139,12 @@ dependencies = [
 [[package]]
 name = "rinch-theme"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 
 [[package]]
 name = "rinch-web"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "js-sys",
  "rinch",
@@ -7160,7 +7160,7 @@ dependencies = [
 [[package]]
 name = "rinch-words"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#578b6b8a28d270f6b6ab569858f095f62b3bee6e"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "icu_segmenter",
  "regex",
@@ -8326,7 +8326,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.14.0"
-source = "git+https://github.com/joeleaver/taffy-fork?rev=0ff38d82a41146194cca6e6f8fcef555a59a36b4#0ff38d82a41146194cca6e6f8fcef555a59a36b4"
+source = "git+https://github.com/joeleaver/taffy-fork?rev=02d4ac22d65e7d3cdb8a92781b5050fa6ed18fb1#02d4ac22d65e7d3cdb8a92781b5050fa6ed18fb1"
 dependencies = [
  "arrayvec",
  "serde",

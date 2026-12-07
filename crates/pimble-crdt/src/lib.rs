@@ -17,6 +17,7 @@
 pub mod blobs;
 pub mod blocks;
 pub mod content_doc;
+mod content_edits;
 pub mod error;
 pub mod hashtags;
 pub mod links;
@@ -33,6 +34,9 @@ mod sync_util;
 pub use blocks::{blocks_from_plain_text, Align, Block, Image, Inline, ListItem, Mark, Run, TableCell, TableRow};
 pub use blobs::BlobRef;
 pub use content_doc::*;
+/// The identity a document's content edits are written as, between edits
+/// ([`NodeDoc::take_editor`], [`NodeDoc::lend_editor`]).
+pub use rinch_editor_collab::Parked;
 pub use error::*;
 pub use node_doc::{DataEdit, DataStep, NodeDoc, NodeFields, NodeUpdateEffect, Outline, SplitOff, SplitPart, SplitParts, READS_DIFFERENTLY_ONCE_SAVED, ROOT_CHILDREN, ROOT_DATA, ROOT_NODE};
 pub use store_document::*;
