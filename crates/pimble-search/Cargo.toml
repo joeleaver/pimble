@@ -24,6 +24,9 @@ rhypedb-query = { workspace = true }
 # vectorizer-hardening branch (EmbedOptions, VectorizerConfig, SimilarHit);
 # move this in lockstep with Cargo.toml's rhypedb-engine/-schema/-query pins.
 rhypedb-embed = { git = "https://github.com/joeleaver/rhypedb.git", branch = "master", default-features = false, optional = true }
+# fastembed's tokenizer, named only to switch off its rayon parallelism
+# (`embed::load`); the same version fastembed resolves, so no second copy.
+tokenizers = { version = "0.22.2", default-features = false, optional = true }
 sha2 = "0.10"
 unicode-segmentation = "1"
 uuid = { workspace = true }
@@ -37,7 +40,7 @@ tempfile = "3"
 default = []
 # Semantic (chunk embedding + similarity) code paths and rhypedb's fastembed embedder.
 # Pick exactly ONE ONNX link mode below with it; `semantic` alone does not link ONNX.
-semantic = ["rhypedb-engine/fastembed", "dep:rhypedb-embed", "rhypedb-embed/fastembed"]
+semantic = ["rhypedb-engine/fastembed", "dep:rhypedb-embed", "rhypedb-embed/fastembed", "dep:tokenizers"]
 # cargo downloads the ONNX runtime at build time and links it statically: a
 # self-contained binary (needs network once at build). Use for release builds.
 onnx-download = ["semantic", "rhypedb-engine/onnx-download", "rhypedb-embed/onnx-download"]
