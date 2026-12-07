@@ -984,7 +984,8 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
        embedding the server and become a client of the daemon, and the app's handover rules
        (item 5 of "Which server it talks to") would be replaced by "the daemon hosts". The
        cost is the server's memory, all day, whether or not the person uses Pimble that day.
-       The efficiency study measured it (2026-12-07, docs/EFFICIENCY_STUDY.md): an open store
+       The efficiency study measured it (2026-12-07; its measurements notes, to become
+       docs/EFFICIENCY_STUDY.md): an open store
        holds every node document decoded, about 112 MB of heap for the 638-note Family store
        (5.8 MB on disk, about 19x), plus the embedding model (peak 767 MB resident during a
        backfill, CLAUDE.md "Search index"). A tray app costs the same while it runs. The
@@ -992,16 +993,16 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
     3. **Socket activation where the OS has it** (systemd `--user` socket on Linux, launchd
        `Sockets` on macOS), with option 1's start-at-login or the bridge on Windows. The
        server starts on the first connection and could stop when idle. This needs code per
-       OS to take over an inherited socket, and does nothing on Windows, where most of the
-       non-Joe users are (the app is not built for macOS yet). The bridge already gives
+       OS to take over an inherited socket, and does nothing on Windows, where Will runs Pimble (and the app is not built for macOS
+       yet). The bridge already gives
        "start on first use" on every OS.
 
     **Recommended: option 1.** Add the per-user "Start Pimble at login, in the tray" setting.
     Recommended off by default, which is Joe's call: on means hundreds of MB from login. No
     Windows service, no LaunchDaemon, no headless daemon. Socket activation and a headless
     server stay open for later. Revisit option 2 when the efficiency study's work lets a
-    server keep stores without holding every document decoded (its finding 12 lists what
-    still needs full residency), because then an always-on server becomes cheap. The macOS
+    server keep stores without holding every document decoded (its code map lists what still
+    needs full residency), because then an always-on server becomes cheap. The macOS
     LaunchAgent is written when a Mac build exists.
 
 ## Later
