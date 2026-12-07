@@ -237,7 +237,7 @@ fn nothing_yet() -> Vec<u8> {
 
 /// Run `f` on the UI thread, a turn later (the loader runs on a thread of
 /// rinch's own on the desktop, and while rinch is busy in the browser).
-fn on_ui_thread(f: impl FnOnce() + Send + 'static) {
+pub(crate) fn on_ui_thread(f: impl FnOnce() + Send + 'static) {
     #[cfg(test)]
     {
         let _ = f;
@@ -589,8 +589,17 @@ fn finished(src: &str) {
     pump();
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times each source was drawn: what a test reads to tell a
+    /// source drawn again from one left alone.
+    static DRAWN: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
+}
+
 /// Draw `src` now.
 fn start(src: String) {
+    #[cfg(test)]
+    DRAWN.with(|d| *d.borrow_mut().entry(src.clone()).or_default() += 1);
     match prepare(&src) {
         None => finished(&src),
         Some(Job::Ready(bytes)) => {
@@ -732,7 +741,7 @@ fn held_picture(src: &str, blob: &BlobUrl) -> Option<Arc<Vec<u8>>> {
     if let Some(bytes) = rendered(|r| if r.plain.contains(src) { r.images.get(src).cloned() } else { None }) {
         return Some(bytes);
     }
-    match crate::pictures::want(blob) {
+    match crate::pictures::want(blob, crate::pictures::Then::ReadsAgain) {
         crate::pictures::Want::Held(bytes) => Some(bytes),
         crate::pictures::Want::Coming | crate::pictures::Want::Missing => {
             WAITING_BLOB.with(|w| w.borrow_mut().entry(*blob).or_default().insert(src.to_string()));
@@ -2499,8 +2508,11 @@ mod tests {
         assert_eq!(sent.iter().filter(|c| matches!(c, BackendCommand::GetBlob { url } if *url == other)).count(), 1);
 
         let png = Arc::new(pimble_board::RgbaImage { width: 2, height: 2, data: vec![255; 16] }.encode_png().unwrap());
+        let drawn = |src: &str| DRAWN.with(|d| d.borrow().get(src).copied().unwrap_or(0));
+        let other_drawn = drawn(&other_src);
         crate::pictures::loaded(blob, &Ok(png.clone()));
         blob_arrived(&blob);
+        assert_eq!(drawn(&other_src), other_drawn, "a canvas whose picture did not come is not drawn again");
         assert_eq!(rendered(|r| r.images.get(&src).cloned()), Some(png.clone()), "drawn when its picture came");
         assert!(rendered(|r| r.plain.contains(&src)));
         assert!(WAITING_BLOB.with(|w| w.borrow().get(&other).is_some_and(|s| s.contains(&other_src))), "the other still waits");

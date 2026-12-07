@@ -242,13 +242,20 @@ desktop and the browser; only the file picker differs between them.
   picture's bytes are fetched: rinch's loader, a canvas in text shown as its picture alone
   and a board's decoding all ask it (`pictures::want`), so a picture is fetched once
   however many ask, and asked again only when its `GetBlob` could not be sent or has been
-  on its way a minute. A canvas in text waiting on a picture is drawn again when that
+  on its way a minute. That asking again is the retry timer's (below), never left to a
+  look: while any ask is outstanding the timer runs, and each pass sends again every
+  `GetBlob` that never left (a full command queue) or whose answer has not come in a
+  minute (the event queue is bounded and drops what does not fit rather than hold every
+  picture's bytes); the answer reaches every waiter, so a picture comes with nobody
+  looking again. A picture that just arrived is kept out of eviction until those who
+  waited on it have read it (rinch's reload, a canvas drawn again), or a minute at most,
+  and a read through `pictures::held_bytes` counts as a use. A canvas in text waiting on a picture is drawn again when that
   picture arrives, not when any does, and what canvases in text keep is let go of when no
   open note shows them (2026-12-07: before, each arrival drew every canvas ever shown
   again, each asking anew for its evicted picture, and the app grew past 9 GB). A picture that is not here is asked for again when a document opens
-  and when the connection comes back, and, while any is missing, on a timer (2 s, doubling
-  to once a minute, back to 2 s when one arrives; `pictures::ask_again_later`, canvases'
-  too through `boards::retry_missing_pictures`), so an open note or canvas shows a picture
+  and when the connection comes back, and, while any is missing or asked, on a timer (2 s, doubling
+  to once a minute, back to 2 s when one arrives; `pictures::ask_again_later` arms the pass,
+  canvases' too through `boards::retry_missing_pictures`), so an open note or canvas shows a picture
   a moment after the copier brings it (2026-11-13). Pictures are never wider than their pane.
 - **Pasted HTML** (`PicturesPlugin::handle_paste`): every `<img>` whose `src` is not a
   `pimble-blob:` URL of a store open here is left out, with a sentence; a top-level block

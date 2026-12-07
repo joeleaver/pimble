@@ -24,7 +24,7 @@
 
 mod showing;
 
-pub(crate) use showing::{ask_again_later, held_bytes, loaded, opening, retry_missing, want, Want};
+pub(crate) use showing::{ask_again_later, held_bytes, loaded, opening, retry_missing, want, Then, Want};
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

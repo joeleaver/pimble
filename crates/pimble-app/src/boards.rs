@@ -2309,7 +2309,7 @@ fn request_wanted_pictures() {
     let mut any_missing = false;
     for src in wanted {
         let Some(url) = BlobUrl::parse(&src) else { continue };
-        match crate::pictures::want(&url) {
+        match crate::pictures::want(&url, crate::pictures::Then::TakesTheAnswer) {
             crate::pictures::Want::Held(bytes) => decode(src, bytes),
             // `blob_loaded` takes it.
             crate::pictures::Want::Coming => {}
