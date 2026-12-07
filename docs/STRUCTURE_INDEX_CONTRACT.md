@@ -62,32 +62,57 @@ pub struct Entry {
     pub data_kinds: DataKinds,
     /// `NodeDoc::state_vector`, encoded.
     pub state_vector: Vec<u8>,
-    /// When the client-visible part of this entry last changed (section 6.2).
+    /// When the document part of this entry last changed (`STRUCTURE_INDEX_FRESHNESS.md`).
     /// Not derived from the document: the index stamps it.
     pub version: EntryVersion,
 }
 
-/// `epoch` is drawn at random when the index is built (every open, D2);
-/// `seq` is the index's own counter, taken on every change.
+/// A point in one open store's history. `epoch` is drawn at random when the
+/// index is built (every open, D2; redrawn if it equals the last open's in
+/// this process); `seq` is the index's own counter.
 pub struct EntryVersion { pub epoch: u64, pub seq: u64 }
 
 pub struct StructureIndex {
     entries: HashMap<NodeId, Entry>,
     epoch: u64,
-    next_seq: u64,
+    /// The last `seq` taken. Starts at 0 at every open.
+    seq: u64,
 }
 ```
 
-**Versions.** A refresh that changes any part of the entry a client sees (everything in
-`NodeEntry` below except the judged `access` and `attachments`) stamps the entry with
-`(epoch, next_seq)` and advances `next_seq`; a refresh that changes only the state vector
-or nothing keeps the stamp. Under the write lock, so a version names exactly one entry
-value. Why a counter and not a stamp from the state vector: yrs state vectors count
+**The counter.** `seq` is one counter per open store, and it is taken (advanced by one) for
+two kinds of change, each under the store manager's write lock:
+
+1. **A document part changed.** A refresh that changes any part of an entry a client sees
+   (everything in `NodeEntry` below except the judgement) takes a `seq` and stamps the
+   entry's `version` with it. A refresh that changes only the state vector, or nothing,
+   keeps the stamp.
+2. **A judgement input changed** (`StructureIndex::judgement_changed() -> EntryVersion`):
+   anything a per-principal judgement reads that is not a node document. On a server
+   holding a replica that is how the store is held: `sync.json`'s `access`,
+   `read_only_roots`, `comment_roots` (written by `grant::refresh`,
+   `pimble-server/src/grant.rs:184-199`), and the scope roots and ended roots
+   (`record_ended_roots`, `manager.rs:479`). Today `grant::refresh` writes `sync.json` under
+   the manager's read lock; wave 3 moves that write, and the `seq` it takes, under the write
+   lock. An attachment linking or unlinking changes its host's count, but that is the
+   attachment's own document changing, so kind 1 already takes the `seq`.
+
+A JWT principal's grants are not a server input: they are fixed for the life of its
+connection (`AuthMiddleware` resolves the `Principal` once per connection), and a changed
+grant reaches the server only as a new connection with a fresh token, which
+`docs/STRUCTURE_INDEX_FRESHNESS.md` handles as a resubscribe.
+
+So a `seq` names one state of everything an answer reads. An answer reads its entries,
+the judgement inputs and the counter (`as_of`, the last `seq` taken) under one read lock,
+so two answers with the same `as_of` on one connection saw the same state.
+
+Why a counter and not a stamp from the state vector: yrs state vectors count
 inserts only, and an update that only deletes (removing `custom["icon"]` or a tag,
 undeleting, which removes `deleted_at`, deleting the text that held a hashtag) leaves the
 state vector as it was, so two different entries would carry the same stamp. Why the
 epoch: the index is not persisted, so `seq` starts again at every open; the epoch tells a
-reopened store's counters apart from the last open's.
+reopened store's counters apart from the last open's. A `seq` is only ever compared with
+another `seq` of the same epoch.
 
 `NodeFields` (`crates/pimble-crdt/src/node_doc.rs:120`) already carries what the study's
 list names: `parent_id`, `placed_under`, `node_type`, `title`, timestamps, `deleted_at`,
@@ -133,11 +158,25 @@ pub struct NodeEntry {
     pub deleted_at: Option<DateTime<Utc>>,   // serde default, skipped when None
     pub first_line: String,                  // serde default, skipped when empty
     pub data_kinds: DataKinds,               // serde default, skipped when empty
-    pub attachments: u32,                    // judged per answer, as on `Node`
-    pub access: StoreAccess,                 // judged per answer, as on `Node`
-    pub version: EntryVersion,               // `Entry::version`; compared before replacing (section 6.2)
+    pub version: EntryVersion,               // `Entry::version`: when the document part last changed
+    pub judged: Option<Judgement>,           // in every answer; `None` on a notification's entry
+}
+
+/// What the server judged of a node for the principal that asked, which no
+/// document says. Separate from the document part on purpose: it changes
+/// without any document changing, and has its own freshness rule (`STRUCTURE_INDEX_FRESHNESS.md`).
+pub struct Judgement {
+    pub access: StoreAccess,                 // as on `Node` today
+    pub attachments: u32,                    // as on `Node` today
+    pub as_of: EntryVersion,                 // the store's counter when the answer was read
 }
 ```
+
+An entry has two parts with two clocks. The **document part** is every field but
+`judged`; it is a function of the node's own document and the same for every principal,
+and `version` says when it last changed. The **judgement** is per principal and per
+connection; `as_of` says which state of the store it was read from. Neither clock says
+anything about the other part.
 
 - `NodeEntry.stored_children` is a function of the node's own document (its list, deduped),
   not of other documents. That makes an entry exact to update from one document's change
@@ -281,7 +320,7 @@ A hashtag change is content, and earns `ContentUpdated` from `effect.content` as
 | `tree_view.rs:182` (a move's parent check) | `tree_view.rs:182` | held document's `parent_id` | entry |
 | `shown`, `shown_after` | `view.rs:157,197` | held documents, reconciled by state vector | entries; `shown_after` asks `getEntries` for the affected ids |
 | `held_now` | `view.rs:143` | `fetch_one` (whole document) for a `local_documents` store, else the held document | the held entry; the `local_documents` branch goes with that flag (section 7) |
-| `rejudge` | `view.rs:226` | `fetch` of the named nodes, whole, merged into held documents for their judgement | `getEntries`: entries arrive judged; nothing whole is fetched |
+| `rejudge` | `view.rs:226` | `fetch` of the named nodes, whole, merged into held documents for their judgement | `getEntries`: entries arrive judged and their judgements are taken by `as_of`, never refused for an unchanged document (`STRUCTURE_INDEX_FRESHNESS.md`) |
 | themes: the theme in force, theme nodes | `themes.rs:55,63,120` | walk, then every held document | entries name the theme nodes (`node_type == theme`, `custom["theme"]`); a theme node's document is loaded on demand with `Pimble::doc` |
 | query metanodes | `metanode.rs:202,335`, `matching.rs:130` | the whole held store | `matchNodes` on the server (section 8) |
 | references scan, `rows_pointing_here` | `references.rs:144` | `sheets_of` of every walked node's content | entries find the nodes whose `data_kinds` has tables; only those documents are loaded (`Pimble::doc`) |
@@ -379,6 +418,18 @@ long the sweep took.
   so it builds and keeps the same index with no code of its own. The page reaches the new
   RPCs over the `MessagePort` like every other (`web/src/worker_mode/backend.rs`).
 - **The relay face and replicas** are ordinary servers holding `Tree`s: same index.
+- **The counter and what it covers** (section 2.1). A change of how a replica is held
+  takes a `seq` under the write lock and is broadcast on the store's subscription as
+  `StoreChangeKind::AccessChanged`, carrying that `seq` as `at` (section 7); so is
+  `SharesEnded`, which already exists. Every notification that took a `seq` carries it
+  as `at`: a change with an entry has `at == entry.version`, `AttachmentChanged` has the
+  `seq` of the attachment's change. An answer's `as_of` and its judgements are read under
+  one read lock with the entries (section 2.1).
+- **A closed store ends its subscriptions.** `closeStore` drops their sinks
+  (`handler.rs:4945`, `Subscriptions::remove_store`, `:1151`); wave 3 makes sure each
+  subscriber then sees its stream end (over RPC and over the worker's port alike), so no
+  subscription spans two opens of a store, and so none sees two epochs.
+  `closing_a_store_ends_its_subscriptions` (section 9) pins it.
 
 ### 6.2 On the client
 
@@ -388,50 +439,39 @@ long the sweep took.
 pub(crate) struct HeldStore {
     pub entries: HashMap<NodeId, NodeEntry>,   // tombstones kept, `deleted_at` set
     pub docs: DocCache,                        // documents read whole, bounded
-    pub judged, absent, complete, live, store_access, generation,  // as today
+    pub judged: HashMap<NodeId, Judged>,       // the judgement, its `as_of`, the session it came in, its floor
+    pub session: Option<u64>,                  // the current subscription's session (freshness rule 1)
+    pub epoch: Option<u64>,                    // the current session's epoch
+    pub floor: u64,                            // the store-wide floor of this session (freshness rule 6)
+    pub absent, complete, live, store_access, generation,  // as today
 }
 ```
 
 - **Entries stay current from the store's subscription.** `StoreChangedNotification`
   (`pimble-rpc/src/types.rs:1098`) gains `entry: Option<NodeEntry>`: the node's entry
-  after the change, sent whenever the change altered any part of the client entry
-  (everything in `NodeEntry` except the judged `access` and `attachments`). The server
-  computes it once per change in `apply_node_update_from` and `broadcast_tree_edit`
-  (`handler.rs:2883`). A content-only change that moved neither `text_tags`, `first_line`
-  nor `data_kinds` carries none. A client takes an entry for a node it holds, and for any
-  node once the store is `complete` (a new node is heard of this way, as today).
-- **What a notification without an entry means.** Nothing in the entry changed. The yrs
-  bytes still ride along for the documents the client holds whole (`DocCache`) and for
-  views (`doc_session.rs`), exactly as today.
-- **Entries are replaced only by newer ones.** An answer (`allEntries`, `getEntries`,
-  `listEntries`, `matchNodes`) is read under the read lock and can arrive after a
-  notification that carried a newer entry: a `getEntries` read before a rename, delivered
-  after the rename's notification, would put the old title back and keep it. So the
-  client replaces a held entry only when the incoming `version.seq` is greater, within the
-  store's current epoch; an equal `seq` is the same entry. `HeldStore` keeps the store's
-  `epoch`, taken from the first entry it holds; after a resubscribe, entries of the epoch
-  it had before are dropped, and the first entry of another epoch makes that one current
-  (the store was reopened, every `seq` started again, and the resubscribe's own answer
-  replaces every held entry).
-- **Resubscribing.** When the subscription is remade (`api/subscriptions.rs:140-196`),
-  what is held may have missed changes, and both kinds of held state are brought up to
-  date:
-  - entries: a `complete` store asks `allEntries` again, any other asks `getEntries` for
-    the ids it holds;
-  - documents in the `DocCache`: reconciled by state vector, exactly as held documents are
-    today (`backend.sync` with their state vectors, `subscriptions.rs:184-196`, the diffs
-    merged and `Change::Resynced` kept). Without it a cached document would miss the
-    edits made while nothing was heard, every later update to it would park as missing,
-    and a caller such as an MCP agent would edit stale text.
+  after the change, with `judged: None`, sent whenever the change altered its document
+  part. The server computes it once per change in `apply_node_update_from` and
+  `broadcast_tree_edit` (`handler.rs:2883`). A content-only change that moved neither
+  `text_tags`, `first_line` nor `data_kinds` carries none; the yrs bytes still ride along
+  for the documents the client holds whole (`DocCache`) and for views (`doc_session.rs`),
+  exactly as today. A client takes an entry for a node it holds, and for any node once the
+  store is `complete` (a new node is heard of this way, as today).
 - **The document cache** holds documents that a caller read whole (`Pimble::doc`, `edit`,
   `refresh`, a theme node, a sheet for references): at most 64 documents per `Pimble`,
   least recently used first out, kept current by the subscription's bytes while held,
-  and reconciled on resubscribe (above), exactly as held documents are today. 64 is a starting value measured in wave 5
-  (section 9), not a decision for Joe: it bounds MCP agents that edit many notes in a row
-  and is far below a store. A document is never kept because a listing named it.
-- **Access.** Entries arrive with the server's judgement for this principal, as nodes do
-  today (`Judged`, `held.rs:24`); notification entries keep the client's last judgement
-  and mark it stale, as a merged update does today.
+  and reconciled on resubscribe (below), exactly as held documents are today. 64 is a
+  starting value measured in wave 5 (section 9), not a decision for Joe: it bounds MCP
+  agents that edit many notes in a row and is far below a store. A document is never kept
+  because a listing named it.
+
+- **Freshness** has its own document, `docs/STRUCTURE_INDEX_FRESHNESS.md`, part of this
+  contract: the seven rules, resubscribing, `Rejudge`, and each case walked through. In
+  short: only the current subscription session's messages are taken; a session has one
+  epoch; the document part is replaced by a higher `seq` (or by any entry of the session's
+  epoch when the held one is older than it); the judgement comes only from answers and is
+  replaced by an `as_of` at least the held one's (or by any answer of a newer session);
+  and a judgement is current only when its `as_of` reaches the floor that heard changes
+  (`AccessChanged`, `AttachmentChanged`, `NodeMoved`) have raised.
 
 ## 7. RPC and API changes
 
@@ -443,7 +483,9 @@ All additive except where marked. Listed again in `docs/API_CONTRACT.md` section
 | new `getEntries { store_id, node_ids, include_deleted }` → `{ entries }` | the named entries the principal may read; tombstones only with `include_deleted` |
 | new `allEntries { store_id }` → `{ entries }` | every entry the principal may read (filtered by `Reach`): what `hold_store` asks |
 | new `matchNodes { stores, source, skip, today }` → `{ hits, scanned }` | a query metanode's match, evaluated on the server (section 8) |
-| `StoreChangedNotification.entry: Option<NodeEntry>` | serde default; older clients ignore it |
+| answers of `listEntries`, `getEntries`, `allEntries`, `matchNodes` | carry `epoch` and `as_of` at the top, and each entry its `judged` (`STRUCTURE_INDEX_FRESHNESS.md`) |
+| `StoreChangedNotification.entry: Option<NodeEntry>` and `at: Option<EntryVersion>` | serde default; older clients ignore them. `at` is the `seq` the change took, on every notification that took one (6.1) |
+| new `StoreChangeKind::AccessChanged` | how the store is held on this server changed (a role, read-only or comment roots, scope roots); carries `at`. An older client skips a notification it cannot parse (`pimble-api/src/rpc.rs:219-233`), so it skips this one and keeps today's behavior |
 | `getChildren`, `getNodes` | **unchanged in shape and behavior** (whole documents), kept for older clients; no current client calls them after wave 5; `Tree::node` per row then runs only for those |
 | `pimble_api::Backend` | gains `entries`, `child_entries`, `all_entries`, `match_nodes`; `children` and `fetch` (whole documents per row) are removed from the trait in wave 5 |
 | `Pimble::children`, `listing`, `walk` | answer `NodeEntry` (`Walked.node` becomes `Walked.entry`) |
@@ -488,7 +530,7 @@ listing methods may be removed is Open for Joe (section 12).
 | index upkeep | `every_tree_edit_keeps_the_index` (crdt): each `Tree` method in section 3's table, then `check_index()` | any path changes a document without refreshing its entry |
 | `doc_mut` guard | `doc_mut_refreshes_on_drop`: rename through `doc_mut`, read `live_fields` | the entry is stale |
 | no yrs handle on a held document | a `compile_fail` doctest on `HeldDoc`: `tree.doc(id).unwrap().ydoc()` and `.data_root()` | either compiles, so plugin data could be written past the index |
-| entry versions | `entry_versions_advance` (crdt): a rename, a tag removed (delete-only update) and a typed hashtag each raise `seq`; a plain keystroke keeps it; a rebuilt index has a new epoch | a client-visible change keeps its version, or a keystroke bumps it |
+| entry versions | `entry_versions_advance` (crdt): a rename, a tag removed (delete-only update) and a typed hashtag each raise `seq`; a plain keystroke keeps it; `judgement_changed` takes a `seq` and leaves every entry's `version`; a rebuilt index has a new epoch | a client-visible change keeps its version, a keystroke bumps it, or a judgement input does not advance the counter |
 | hashtags (D4) | `text_tags_come_from_the_index`: merge an update typing `#idea`, then `live_fields(id).text_tags`; and assert no `node` root key was written | the tag is missing, or anything was stored |
 | first line | `first_line_follows_text`: an untitled note's label through a merge, cut at 25 characters with the ellipsis | the label differs from `display_label` over the document |
 | repair | section 5: the oracle, `check_index` in the convergence test, 600 seeds, partial-replica and sharing suites | any analysis differs or a seed does not converge |
@@ -501,7 +543,18 @@ listing methods may be removed is Open for Joe (section 12).
 | notification entries | `notification_carries_the_new_entry`: a rename and a typed hashtag carry entries; a plain keystroke carries none | the client would miss or over-send |
 | client held state | conformance suite (`pimble-api/src/conformance.rs`): `tags_in`, `walk`, `find_anywhere`, `short_name`, `shown`, themes, `rows_pointing_here` answer exactly as before on the same fixture | any answer differs |
 | stale answers | `older_entry_never_replaces_newer` (`pimble-api`, a fake backend that holds a `getEntries` answer read before a rename and delivers it after the rename's notification) | the held title goes back to the old one |
-| reopened store | `entries_of_an_old_epoch_are_dropped` (`pimble-api`): close and reopen the store, deliver an answer from before the close after the resubscribe | an old-epoch entry is taken |
+| judgement, unchanged document | `rejudge_takes_access_with_an_equal_seq` (`pimble-api`, fake backend): an entry held as `Edit`, `as_of` 40; `AccessChanged { at: 41 }`; `rejudge` answers the same `version` with `Read`, `as_of` 41; `Pimble::node(..).access` is `Read` and current, and the pane's lock effect (`editor::set_read_only`, app test over the same fake) fires | an equal document `seq` drops the answer's judgement (the review's blocker), or the pane stays writable |
+| judgement, late answer | `late_answer_never_undoes_a_rejudge` (`pimble-api`): after the case above, deliver a `getEntries` answer read at `as_of` 40 with `Edit`; then, in a fresh fixture, deliver it before the `rejudge` answer | access goes back to `Edit`, or the `as_of` 40 judgement reads as current after `AccessChanged { at: 41 }` |
+| judgement floors | `heard_changes_raise_floors` (`pimble-api`): `AttachmentChanged` makes its host's judgement not current until an answer at its `at`; `NodeMoved` stamps the derived subtree `as_of = at`; a node `inherit` cannot derive is asked | a stale count or access reads as current |
+| grant change while disconnected | `resubscribe_judges_everything_again` (`pimble-api`): end the subscription, change the fake server's access with its counter not moving (a new token) and, in a second run, moving; resubscribe | any held judgement keeps the old access, or reads as current before the refresh answers |
+| reconnect, same server | `reconnect_takes_its_own_refresh` (`pimble-api`): end the subscription, rename on the server, resubscribe to the same epoch | the refresh's entry is dropped and the old title stays (the review's wording blocker) |
+| answers from an old session | `answers_from_before_a_resubscribe_are_not_taken` (`pimble-api`): a `getEntries` sent before the subscription ends is answered after it is remade; an event from the ended stream is delivered after the new one starts | either is taken, or the call hands its caller the untaken answer |
+| server restart | `restart_replaces_every_entry` (`pimble-api`): a new epoch whose `seq` (3) is below the held one (50) carries a rename; a held id the new server does not answer | the rename is refused for its lower `seq`, or the unanswered id stays held |
+| refresh and new nodes | `refresh_keeps_nodes_heard_after_it_was_read` (`pimble-api`): on a `complete` store, an `allEntries` refresh read at `as_of` 60, and a node made at `seq` 61 heard before the answer arrives | the new node is removed for being missing from the answer |
+| epoch inside a session | `another_epoch_in_a_session_resubscribes` (`pimble-api`): a notification of another epoch on a live stream | it is compared with held entries instead of making the store `lost` |
+| mounts | `mount_entries_are_held_under_the_source` (`pimble-api`, conformance server with a mount): `listEntries` through the mount, then `AccessChanged` on the source | the entries are held under the mounting store, or the source's change leaves them current |
+| counter on the server | `judgement_inputs_take_a_seq` (server): `grant::refresh` changing `access` sends `AccessChanged` with a new `seq`, and a `getEntries` after it answers `as_of` at or above it with the new access | the counter does not move, or an answer stamps the old access with the new `as_of` |
+| store close | `closing_a_store_ends_its_subscriptions` (server, over RPC and through the worker backend) | a subscriber's stream outlives the close, so it could see a second epoch |
 | cached documents on resubscribe | `resubscribe_reconciles_cached_documents` (`pimble-api`, conformance server): `Pimble::doc` a note, end the subscription, edit the note on the server, resubscribe; the cached document has the edit, a further edit merges with nothing missing, and `edit` writes over the current text | only entries are refreshed and the cached document stays behind |
 | client holds no documents | `hold_store_holds_entries_only`: after `tags_in` and `walk` on a 200-node store, `DocCache` is empty | a document was fetched whole for a structure read |
 | doc cache bound | `doc_cache_keeps_at_most_64` | more are held |
@@ -547,14 +600,17 @@ dependents, and wave 2 the gate in section 5.
 2. **Repair on the index.** `analyze`, `validate_tree`, `repair`, `repair_held`, scope
    groups and share claims read entries. Gated on section 5; the oracle stays as a test.
 3. **The server's wire.** `listEntries`, `getEntries`, `allEntries`, `matchNodes` (the
-   matcher moved into `pimble-crdt`), the notification's `entry`, the `Backend` methods
-   and their RPC and worker implementations, the server tests in section 9. `getChildren`
-   and `getNodes` unchanged.
+   matcher moved into `pimble-crdt`), the notification's `entry` and `at`,
+   `AccessChanged`, answers' `epoch`, `as_of` and judgements, `grant::refresh` writing under
+   the write lock, a closed store ending its subscriptions, the `Backend` methods and their
+   RPC and worker implementations, the server tests in section 9. `getChildren` and
+   `getNodes` unchanged.
 4. **App rows hold entries.** Row state is `NodeEntry`; labels from `first_line`; every
    reader in 4.4 reads its view's document. The app still calls today's `Pimble` methods
    and keeps only the entry of what they answer, so this wave stands alone and removes the
    per-row content cache (up to 21 MB) and the per-row decode for labels.
-5. **`pimble_api` holds entries.** `HeldStore` as in 6.2 with `DocCache`; every reader in
+5. **`pimble_api` holds entries.** `HeldStore` as in 6.2 with `DocCache` and the freshness
+   rules (`STRUCTURE_INDEX_FRESHNESS.md`) with their tests; every reader in
    4.3 moves; `Pimble::children`/`listing`/`walk` answer entries; query metanodes call
    `matchNodes`; `local_documents` and `passes_through` removed; the MCP, the CLI and the
    plugin host follow; ABI 8 and the library plugins rebuilt. The measurements in
