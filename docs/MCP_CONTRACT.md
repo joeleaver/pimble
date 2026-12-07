@@ -952,6 +952,57 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
    over mid-session with the client none the wiser. The existing tool tests keep running
    against the handler as they do today. Walk-through on a scratch app (own port, scratch
    XDG dirs): Claude Code over HTTP and a bridge at once, editing one note with the app.
+10. **[Joe] Who runs the Pimble server when the app is closed** (Joe, 2026-12-07: is a
+    Windows service the right way, and what is the Mac equivalent?).
+
+    **Not a system service, on any OS.** A Windows service (and a macOS LaunchDaemon, or a
+    system systemd unit) runs outside the person's login session, as a system account or
+    before anyone logs in. Everything the server needs is per-person: the stores in their
+    folders, `keys.json` with the account's keys, `agents.json`, `state.json`, the config
+    and data dirs, which resolve per user. A service would need to be told whose files
+    those are, would hold one person's decrypted keys in a process that is not theirs, and
+    needs an administrator to install. Each OS has a per-user equivalent instead:
+
+    | OS | Start at login | Start on first connection |
+    | --- | --- | --- |
+    | Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no admin; an MSIX package would use its `StartupTask` instead), or a scheduled task at logon | none for a per-user program |
+    | macOS | a LaunchAgent (`~/Library/LaunchAgents/*.plist`, `RunAtLoad`), or `SMAppService.agent` / `.mainApp` on macOS 13+ (shown in Login Items) | the same LaunchAgent with `Sockets`: launchd holds the port and starts the server on the first connection (`launch_activate_socket`) |
+    | Linux | XDG autostart (`~/.config/autostart/pimble.desktop`) for the tray app, or a `systemd --user` unit | a `systemd --user` socket unit (`sd_listen_fds`) |
+
+    Three ways to put it together:
+
+    1. **Today's model, plus start-at-login.** The app embeds the server, and every client
+       joins it or starts one (`pimble_server::local`). Closing the window already keeps
+       Pimble in the tray, running the server (on by default, docs/NOTIFICATIONS_CONTRACT.md
+       section 4). The only gap is a person who quit Pimble or has not opened it since they
+       logged in, and the stdio bridge (item 7) covers that for every MCP client by starting
+       the server when one is needed. A setting "Start Pimble at login, in the tray" (Run key
+       / XDG autostart / LaunchAgent) closes the gap for HTTP-direct clients too. No new
+       process kind, and nothing per-OS beyond the one autostart entry.
+    2. **A headless per-user server that the app, the MCP and the CLI all join**, started at
+       login. It keeps sync and notifications going with no window. The app would stop
+       embedding the server and become a client of the daemon, and the app's handover rules
+       (item 5 of "Which server it talks to") would be replaced by "the daemon hosts". The
+       cost is the server's memory, all day, whether or not the person uses Pimble that day.
+       The efficiency study measured it (2026-12-07, docs/EFFICIENCY_STUDY.md): an open store
+       holds every node document decoded, about 112 MB of heap for the 638-note Family store
+       (5.8 MB on disk, about 19x), plus the embedding model (peak 767 MB resident during a
+       backfill, CLAUDE.md "Search index"). A tray app costs the same while it runs. The
+       daemon only differs in also running when the person has quit Pimble.
+    3. **Socket activation where the OS has it** (systemd `--user` socket on Linux, launchd
+       `Sockets` on macOS), with option 1's start-at-login or the bridge on Windows. The
+       server starts on the first connection and could stop when idle. This needs code per
+       OS to take over an inherited socket, and does nothing on Windows, where most of the
+       non-Joe users are (the app is not built for macOS yet). The bridge already gives
+       "start on first use" on every OS.
+
+    **Recommended: option 1.** Add the per-user "Start Pimble at login, in the tray" setting.
+    Recommended off by default, which is Joe's call: on means hundreds of MB from login. No
+    Windows service, no LaunchDaemon, no headless daemon. Socket activation and a headless
+    server stay open for later. Revisit option 2 when the efficiency study's work lets a
+    server keep stores without holding every document decoded (its finding 12 lists what
+    still needs full residency), because then an always-on server becomes cheap. The macOS
+    LaunchAgent is written when a Mac build exists.
 
 ## Later
 
