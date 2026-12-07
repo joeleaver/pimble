@@ -27,7 +27,7 @@ Joe's.
   children order, title, type, tags including hashtags, fields, appearance keys,
   tombstone, share marker, state vector) costs 464 bytes per note: 0.30 MB for Personal,
   0.2% of its documents' 174.8 MB. Loading one document on demand takes 28 µs at the
-  median and 1.6 ms at p99. The slowest of Joe's 1,330 documents takes 44 ms.
+  median and 1.6 ms at p99. The slowest of the 1,292 Personal and Family Management documents takes 44 ms.
 - **Recommendation:** documents at rest, loaded on demand, with a derived structure index
   always in memory. Reach it in two steps. Step 1: make every reader that only needs
   structure use the index, and stop the app's second copy. Step 2: let the server evict
@@ -124,7 +124,7 @@ characters, because every mark boundary, block and attribute splits a run.
 | call | median | p95 | allocates in proportion to |
 |---|---|---|---|
 | `NodeDoc::fields()` | 2.4 µs | 27 µs | text length (corr. 0.92): it walks the content for hashtags |
-| `Tree::node()` | 7.3 µs | 81 µs | the whole document (corr. 1.00): it calls `save()`, about 1.9 bytes allocated and 2.5 ns per disk byte |
+| `Tree::node()` | 7.3 µs | 80 µs | the whole document (corr. 1.00): it calls `save()`, about 1.9 bytes allocated and 2.5 ns per disk byte |
 
 `Tree::node` is what every listing answers with (server `get_children`, `getNodes`, the
 client's `listing`). Each row therefore re-encodes its whole document, ships it base64 in
@@ -135,7 +135,8 @@ it (`pimble-app/src/state/nodes.rs:55`). Opening the folder that holds `edabbfd5
 
 ### New yrs clients inflate documents
 
-Every NodeDoc-level edit (MCP, CLI, importer, `replace_text`) runs `model_edit_steps`
+Every Markdown-level edit (`replace_text` and the other edits in `markdown_edits.rs`, and
+`split.rs`; the MCP's and CLI's path) runs `model_edit_steps`
 on a freshly loaded copy, so it opens a new `CollabSession` and a new yrs client. A
 synthetic note of 9,999 characters:
 
@@ -145,7 +146,7 @@ synthetic note of 9,999 characters:
 | 200 load→edit→save cycles, each a new client | 324 | 127.5 KB (+85%) | 16.3 KB (+32%) |
 
 In the synthetic "history" stores (50 edits per note), state vectors grew from about 20 to
-about 466 bytes per document. Open time went up 2.6x and diff time 2x.
+about 462 bytes per document. Open time went up 2.6x and diff time 2x.
 
 ## 2. History bloat
 
@@ -164,7 +165,8 @@ path; every document except the three store roots):
 - The worst ratio is canvas `55543d95`: 81 KB stored, 22 KB fresh (3.68x). That is paint
   history; Flatten Layer replaces a layer's operations but leaves yrs tombstones
   (`docs/DRAWING_CONTRACT.md`). The canvas that broke sync (4.9 MB,
-  `docs/SYNC_LIMITS_CONTRACT.md`) is the same kind of case.
+  `docs/SYNC_LIMITS_CONTRACT.md`) is very likely `edabbfd5`, the 4.9 MB note with a 5.9 MB
+`data` root.
 
 **Conclusion.** With GC on, history costs little disk and almost no memory on Joe's
 stores. Compaction is a remedy for pathological documents (canvases, many-client edits),
@@ -198,8 +200,9 @@ included, and keeps it current until the store closes. There is no eviction. The
 | open editors | rinch's own collab copy of each open note | per open note |
 | each `pimble-mcp` that ran a whole-store tool | the API cache again | 265 MB anon seen in one |
 
-On Joe's machine on 2026-12-07, 34 `pimble-mcp` processes were alive. Most use about 9 MB,
-but one held 265 MB anon. Joe's live app (up three days) moves between 390 and 745 MB RSS,
+On Joe's machine at 14:57 on 2026-12-07, 34 `pimble-mcp` processes were alive (they come and
+go with Claude sessions; 28 a few hours later). Most used about 9 MB, but one held 265 MB
+anon at that moment. Joe's live app (up three days) moves between 390 and 745 MB RSS,
 with another 470–790 MB in swap (sampler in the rinch session's notes). When the API cache
 is filled, the two decoded copies come to about 575 MB of requested heap, roughly half of
 that total. Whether the live app had filled it was not checked; doing so would mean
@@ -220,7 +223,7 @@ crates 100 MiB, and decoded images 153 MiB.
 | Personal | 208 / 191 / 169 ms | 174.8 MB |
 
 Inside the real app (Joe's log, 2026-12-04), opens ran concurrently with index, link and
-repair work and took 0.13 s (Apex), 1.15 s (Family Management) and 1.55 s (Personal).
+repair work and took 0.10 s (Apex), 1.15 s (Family Management) and 1.55 s (Personal).
 
 **App start to usable** (Joe's log, 2026-12-04, 0.35.0):
 
@@ -228,7 +231,7 @@ repair work and took 0.13 s (Apex), 1.15 s (Family Management) and 1.55 s (Perso
 |---|---|
 | +34 ms | window built |
 | +1.8 s | plugins scanned; the "plugins loaded" mark is at +2.7 s, when the main thread got to it |
-| +1.6 to +4.6 s | `pimble-mcp` held port 7462 and was asked to hand over. Two probes, then one failed bind |
+| +1.6 to +4.6 s | `pimble-mcp` held port 7462 and was asked to hand over three times, then a probe got no answer and one bind failed |
 | +4.6 s | connected |
 | +4.9 s | Apex open |
 | +5.9 s | Family Management open |
@@ -262,8 +265,10 @@ paragraphs, so heap per byte is lower than real notes: 6.7 against 9.3):
 
 Everything grows linearly with total content: about 0.03 ms of open time per plain note
 (0.08 ms with edit history), and heap at 6.7–7.0 bytes per disk byte for plain text. Real
-notes cost 9.3–19 bytes per disk byte. So a person with 20,000 real notes would need, by
-these slopes (a calculation, not a measurement), about 1–2 GB *per copy*. Time stays under
+notes cost far more per note: 232 KB of heap on average (282.5 MB over 1,215 notes; 184 KB
+without the two outliers), against 31 KB for a synthetic note. So a person with 20,000 notes
+like Joe's would need about 3.5–5 GB *per copy* (a calculation from measured per-note costs,
+not a measurement). Time stays under
 two seconds at that size; memory is what does not scale.
 
 ## 5. Other costs
@@ -325,7 +330,8 @@ A node's document stays the only CRDT and the only thing anyone writes. The serv
 in memory:
 1. a **structure index** of every document: id, `parent_id`, `placed_under`, children
    order, title, type, tags including text hashtags, `field:*` keys,
-   icon/color/background/theme, `deleted_at`, timestamps, `attached_to`, the share marker,
+   icon/color/background/theme, `deleted_at`, timestamps, `attached_to`, `became`, a
+   metanode's viewer and source, the share marker,
    the state vector, and the delete-set digest the convergence reports use;
 2. a **bounded cache of decoded documents**: documents open in a view or subscribed,
    documents with unflushed changes (pinned), and recently used ones up to a byte budget.
@@ -354,7 +360,9 @@ view, not a projection anyone edits, and edits still go only to node documents t
 | partial replicas, scope sets, `Reach` | tree shape per scope root | index; unchanged rules |
 | move, transplant | `move_or_transplant`, `take_cutting`, `plant` over a subtree | load the subtree's documents for the operation (bounded by the subtree), as a transplant already reads them |
 | mounts | the mount node's fields | index |
-| query metanodes | the client's whole held store; text only when a condition asks (`matching.rs:130`) | conditions on fields and tags run over the index; text conditions go to the search index or load matches on demand. Where they run (server or client over a replicated index) is a design choice; a read-only listing is fine under the rule |
+| query metanodes | the client's whole held store; text only when a condition asks (`matching.rs:130`) | conditions on fields and tags run over the index; text conditions go to the search index or load matches on demand. The search index lags
+by its 2 s debounce and stems words, while today's match is exact, so that would change
+what matches (D5). Where they run (server or client over a replicated index) is a design choice; a read-only listing is fine under the rule |
 | `tags_in`, themes, short names, Recently Deleted, `documents_under`, `roots_above`, `attachments_of`, notice watches | scans of every document | index. A theme node's own data is a small document, loaded on demand |
 | `syncNodes`, plain link reconcile | every state vector, then diffs | state vectors from the index; load only documents whose vectors differ. A reconnect between synced servers loads nothing |
 | vault link catch-up, convergence reports | `doc_diff` of every document; state vector and digest | compare against `sync-state.json`'s known vectors first; load only what is ahead. This fix is worth doing now, under any direction |
@@ -363,6 +371,8 @@ view, not a projection anyone edits, and edits still go only to node documents t
 | backlinks re-check | decoded `links()` of each hit | load the hits (few) |
 | live editing, presence | the document resident while open | pinned while any view, subscription or link holds it |
 | browser worker | same server over OPFS | same code. OPFS reads are async, which is why the cache API must be async on both targets |
+| merging a remote update into an evicted document | `apply_node_update_from` and `derive_changes` need the document before the merge | load on demand; a busy sync link touching many unopened documents churns the cache, so the budget and the link's batching need measuring in Step 2 |
+| plugin viewers (kanban, todo, timeline) | children's data and text through the app's listings | the viewer asks for the documents it shows; listings without content (D3) change their API |
 | sheets' `rows_pointing_here`, references | `walk` of every document's data | needs its own derived entry (rows that point at a node), or a search-index field. **Open design point** |
 
 The hard part is not any one row of this table. It is the **async document access**: today a
@@ -391,7 +401,7 @@ enough at Joe's scale. Persist when open time matters. **Joe's call** (D2).
   epoch must either be lost or be rebased by the device doing the reset, which is "one
   device interpreting another's edits". Not recommended.
 - **Targeted fixes that do pay:**
-  1. *One client per held document.* NodeDoc-level edits (MCP, CLI, importer) should keep
+  1. *One client per held document.* Markdown-level edits (MCP, CLI) should keep
      one `CollabSession` per held document instead of opening one per edit. That gives
      +85% heap back on documents edited many times this way. It is an engineering fix,
      with one safety rule: a client id is never shared between processes or reused across
@@ -401,6 +411,8 @@ enough at Joe's scale. Persist when open time matters. **Joe's call** (D2).
      are) referenced from the canvas, rather than yrs content, the document would carry a
      reference and not the pixels or their tombstones. This needs a look at what the 5.9 MB
      `data` root actually holds. That was not inspected, because it is private data.
+     It depends on blobs replicating (images waves 2–3): today blobs stay on the device, so
+     moving canvas pixels into them would stop canvas content from syncing.
      **Open; worth its own short study.**
 - **A different CRDT library.** yrs's 470 B per struct is the floor of everything above.
   Changing it would mean re-engineering rinch's collab layer, every document and the
@@ -455,7 +467,8 @@ storage and residency contract. That is the decision below.
    in the document. A value derived from text and written back into the CRDT can disagree
    with the merged text after concurrent edits, which "Everything is co-editable" rules out.
 5. **D5, query metanodes.** Evaluate them on the server over its index, or on the client
-   over a replicated read-only index.
+   over a replicated read-only index; and whether text conditions may use the search index
+   (2 s behind, stemmed) or must keep today's exact match by loading candidates.
 6. **D6, a memory budget** for decoded documents (Step 2), and whether it is a setting.
 7. **D7, no history compaction.** Confirm that epoch resets are off the table, and that
    canvas data moving out of text documents is the path for the pathological cases.
