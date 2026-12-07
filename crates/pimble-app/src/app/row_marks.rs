@@ -3,9 +3,10 @@
 //! indexing, sync) and the spinner of children slow to come.
 //!
 //! Each is built only for a row that can show it, and is `None` otherwise:
-//! a row is about forty DOM nodes, each costing rinch a slab entry, styles
-//! and a layout box, and with a thousand rows shown the elements a row
-//! never shows were most of the explorer's memory (2026-12-07).
+//! every element costs rinch a slab entry, styles and a layout box, and with
+//! a thousand rows shown the elements a row never shows were most of the
+//! explorer's memory. A plain leaf row built 28 elements before, 9 now
+//! (2026-12-07; `tree_row_tests`).
 
 use pimble_core::{NodeId, StoreId};
 use rinch::prelude::*;

@@ -141,3 +141,145 @@ fn enter_commits_what_was_typed() {
         .collect();
     assert_eq!(renamed, ["Recipes and more"]);
 }
+
+// ── What a row builds when shown, after it is drawn ─────────────────────
+//
+// The parts a row rarely shows are built by rinch's `if`, which runs again
+// when a signal it reads changes. These change the state after the row is
+// drawn and check that the same row (not a rebuilt one) follows.
+
+/// The list item of the row of `value`.
+fn row_item(app: &TestApp, value: &str) -> NodeHandle {
+    app.query_all(".rinch-tree__node")
+        .into_iter()
+        .find(|li| li.get_attribute("data-value").as_deref() == Some(value))
+        .expect("the row is drawn")
+}
+
+/// Node `id` of the explorer's store as it is now, changed by `f`.
+fn change_node(e: &Explorer, id: NodeId, f: impl FnOnce(&mut Node)) {
+    let mut node = e.store.get_node_signal(e.store_id, id).map(|sig| untracked(|| sig.get())).expect("the node is held");
+    f(&mut node);
+    e.store.upsert_node(e.store_id, node);
+}
+
+#[test]
+fn discussions_appear_and_go_on_a_row_already_drawn() {
+    let mut e = explorer();
+    let value = row_value(e.store_id, e.named);
+    let item = row_item(&e.app, &value).node_id();
+    assert!(e.app.query_all(".pimble-tree-discussions").is_empty(), "no discussions, no count");
+
+    change_node(&e, e.named, |n| n.attachments = 2);
+    e.app.settle();
+    let shown = e.app.query_all(".pimble-tree-discussions");
+    assert_eq!(shown.len(), 1, "the count appears when a discussion does");
+    assert!(e.app.text(&shown[0]).contains('2'), "and says how many");
+    assert_eq!(row_item(&e.app, &value).node_id(), item, "the row was not drawn again");
+
+    change_node(&e, e.named, |n| n.attachments = 0);
+    e.app.settle();
+    assert!(e.app.query_all(".pimble-tree-discussions").is_empty(), "the count goes with the last one");
+    assert_eq!(row_item(&e.app, &value).node_id(), item);
+}
+
+#[test]
+fn people_appear_and_go_on_a_row_already_drawn() {
+    use crate::presence::Present;
+    use pimble_rpc::PresenceWho;
+
+    let mut e = explorer();
+    let value = row_value(e.store_id, e.plain);
+    let item = row_item(&e.app, &value).node_id();
+    assert!(e.app.query_all(".pimble-tree-people").is_empty(), "nobody there, no people box");
+
+    let sam = Present {
+        session: "sam1:0".to_string(),
+        who: Some(PresenceWho { sub: "sam".to_string(), agent: None }),
+        device: "laptop".to_string(),
+        focused: true,
+        text: None,
+        board: None,
+        moved_ms: 0.0,
+        expires_ms: f64::MAX,
+    };
+    e.store.presence.set([((e.store_id, e.plain), vec![sam])].into_iter().collect());
+    e.app.settle();
+    let boxes = e.app.query_all(".pimble-tree-people");
+    assert_eq!(boxes.len(), 1, "someone opened the note: its row has the people box");
+    assert_eq!(e.app.query_all(".pimble-tree-people__dot").len(), 1, "a dot for them");
+    assert_eq!(row_item(&e.app, &value).node_id(), item, "the row was not drawn again");
+
+    e.store.presence.set(Default::default());
+    e.app.settle();
+    assert!(e.app.query_all(".pimble-tree-people").is_empty(), "they left: the box goes");
+    assert_eq!(row_item(&e.app, &value).node_id(), item);
+}
+
+#[test]
+fn the_unread_dot_follows_what_is_read() {
+    use pimble_core::node_types;
+    use pimble_crdt::NodeDoc;
+    use pimble_discussion::{Author, Body, Discussion, Stamp};
+
+    let mut e = explorer();
+    let value = row_value(e.store_id, e.named);
+    // A discussion on the folder with one message from someone else.
+    let mut discussion = Node::new(node_types::DISCUSSION);
+    let mut doc = NodeDoc::new();
+    doc.apply_update(&pimble_discussion::new_content(None)).unwrap();
+    let alice = Author::new("alice", "Alice");
+    Discussion::of_node(&doc)
+        .edit(|t| t.post(Stamp::new(Some(&alice), "2026-12-07T10:00:00.000Z"), None, &Body::plain("look at this")))
+        .into_result()
+        .unwrap();
+    discussion.content = doc.save();
+    let discussion_id = discussion.id;
+    e.store.upsert_node(e.store_id, discussion);
+    e.store.attachments.update(|map| {
+        map.insert((e.store_id, e.named), vec![discussion_id]);
+    });
+    change_node(&e, e.named, |n| n.attachments = 1);
+    e.app.settle();
+    let item = row_item(&e.app, &value).node_id();
+    let dot_shown = |app: &TestApp| {
+        let dots = app.query_all(".pimble-tree-discussions__unread");
+        assert_eq!(dots.len(), 1, "the discussions count has its dot");
+        !dots[0].get_attribute("style").unwrap_or_default().contains("display: none")
+    };
+    assert!(dot_shown(&e.app), "Alice's message is unread");
+
+    // Read it, as the discussion view does when it shows the message.
+    let snap = Discussion::of_node(&doc).read();
+    let ids: Vec<String> = snap.messages.iter().map(|m| m.id.clone()).collect();
+    assert!(crate::personal::with(|p| p.mark_read(&e.store_id.to_string(), &discussion_id.to_string(), &snap, &ids)));
+    crate::personal::changed(e.store);
+    e.app.settle();
+    assert!(!dot_shown(&e.app), "read: the dot goes");
+    assert_eq!(row_item(&e.app, &value).node_id(), item, "the row was not drawn again");
+}
+
+#[test]
+fn a_node_just_made_mounts_with_an_empty_focused_rename_box() {
+    let mut e = explorer();
+    let root = untracked(|| e.store.get_store_signal(e.store_id).map(|s| s.with(|st| st.root_node_id))).expect("the store is held");
+    // The explorer asked for a node under the root (its keyboard, "+"),
+    // and it came.
+    let made = Node::document("Untitled");
+    let made_id = made.id;
+    crate::state::set_pending_create(e.store_id, root, String::new());
+    let value = crate::state::take_pending_create(e.store_id, root, made_id).expect("the node the explorer asked for");
+    assert_eq!(value, row_value(e.store_id, made_id));
+    e.store.upsert_node(e.store_id, made);
+    e.store.set_children(e.store_id, root, vec![(e.store_id, e.plain), (e.store_id, e.named), (e.store_id, made_id)]);
+    e.store.bump_tree_structure();
+    e.app.settle();
+
+    row_item(&e.app, &value);
+    assert_eq!(untracked(|| e.store.renaming_node.get()).as_deref(), Some(value.as_str()), "its row started renaming it");
+    let boxes = e.app.query_all("input");
+    assert_eq!(boxes.len(), 1, "the new row has its rename box");
+    assert_eq!(e.app.value(&boxes[0]).as_deref(), Some(""), "typed from nothing, not after the name it was made with");
+    assert_eq!(e.app.focused().map(|f| f.node_id()), Some(boxes[0].node_id()), "the box has the keyboard");
+    assert!(!crate::state::take_pending_rename(&value), "the rename was taken once");
+}
