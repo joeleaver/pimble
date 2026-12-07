@@ -515,8 +515,11 @@ listings stop carrying `Node.content`. The full design, readers and waves are in
 - **A new type, `pimble_core::NodeEntry`:** a `Node` without `content`, plus `deleted_at`,
   `first_line` (the text's first line, for an untitled node's label) and `data_kinds` (which
   plugin data the document holds). `NodeFields::into_entry` is the one mapping;
-  `into_node` is built on it. `NodeEntry.children` is the node's own stored list, deduped:
-  which children are live is read from the entries held.
+  `into_node` is built on it. `NodeEntry.stored_children` is the node's own stored list,
+  deduped (renamed from `children` on purpose: `Node.children` is the live list);
+  `Pimble::live_children` is the filtered view, read from the entries held. Every entry
+  carries a `version` (the index's epoch and counter), and a client replaces a held entry
+  only with a newer one, so an answer read before a change cannot undo it.
 - **New RPCs:** `listEntries { store_id, node_id }` (a node's live children as entries,
   through mounts), `getEntries { store_id, node_ids, include_deleted }`,
   `allEntries { store_id }` (every entry the principal may read; what `hold_store` asks),
@@ -530,12 +533,14 @@ listings stop carrying `Node.content`. The full design, readers and waves are in
   No current client calls them after wave 5 of that contract. When they go is Joe's call
   (that contract's section 12).
 - **`Backend`:** gains `entries`, `child_entries`, `all_entries`, `match_nodes`; loses
-  `children` and `fetch`. `StoreCapabilities::local_documents`, which no backend sets, is
-  removed with the `passes_through` branches.
+  `children` and `fetch`. `StoreCapabilities::local_documents`, which no real backend sets
+  (only the router's test double does), is removed with the `passes_through` branches.
 - **`Pimble`:** `children`, `listing` and `walk` answer `NodeEntry` (`Walked.entry`);
   `node` and `doc` still answer one node whole. `HeldStore` holds entries and a document
   cache of at most 64 documents read whole, kept current by the subscription's bytes.
-  `tags_in`, `walk`, names, `TreeView`, `shown`, themes, references and sheets' `Book` read
+  On resubscribe, entries are asked again and cached documents are reconciled by state
+  vector, as held documents are today.
+  `tags_in`, `walk`, names, `TreeView`, `shown`, `rejudge`, themes, references and sheets' `Book` read
   entries, and load only the documents they must read whole (a theme node, a sheet).
 - **Plugins:** `ABI_VERSION` 8; `Children`/`Fetch` replies carry entries; library plugins
   are rebuilt in the same release.

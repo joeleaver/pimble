@@ -62,12 +62,32 @@ pub struct Entry {
     pub data_kinds: DataKinds,
     /// `NodeDoc::state_vector`, encoded.
     pub state_vector: Vec<u8>,
+    /// When the client-visible part of this entry last changed (section 6.2).
+    /// Not derived from the document: the index stamps it.
+    pub version: EntryVersion,
 }
+
+/// `epoch` is drawn at random when the index is built (every open, D2);
+/// `seq` is the index's own counter, taken on every change.
+pub struct EntryVersion { pub epoch: u64, pub seq: u64 }
 
 pub struct StructureIndex {
     entries: HashMap<NodeId, Entry>,
+    epoch: u64,
+    next_seq: u64,
 }
 ```
+
+**Versions.** A refresh that changes any part of the entry a client sees (everything in
+`NodeEntry` below except the judged `access` and `attachments`) stamps the entry with
+`(epoch, next_seq)` and advances `next_seq`; a refresh that changes only the state vector
+or nothing keeps the stamp. Under the write lock, so a version names exactly one entry
+value. Why a counter and not a stamp from the state vector: yrs state vectors count
+inserts only, and an update that only deletes (removing `custom["icon"]` or a tag,
+undeleting, which removes `deleted_at`, deleting the text that held a hashtag) leaves the
+state vector as it was, so two different entries would carry the same stamp. Why the
+epoch: the index is not persisted, so `seq` starts again at every open; the epoch tells a
+reopened store's counters apart from the last open's.
 
 `NodeFields` (`crates/pimble-crdt/src/node_doc.rs:120`) already carries what the study's
 list names: `parent_id`, `placed_under`, `node_type`, `title`, timestamps, `deleted_at`,
@@ -107,7 +127,7 @@ pub struct NodeEntry {
     pub parent_id: Option<NodeId>,
     pub node_type: String,
     pub metadata: NodeMetadata,          // title, timestamps, tags (union), text_tags, custom, fields, metanode
-    pub children: Vec<NodeId>,           // the stored list, `Entry::children` deduped, first occurrence kept
+    pub stored_children: Vec<NodeId>,    // the stored list, `Entry::children` deduped, itself dropped, first occurrence kept
     pub became: Option<PimbleUrl>,
     pub attached_to: Option<NodeId>,
     pub deleted_at: Option<DateTime<Utc>>,   // serde default, skipped when None
@@ -115,13 +135,23 @@ pub struct NodeEntry {
     pub data_kinds: DataKinds,               // serde default, skipped when empty
     pub attachments: u32,                    // judged per answer, as on `Node`
     pub access: StoreAccess,                 // judged per answer, as on `Node`
+    pub version: EntryVersion,               // `Entry::version`; compared before replacing (section 6.2)
 }
 ```
 
-- `NodeEntry.children` is a function of the node's own document (its list, deduped), not
-  of other documents. Which of those children are live is the reader's question, answered
-  from the entries it holds; the server's `Tree::get_children` filter (`tree.rs:331`) stays
-  a server read. That makes an entry exact to update from one document's change (section 6).
+- `NodeEntry.stored_children` is a function of the node's own document (its list, deduped),
+  not of other documents. That makes an entry exact to update from one document's change
+  (section 6). It is **not** what `Node.children` is today: `Node.children` is the live,
+  filtered list (`Tree::node`, `rules.rs:340`, takes `Tree::get_children`, `tree.rs:331`).
+  The field has a new name on purpose, so the compiler finds every reader of the old one.
+- **The filtered view** is `HeldStore::live_children(id)`, answered by
+  `Pimble::live_children(store, id)`: the stored list with every id dropped whose held
+  entry is not live (no entry, uninitialized, or `deleted_at` set), the rule of
+  `Tree::get_children` over entries. It is exact once the store is `complete` (all
+  entries held, `allEntries`, 0.30 MB for Personal), which every reader of it asks for
+  first; on a store that is not complete, ids it lists without a held entry are asked with
+  `getEntries` before answering. Readers that test the list today and move to it in waves
+  4 and 5 are listed in section 4.4.
 - `NodeFields::into_entry(id)` becomes the one mapping of stored fields to an entry, and
   `NodeFields::into_node` (`node_doc.rs:166`) is built on it. `Node` stays as it is on the
   wire for `getNode`; `Node::entry(&self)` and `Node::from_entry(entry, content)` convert.
@@ -150,10 +180,29 @@ manager's write lock), and no reader can see a document and its entry disagree.
 | `Tree::repair`, `repair_held` | `tree/shape.rs:35`, `rules.rs:242` | as structural edits; `repair_held`'s scope trees take entries with their documents (`take_held`), so a scope pass derives nothing again |
 | migration from `store.yrs` | `rules.rs:266,320` | builds documents, then `from_docs` |
 
-`NodeDoc::edit` is `pub(crate)` (`node_doc/transactions.rs:30`), so outside `pimble-crdt` the
-only way to change a held document is `doc_mut` or a `Tree` method: the guard closes the
-last gap. Inside the crate every `self.docs[&id].edit(...)` is in a `Tree` method that
-returns a `TreeEdit`, and the refresh runs over `edit.touched`.
+`NodeDoc::edit` is `pub(crate)` (`node_doc/transactions.rs:30`), but that is not the only
+way to write: `NodeDoc::ydoc()` and `data_root()` (`node_doc/data.rs:93,98`) hand out the
+yrs document and the `data` root through `&NodeDoc`, and `pimble-board`
+(`doc.rs:263,269`), `pimble-sheet` (`doc.rs:218`) and `pimble-discussion` (`doc.rs:218`)
+clone that `Doc` and write through it whenever they like, guard or no guard. So a held
+document's yrs handles must not be reachable at all:
+
+- `Tree::doc` returns `&HeldDoc`, and `DocMut` derefs to `HeldDoc`: a `#[repr(transparent)]`
+  wrapper over `NodeDoc` with every public `NodeDoc` method except `ydoc` and `data_root`
+  (it offers `has_missing_updates()` for the one read of `ydoc` on a held document,
+  `pimble-api` `held.rs:143`). A cloned `Doc` can outlive any guard, so no guard could
+  cover it; the wrapper makes the clone impossible.
+- Plugin data written into a held document goes the way `applyEdit` already sends it
+  (the comment on `ydoc` says so): build the board, sheet or discussion over a separate
+  `NodeDoc` (loaded from `save()`, or the client's own copy), and merge the update it
+  answers through `Tree::apply_update`, which refreshes the entry. On the server no code
+  writes plugin data into a held document today; it reads it from loaded copies
+  (`notices/detect.rs:43-48`).
+- Enforced by the compiler, and pinned by a `compile_fail` doctest on `HeldDoc` that calls
+  `tree.doc(id).unwrap().ydoc()` (section 9).
+
+Inside the crate every `self.docs[&id].edit(...)` is in a `Tree` method that returns a
+`TreeEdit`, and the refresh runs over `edit.touched`.
 
 **Refreshing an entry** is `Entry::of(&NodeDoc)`: `stored_fields`, `text_tags`, `raw_children`,
 `left_children`, `first_line`, `data_kinds`, `state_vector`. Cost per merge: `fields()` was
@@ -163,9 +212,18 @@ vector), per `NodeUpdateEffect` (`content`, `data`, `structure`).
 
 **`apply_node_update_from`** (`pimble-server/src/handler.rs:2903`) is where the server sees
 both sides of a merge. It reads the entry before and after (replacing `Tree::shape`,
-`rules.rs:67`, and `DocShape` with entries, so `derive_changes`, `rules.rs:87`, judges the
-same values it does now), and puts the new client entry on the notification when the
-client-visible part changed (section 6). The search feed beside it is unchanged.
+`rules.rs:67`, and `DocShape` with entries), and puts the new client entry on the
+notification when the client-visible part changed (section 6). The search feed beside it
+is unchanged.
+
+`derive_changes` (`rules.rs:87`) must judge the same values it does now. `DocShape.fields`
+is `stored_fields()`, whose `text_tags` is always empty; an entry's `fields` has them
+filled from the text. Compared as they are, an update that changes structure and also
+types a hashtag would read as a changed `node` root: `MetadataUpdated` where today a list
+change gives only `TreeStructure`, and a same-value structural rewrite gives
+`MetadataUpdated` instead of `TreeStructure`. So `derive_changes` compares the `node` root
+as stored: `Entry::stored_eq(before, after)` compares `fields` with `text_tags` left out.
+A hashtag change is content, and earns `ContentUpdated` from `effect.content` as today.
 
 ## 4. Readers
 
@@ -222,6 +280,8 @@ client-visible part changed (section 6). The search feed beside it is unchanged.
 | `TreeView` for `HeldView`: `bare`, `parent`, `children`, `label` | `tree_view.rs:41,60,64,88` | `live_fields` (a text walk), `Tree::node` (`save()`), `text_of` | entries; `label` by the entry form of `display_label` |
 | `tree_view.rs:182` (a move's parent check) | `tree_view.rs:182` | held document's `parent_id` | entry |
 | `shown`, `shown_after` | `view.rs:157,197` | held documents, reconciled by state vector | entries; `shown_after` asks `getEntries` for the affected ids |
+| `held_now` | `view.rs:143` | `fetch_one` (whole document) for a `local_documents` store, else the held document | the held entry; the `local_documents` branch goes with that flag (section 7) |
+| `rejudge` | `view.rs:226` | `fetch` of the named nodes, whole, merged into held documents for their judgement | `getEntries`: entries arrive judged; nothing whole is fetched |
 | themes: the theme in force, theme nodes | `themes.rs:55,63,120` | walk, then every held document | entries name the theme nodes (`node_type == theme`, `custom["theme"]`); a theme node's document is loaded on demand with `Pimble::doc` |
 | query metanodes | `metanode.rs:202,335`, `matching.rs:130` | the whole held store | `matchNodes` on the server (section 8) |
 | references scan, `rows_pointing_here` | `references.rs:144` | `sheets_of` of every walked node's content | entries find the nodes whose `data_kinds` has tables; only those documents are loaded (`Pimble::doc`) |
@@ -242,7 +302,18 @@ each moved to its view's document in wave 4: `properties/tags.rs:121`,
 `plugins/mount.rs:311`, `events/panes.rs:17`, `import.rs:383`. Writers that store bytes
 into a row signal (`editor.rs:385,515`, `boards/collab.rs:125`, `discussions.rs:260,424`,
 `sheets.rs:404,553`, `sheets/reads.rs:157`, `fields.rs:67,132`, `sheets/in_text.rs:810`)
-keep those bytes in the view's own state instead. The list is from a grep at `cf41328`;
+keep those bytes in the view's own state instead.
+
+Readers of `Node.children` as the live list, which move to `live_children` (section 2.2)
+when `children` becomes `stored_children`: the expand chevron
+(`state/tree_rows.rs:370-372`, `!n.children.is_empty()`), the row cache's children
+(`state/nodes.rs:36`) and its "had children" check (`events/view.rs:51`), the importer's
+walk (`import.rs:350`), the MCP outline and its counts (`pimble-mcp`
+`tools/read_tools.rs:557-562`) and `get_node`'s "children: N" (`tools.rs:315`), and the
+CLI's `Children:` line (`pimble-cli/src/main.rs:1582`). Each answers exactly what it
+answers today: a folder whose children are all deleted shows no chevron and counts 0.
+
+The lists are from a grep at `cf41328`;
 wave 4 makes it complete by removing `content` from the row type, so the compiler names
 every reader left.
 
@@ -260,7 +331,8 @@ document (memory `project_repair_convergence_placed_under`), so wave 2 is gated:
    convergence test and in every repair unit test. It can fail: any `Entry` read that
    disagrees with its `NodeDoc` read changes an issue or a rewrite on some seed.
 2. **The index check.** `Tree::check_index()` (test builds and `debug_assertions`) asserts
-   `entries.keys() == docs.keys()` and `entry == Entry::of(doc)` for every document. The
+   `entries.keys() == docs.keys()` and `entry == Entry::of(doc)` for every document
+   (every field but `version`, which the index stamps). The
    convergence test calls it after every operation, merge, repair and transplant; it fails
    the moment any path changes a document without refreshing its entry.
 3. **The seed sweep**, on the release build, before and after wave 2, both must pass all
@@ -331,14 +403,30 @@ pub(crate) struct HeldStore {
 - **What a notification without an entry means.** Nothing in the entry changed. The yrs
   bytes still ride along for the documents the client holds whole (`DocCache`) and for
   views (`doc_session.rs`), exactly as today.
-- **Resubscribing.** When the subscription is remade (`api/subscriptions.rs:140`), what is
-  held may have missed changes: a `complete` store asks `allEntries` again, any other asks
-  `getEntries` for the ids it holds. This replaces today's state-vector reconcile of held
-  documents.
+- **Entries are replaced only by newer ones.** An answer (`allEntries`, `getEntries`,
+  `listEntries`, `matchNodes`) is read under the read lock and can arrive after a
+  notification that carried a newer entry: a `getEntries` read before a rename, delivered
+  after the rename's notification, would put the old title back and keep it. So the
+  client replaces a held entry only when the incoming `version.seq` is greater, within the
+  store's current epoch; an equal `seq` is the same entry. `HeldStore` keeps the store's
+  `epoch`, taken from the first entry it holds; after a resubscribe, entries of the epoch
+  it had before are dropped, and the first entry of another epoch makes that one current
+  (the store was reopened, every `seq` started again, and the resubscribe's own answer
+  replaces every held entry).
+- **Resubscribing.** When the subscription is remade (`api/subscriptions.rs:140-196`),
+  what is held may have missed changes, and both kinds of held state are brought up to
+  date:
+  - entries: a `complete` store asks `allEntries` again, any other asks `getEntries` for
+    the ids it holds;
+  - documents in the `DocCache`: reconciled by state vector, exactly as held documents are
+    today (`backend.sync` with their state vectors, `subscriptions.rs:184-196`, the diffs
+    merged and `Change::Resynced` kept). Without it a cached document would miss the
+    edits made while nothing was heard, every later update to it would park as missing,
+    and a caller such as an MCP agent would edit stale text.
 - **The document cache** holds documents that a caller read whole (`Pimble::doc`, `edit`,
   `refresh`, a theme node, a sheet for references): at most 64 documents per `Pimble`,
   least recently used first out, kept current by the subscription's bytes while held,
-  exactly as held documents are kept today. 64 is a starting value measured in wave 5
+  and reconciled on resubscribe (above), exactly as held documents are today. 64 is a starting value measured in wave 5
   (section 9), not a decision for Joe: it bounds MCP agents that edit many notes in a row
   and is far below a store. A document is never kept because a listing named it.
 - **Access.** Entries arrive with the server's judgement for this principal, as nodes do
@@ -361,7 +449,7 @@ All additive except where marked. Listed again in `docs/API_CONTRACT.md` section
 | `Pimble::children`, `listing`, `walk` | answer `NodeEntry` (`Walked.node` becomes `Walked.entry`) |
 | `Pimble::node`, `doc` | unchanged: one node, whole |
 | plugin ABI | `Call::Children`/`Fetch` replies carry entries; `ABI_VERSION` 7 → 8; the library plugins (`plugins/`) rebuilt and re-signed in the same release; a plugin built for 7 is refused at load with the existing sentence (docs/PLUGINS_CONTRACT.md) |
-| `StoreCapabilities::local_documents` | no backend sets it (`backend.rs:115`); wave 5 removes it and the `passes_through` branches (`api/subscriptions.rs:132`, `view.rs:144,198,237`, `metanode.rs:308`) |
+| `StoreCapabilities::local_documents` | no real backend sets it (`backend.rs:115,129`; the plugin ABI's capabilities never carry it, `pimble-plugin-abi/src/api.rs:278,306,316`); only the router's test double `ENCRYPTED` (`router.rs:561`) sets it, to test the router. Wave 5 removes the flag, the `passes_through` branches (`api/subscriptions.rs:132`, `view.rs:144,198,237`, `metanode.rs:308`), the ABI's mentions of it, and that field of the test double, whose routing tests stay |
 
 **Old clients.** A client uses a server of its own version or newer
 (`pimble-server/src/local.rs:107-140`), so an older `pimble-mcp` or `pimble` CLI can be
@@ -399,16 +487,22 @@ listing methods may be removed is Open for Joe (section 12).
 | index derivation | `entry_matches_document_reads` (crdt): for each corner (uninitialized, tombstone, unparseable `parent_id`, repeated and unparseable list entries, `LEFT_` keys, attachment, share marker, mount) every `Entry` method equals its `NodeDoc` read | any derived read differs |
 | index upkeep | `every_tree_edit_keeps_the_index` (crdt): each `Tree` method in section 3's table, then `check_index()` | any path changes a document without refreshing its entry |
 | `doc_mut` guard | `doc_mut_refreshes_on_drop`: rename through `doc_mut`, read `live_fields` | the entry is stale |
+| no yrs handle on a held document | a `compile_fail` doctest on `HeldDoc`: `tree.doc(id).unwrap().ydoc()` and `.data_root()` | either compiles, so plugin data could be written past the index |
+| entry versions | `entry_versions_advance` (crdt): a rename, a tag removed (delete-only update) and a typed hashtag each raise `seq`; a plain keystroke keeps it; a rebuilt index has a new epoch | a client-visible change keeps its version, or a keystroke bumps it |
 | hashtags (D4) | `text_tags_come_from_the_index`: merge an update typing `#idea`, then `live_fields(id).text_tags`; and assert no `node` root key was written | the tag is missing, or anything was stored |
 | first line | `first_line_follows_text`: an untitled note's label through a merge, cut at 25 characters with the ellipsis | the label differs from `display_label` over the document |
 | repair | section 5: the oracle, `check_index` in the convergence test, 600 seeds, partial-replica and sharing suites | any analysis differs or a seed does not converge |
 | notifications | `derive_changes_from_entries_matches_shapes` (crdt): the existing `derive_changes` cases over entries | a kind differs |
+| notifications with hashtags | `derive_changes_ignores_text_tags` (crdt): one update that adds a child to the list and types `#idea`, and one that rewrites a structural value to the same value and types `#idea`; kinds equal today's (`TreeStructure` and `ContentUpdated`, no `MetadataUpdated`) | the filled `text_tags` make the `node` root look changed |
 | listings | `list_entries_ship_no_documents` (server): `listEntries` on a folder holding a 1 MB note answers under 4 KB and equals `getChildren` minus content | content leaks or a field is missing |
 | old clients | `get_children_still_answers_whole_documents` (server) | an older client would get empty documents |
 | scoped reads | `entries_respect_reach` (server `tests/share.rs`): a scoped member's `allEntries`, `getEntries`, `listEntries`, `matchNodes` name only its scopes | an entry outside a share is answered |
 | mounts | `list_entries_through_a_mount` | the source store's entries are not answered, or answered under the mounting store's id |
 | notification entries | `notification_carries_the_new_entry`: a rename and a typed hashtag carry entries; a plain keystroke carries none | the client would miss or over-send |
 | client held state | conformance suite (`pimble-api/src/conformance.rs`): `tags_in`, `walk`, `find_anywhere`, `short_name`, `shown`, themes, `rows_pointing_here` answer exactly as before on the same fixture | any answer differs |
+| stale answers | `older_entry_never_replaces_newer` (`pimble-api`, a fake backend that holds a `getEntries` answer read before a rename and delivers it after the rename's notification) | the held title goes back to the old one |
+| reopened store | `entries_of_an_old_epoch_are_dropped` (`pimble-api`): close and reopen the store, deliver an answer from before the close after the resubscribe | an old-epoch entry is taken |
+| cached documents on resubscribe | `resubscribe_reconciles_cached_documents` (`pimble-api`, conformance server): `Pimble::doc` a note, end the subscription, edit the note on the server, resubscribe; the cached document has the edit, a further edit merges with nothing missing, and `edit` writes over the current text | only entries are refreshed and the cached document stays behind |
 | client holds no documents | `hold_store_holds_entries_only`: after `tags_in` and `walk` on a 200-node store, `DocCache` is empty | a document was fetched whole for a structure read |
 | doc cache bound | `doc_cache_keeps_at_most_64` | more are held |
 | metanodes (D5) | `match_on_server_equals_match_on_documents`: every condition kind (tags, text tags, type, fields with dates, text, links-to, sort, limit) over a fixture, against today's client matcher kept as a test oracle | any hit or order differs |
@@ -447,7 +541,7 @@ dependents, and wave 2 the gate in section 5.
    nor dirty. Independent of everything else; server only. Test: wave 0's row.
 1. **The index in `pimble-crdt`.** `Entry`, `StructureIndex`, `DataKinds`, `NodeEntry` in
    `pimble-core`, `NodeFields::into_entry`; `Tree` keeps the index (section 3) with the
-   `DocMut` guard and `take_held`; `check_index`; every server reader in 4.1 except repair
+   `DocMut` guard, `HeldDoc` and `take_held`; `check_index`; entry versions; every server reader in 4.1 except repair
    and the RPC rows reads entries; `Tree::live_fields` stops walking text; `DocShape` and
    `Tree::shape` replaced by entries in `derive_changes`. No wire change.
 2. **Repair on the index.** `analyze`, `validate_tree`, `repair`, `repair_held`, scope
