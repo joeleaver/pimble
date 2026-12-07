@@ -111,6 +111,12 @@ absence from error text (`sheets/load.rs:40`).
    assembly code, and it is how "everything is co-editable" already works on the server.
    What is held is bounded by what is asked for (and a store's tree when a view needs it),
    not every document of every store. *(Open decision 3.)*
+   **Changed by Step 1 of the efficiency plan** (Joe, 2026-12-07, D1 and D3;
+   `docs/STRUCTURE_INDEX_CONTRACT.md`, section 3c below): the API holds the server's
+   structure entries (`NodeEntry`) for everything it lists, names or walks, and whole
+   documents only for what a caller reads whole (`doc`, `edit`), in a bounded cache. In
+   practice `hold_store` held every document of a store whenever Properties, the theme
+   picker, a query metanode or a name lookup ran: about 288 MB on Joe's desktop.
 
 4. **One write.** `api.edit(addr, |doc: &mut NodeDoc| ...) -> Result<Edited, ApiError>`:
    access pre-check (advisory), run the closure on the held document, the "changed
@@ -499,6 +505,62 @@ pimble-api
   not a `Backend` yet (wave 4); planning functions arrive in wave 3. The MCP and the CLI's
   node commands move onto `Pimble` in this wave, and `pimble_client::PimbleClient::edit_node`
   becomes `Pimble::edit`'s RPC path.
+
+## 3c. Entries, not documents (Step 1 of the efficiency plan, 2026-12-07)
+
+Joe approved the efficiency plan on 2026-12-07 (`docs/EFFICIENCY_STUDY.md`, Part 3). D3:
+listings stop carrying `Node.content`. The full design, readers and waves are in
+`docs/STRUCTURE_INDEX_CONTRACT.md`; this is the list of what changes in this API.
+
+- **A new type, `pimble_core::NodeEntry`:** a `Node` without `content`, plus `deleted_at`,
+  `first_line` (the text's first line, for an untitled node's label) and `data_kinds` (which
+  plugin data the document holds). `NodeFields::into_entry` is the one mapping;
+  `into_node` is built on it. `NodeEntry.stored_children` is the node's own stored list,
+  deduped (renamed from `children` on purpose: `Node.children` is the live list);
+  `Pimble::live_children` is the filtered view, read from the entries held.
+- **Two parts, two clocks** (`docs/STRUCTURE_INDEX_FRESHNESS.md`). An entry's document
+  part carries `version: EntryVersion { epoch, seq }` (the store's index counter when it
+  last changed; the epoch is drawn at each open); its judgement, `judged: Option<Judgement>`
+  (`access`, `attachments`), comes only in answers and carries `as_of`, the counter when
+  the answer was read. The counter also advances when how a replica is held changes
+  (`AccessChanged`), so a judgement read after that change always has a higher `as_of`.
+  A client takes only messages of its current subscription session (one epoch each);
+  replaces a document part only with a higher `seq`, or with any entry of the session's
+  epoch when the held one is from an older one; replaces a judgement with any answer whose
+  `as_of` is at least the held one's, or with any answer of a newer session; and counts a
+  judgement current only when its `as_of` reaches the floor that heard changes raised. So an
+  answer read before a change cannot undo it, and a `Rejudge` of a node whose document did
+  not change still locks its pane.
+- **New RPCs:** `listEntries { store_id, node_id }` (a node's live children as entries,
+  through mounts), `getEntries { store_id, node_ids, include_deleted }`,
+  `allEntries { store_id }` (every entry the principal may read, tombstones included; what `hold_store` asks),
+  `matchNodes { stores, source, skip, today }` (a query metanode's match, on the server,
+  D5: text and links-to conditions keep today's exact match by reading the candidates'
+  documents).
+- **`StoreChangedNotification.entry` and `at`:** the node's entry (document part only)
+  after a change that altered it, so a client keeps entries current without the document,
+  and the counter value the change took. A new kind, `AccessChanged { at }`, says how the
+  store is held on that server changed. Answers carry `epoch` and `as_of`. Older clients
+  ignore all of it.
+- **`getChildren` and `getNodes` are unchanged** and still answer whole documents, for an
+  older client joined to a newer server (a client uses a server of its version or newer).
+  No current client calls them after wave 5 of that contract. When they go is Joe's call
+  (that contract's section 12).
+- **`Backend`:** gains `entries`, `child_entries`, `all_entries`, `match_nodes`; loses
+  `children` and `fetch`. `StoreCapabilities::local_documents`, which no real backend sets
+  (only the router's test double does), is removed with the `passes_through` branches.
+- **`Pimble`:** `children`, `listing` and `walk` answer `NodeEntry` (`Walked.entry`);
+  `node` and `doc` still answer one node whole. `HeldStore` holds entries and a document
+  cache of at most 64 documents read whole, kept current by the subscription's bytes.
+  On resubscribe (a new session), every judgement is asked again, entries are asked again
+  and taken by the rules above, and cached documents are reconciled by state vector, as
+  held documents are today.
+  `tags_in`, `walk`, names, `TreeView`, `shown`, `rejudge`, themes, references and sheets' `Book` read
+  entries, and load only the documents they must read whole (a theme node, a sheet).
+- **Plugins:** `ABI_VERSION` 8; `Children`/`Fetch` replies carry entries; library plugins
+  are rebuilt in the same release.
+- **Decision 3 above** now reads: the API holds entries for structure, documents only for
+  what is read whole.
 
 ## 4. How it is checked
 
