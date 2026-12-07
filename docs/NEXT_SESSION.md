@@ -3,7 +3,7 @@
 **2026-12-07: 0.35.1 cut, the memory fixes.**
 - PR #10, the picture runaway: pictures in text are canvases, and they sent `GetBlob` on
   every render, every arrival redrew every canvas, and the cache evicted oldest-first. On
-  a 1,000-note store with 309 pictures the app passed 6 GB by 160 note opens. Now one fetch
+  a 1,000-note store with 309 pictures the app passed 5.5 GB, still climbing, by 200 note opens. Now one fetch
   per picture goes through `pictures::want` (`pictures/showing.rs`), with an LRU cache,
   pins until a picture is drawn, and a timer that re-sends lost asks. Over 200 opens it
   stays near 1.1 GB; "full channel" log lines went from 361 to 0.
