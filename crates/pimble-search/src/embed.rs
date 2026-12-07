@@ -27,6 +27,15 @@ pub const MODEL: &str = "all-MiniLM-L6-v2";
 /// Chunks the worker embeds at a time. Small, so a query waits little.
 const BATCH: usize = 8;
 
+/// ONNX Runtime intra-op threads for the model. rhypedb-embed's default is half
+/// the cores (12 on a 24-core machine), threads that live as long as the
+/// process. A batch of [`BATCH`] short chunks through the int8 MiniLM gains
+/// little from them: on the 674-node family store the first backfill took 26 s
+/// instead of 18 s, for 48 s of CPU instead of 138 s and 46 threads instead of
+/// 81; memory did not change measurably (2026-12-07, docs/NEXT_SESSION.md).
+#[cfg(feature = "semantic")]
+const INTRA_THREADS: usize = 2;
+
 /// Queries waiting for the model: the worker steps aside while there are any.
 static QUERIES_WAITING: AtomicUsize = AtomicUsize::new(0);
 
@@ -42,8 +51,13 @@ fn model() -> &'static Mutex<Option<rhypedb_embed::FastEmbedder>> {
 pub(crate) fn load() -> Result<()> {
     let mut slot = model().lock().unwrap_or_else(|e| e.into_inner());
     if slot.is_none() {
+        // The tokenizer would otherwise start rayon's global pool (one thread
+        // a core, never torn down) to split a batch of eight short chunks;
+        // the worker already runs on a thread of its own, so it tokenizes there.
+        tokenizers::utils::parallelism::set_parallelism(false);
         let options = rhypedb_embed::EmbedOptions {
             cache_dir: crate::warmup::model_cache_dir(),
+            intra_threads: INTRA_THREADS,
             ..rhypedb_embed::EmbedOptions::default()
         };
         let embedder = rhypedb_embed::FastEmbedder::with_options(MODEL, &options)

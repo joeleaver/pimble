@@ -1,5 +1,20 @@
 # Next session: start here
 
+**2026-12-07: fewer embedding threads (branch `mem/thread-pools`).**
+- Of the app's ~80 threads, 24 were tokio workers, 24 rayon's global pool (started by the
+  tokenizer's batch encode, never torn down) and 11 ONNX intra-op threads (rhypedb-embed's
+  default, half the cores). All read "tokio-rt-worker": an unnamed thread takes its
+  creator's name. `embed::load` now turns the tokenizer's parallelism off and asks for 2
+  intra-op threads (`INTRA_THREADS`); `tests/model_threads.rs` (ignored, needs the model)
+  checks loading starts at most 4 threads.
+- Measured on a fresh copy of the 674-node family store, index deleted (idle 2 min, open a
+  note, scroll, type): threads 81 to 46, CPU during the first backfill 138 s to 48 s, the
+  backfill 18 s to 26 s. Memory did not move (idle RSS 458-484 MB before, 466-480 after,
+  within run-to-run noise). Capping tokio at 4 workers saved nothing either and was dropped.
+- Memory for comparison: the keyword-only build idles at 369 MB; a fresh app sits near
+  460 MB while a long-running one reaches ~1.2 GB, so the growth comes from use (the rinch
+  session reproduced it by switching notes), not from the model.
+
 **2026-12-04: 0.35.0 cut.**
 - The first release through `develop` and promotion (CLAUDE.md "CI"): PRs #5 and #6 set up
   the tiers and the `landing` status that `master` requires; nothing else in the product
