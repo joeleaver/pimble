@@ -4225,6 +4225,12 @@ impl PimbleApiServer for RpcHandler {
         // as `PimbleServer::stop` does, then the port freed.
         self.runtime.spawn(async move {
             handler.runtime.sleep(std::time::Duration::from_millis(50)).await;
+            // Every agent's sessions end first, as `stop` ends them, documents
+            // and all: their clients start again on the newer server.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(mcp) = handler.mcp.lock().unwrap().take() {
+                mcp.close();
+            }
             handler.stop_folder_watches();
             handler.stop_links().await;
             handler.relay().stop().await;
@@ -4235,12 +4241,6 @@ impl PimbleApiServer for RpcHandler {
             // free: the newer server opens the same stores the moment it can
             // bind (docs/STARTUP_CONTRACT.md "Hand-over releases everything").
             handler.release_all_stores().await;
-            // Every agent's sessions end with this server, documents and
-            // all: their clients start again on the newer one.
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(mcp) = handler.mcp.lock().unwrap().take() {
-                mcp.close();
-            }
             stop_listener(handle);
             info!("Pimble server stopped for a newer one");
         });

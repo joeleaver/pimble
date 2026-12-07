@@ -219,7 +219,9 @@ where
         };
         // The key rides a header: one in the URL (`access_token`, for a
         // browser's WebSocket) ends up in logs, and no MCP client sends one.
-        let in_header = request.headers().contains_key(http::header::AUTHORIZATION) || request.headers().contains_key("x-api-key");
+        let headers = request.headers();
+        let bearer = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("Bearer "));
+        let in_header = bearer || headers.contains_key("x-api-key");
         if request.extensions().get::<AgentConnection>().is_none() || !in_header {
             return Box::pin(async {
                 let mut response = text_response(http::StatusCode::UNAUTHORIZED, NEEDS_AGENT_KEY);

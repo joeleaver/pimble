@@ -132,6 +132,8 @@ async fn the_edge_admits_only_an_agent_on_loopback() {
     let key = bearer.trim_start_matches("Bearer ");
     let (status, _, _) = post(&format!("{url}?access_token={key}"), &[]).await;
     assert_eq!(status, 401, "a key in the query is not taken");
+    let (status, _, _) = post(&format!("{url}?access_token={key}"), &[("authorization", "Basic eDp5")]).await;
+    assert_eq!(status, 401, "nor beside another kind of Authorization");
 }
 
 #[tokio::test]
