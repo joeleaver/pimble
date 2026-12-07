@@ -163,7 +163,7 @@ and forgotten only with the logs (a new epoch, or the store unlinked): an answer
 removed replica's last report would be answered again by every device at every connect, for
 every document changed since.
 
-**The desktop's link** (`crates/pimble-server/src/vault_link.rs`): a device id per store and per
+**The desktop's link** (`crates/pimble-server/src/vault_link/`): a device id per store and per
 computer, never the account id, kept with the record of answers **outside the store's folder**, in
 `<data dir>/pimble/devices.json` (beside the replicas directory; `crate::devices`), a map of store
 id to `{ device, answered }`, made on first use. Not in the store's folder because stores often
@@ -382,7 +382,7 @@ After setting aside, the saved bytes hold only what is integrated. Should the mi
 ever come, the device that holds them sends everything beyond this device's vector, the
 set-aside structs included.
 
-**Desktop** (`crates/pimble-server/src/vault_link.rs`, `settle_parked`, run with each judgment
+**Desktop** (`crates/pimble-server/src/vault_link/`, `settle_parked`, run with each judgment
 while connected, only with reports working): since when each parked update has waited, and the
 record of what was set aside, live in `convergence.json` in the store's state directory
 (`<data dir>/pimble/stores/<store id>/`, this computer's, never in the store's folder nor in a
@@ -514,7 +514,7 @@ here: it joins the test, and gets the recheck, with the one sync engine.
 
 ## Next: one sync engine for both apps (Joe, 2026-11-19: after the store-folder work)
 
-The desktop's encrypted link (`crates/pimble-server/src/vault_link.rs` and `share.rs`, about
+The desktop's encrypted link (`crates/pimble-server/src/vault_link/` and `share.rs`, about
 4,500 lines) and the browser's vault client (`web/src/vault.rs`, about 6,500) do the same
 job twice, and every change to how syncing works has been built twice and has drifted
 (wave 2 shipped with the browser unable to name devices it could have named). The shared

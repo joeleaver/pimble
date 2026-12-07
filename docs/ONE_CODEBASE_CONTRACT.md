@@ -465,7 +465,7 @@ apply (`pull_doc`, `handle_remote_notification`) and after each of this device's
 between left a device "read through" entries its disk did not hold; nothing ever fetched them
 again, and only another device's answer to its report (while that device was online) healed it.
 
-**Now** (`crates/pimble-server/src/vault_link.rs`, `Progress`): a cursor that moves is noted in
+**Now** (`crates/pimble-server/src/vault_link/`, `Progress`): a cursor that moves is noted in
 memory (`Progress::note_cursor`, `last_seq`) and written a moment later (`CURSOR_SAVE_AFTER`,
 1 s, a branch of the live loop; also with every other save) by `Progress::save_if_unsaved`,
 which first puts the documents of every cursor that moved forward on the disk
@@ -1644,7 +1644,7 @@ fallback was not taken. What Firefox broke:
 
 ### Found by it: a member's create made while down was never sent (shared link code)
 
-`crates/pimble-server/src/vault_link.rs` `note_local_changes_for`: while the link waits out a
+`crates/pimble-server/src/vault_link/` `note_local_changes_for`: while the link waits out a
 backoff it marks each document changed here, and it wrote those marks only when the wait ended.
 To a share's member a document the remote never listed is offered at the next reconcile only
 when it is marked (a document its owner moved out of the share looks the same), so a create
