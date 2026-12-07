@@ -77,8 +77,25 @@ pub use values::{
 /// Structural changes bump `tree_structure_version` to trigger tree rebuilds.
 /// Data changes (rename, mount state) only update per-entity signals, so only
 /// the affected node's render Effects fire.
+///
+/// A handle: one pointer to the signals ([`AppStoreData`]), which live as
+/// long as the app does. Every view closure that names the store captures
+/// it, and before 2026-12-07 it was the signals themselves, about 6 KB
+/// copied into each closure: about 36 MiB of the explorer's closures alone
+/// with a thousand rows shown.
 #[derive(Clone, Copy)]
-pub struct AppStore {
+pub struct AppStore(&'static AppStoreData);
+
+impl std::ops::Deref for AppStore {
+    type Target = AppStoreData;
+
+    fn deref(&self) -> &AppStoreData {
+        self.0
+    }
+}
+
+/// The signals of [`AppStore`], reached through it.
+pub struct AppStoreData {
     // Backend
     pub backend: Signal<Option<BackendHandle>>,
     pub connection: Signal<ConnectionState>,

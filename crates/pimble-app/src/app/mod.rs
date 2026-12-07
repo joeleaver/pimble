@@ -28,6 +28,7 @@ mod explorer_menu;
 mod hosting;
 mod internal_row;
 mod navigation;
+mod row_marks;
 mod row_menu;
 mod rows;
 mod search;
@@ -43,6 +44,8 @@ mod theme_preview;
 mod tree_row;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "native"))]
+mod tree_row_tests;
 
 pub use account::{open_account_modal, run_account_action, run_sign_out_action, set_account_action, set_sign_out_action};
 pub(crate) use account::{account_hidden, account_showing, account_shown};

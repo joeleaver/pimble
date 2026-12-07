@@ -5,8 +5,11 @@
 use super::*;
 
 impl AppStore {
+    /// The app's state, for the rest of the process's life: the app makes
+    /// one, and every view holds it until the process ends, so it is never
+    /// freed (a test that makes its own keeps a few kilobytes).
     pub fn new() -> Self {
-        Self {
+        Self(Box::leak(Box::new(AppStoreData {
             backend: Signal::new(None),
             connection: Signal::new(ConnectionState::Disconnected),
             pending_create_path: Signal::new(None),
@@ -163,6 +166,21 @@ impl AppStore {
             watches: Signal::new(Vec::new()),
             discussions_modal: Signal::new(false),
             all_discussions: Signal::new(Vec::new()),
-        }
+        })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppStore;
+
+    #[test]
+    fn the_store_is_a_pointer_a_closure_can_hold() {
+        // Every view closure that names the store copies it: the signals
+        // themselves were about 6 KB a closure (2026-12-07).
+        assert_eq!(std::mem::size_of::<AppStore>(), std::mem::size_of::<usize>());
+        let store = AppStore::new();
+        let reads_it = move || store.tree_structure_version.get();
+        assert_eq!(std::mem::size_of_val(&reads_it), std::mem::size_of::<usize>());
     }
 }

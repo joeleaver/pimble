@@ -27,11 +27,19 @@ pub(super) fn internal_group_view(
     let icon = icon_by_name(group.kind.icon()).unwrap_or(TablerIcon::Folder);
     let icon_el = render_tabler_icon(__scope, icon, TablerIconStyle::Outline);
     let (name, tooltip) = group_words(group);
-    let wrapper = rsx! {
-        span {
+    // One element is the label and the hit area of the row's right press,
+    // as `tree_row` draws a node's row.
+    let row = rsx! {
+        div {
             class: "rinch-tree__label pimble-tree__internal-group",
-            style: "flex: 1; min-width: 0; display: inline-flex; align-items: center;",
+            style: "flex: 1; min-width: 0; display: flex; align-items: center; border-radius: 2px;",
             title: tooltip,
+            onmousedown: move || {
+                if rinch::core::get_click_context().button == rinch::core::MouseButton::Right {
+                    // No row's menu: the group is not a node.
+                    menu.aim(store, tree_state, None);
+                }
+            },
             span { class: "rinch-tree__icon", style: "opacity: 0.55;", {icon_el} }
             span {
                 style: "cursor: default; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.55; font-style: italic;",
@@ -40,23 +48,12 @@ pub(super) fn internal_group_view(
         }
     };
     let row_value = value.to_string();
-    TREE_ROWS.with(|rows| rows.borrow_mut().insert(row_value.clone(), wrapper.clone()));
+    TREE_ROWS.with(|rows| rows.borrow_mut().insert(row_value.clone(), row.clone()));
     if REVEAL_ROW.with(|pending| pending.borrow().as_deref() == Some(row_value.as_str())) {
         REVEAL_ROW.with(|pending| pending.borrow_mut().take());
-        wrapper.scroll_into_view();
+        row.scroll_into_view();
     }
-    rsx! {
-        div {
-            style: "flex: 1; min-width: 0; display: flex; align-items: center; border-radius: 2px;",
-            onmousedown: move || {
-                if rinch::core::get_click_context().button == rinch::core::MouseButton::Right {
-                    // No row's menu: the group is not a node.
-                    menu.aim(store, tree_state, None);
-                }
-            },
-            {wrapper}
-        }
-    }
+    row
 }
 
 #[cfg(test)]
