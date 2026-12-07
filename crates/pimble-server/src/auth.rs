@@ -153,7 +153,12 @@ where
                             request.extensions_mut().insert(connection);
                             inner.call(request).await.map_err(Into::into)
                         }
-                        None => Ok(text_response(http::StatusCode::UNAUTHORIZED, "This agent was removed or its key is wrong\n")),
+                        None => {
+                            let mut refused = text_response(http::StatusCode::UNAUTHORIZED, "This agent was removed or its key is wrong\n");
+                            // An MCP client reads a 401 as "sign in again" only with a challenge.
+                            refused.headers_mut().insert(http::header::WWW_AUTHENTICATE, http::HeaderValue::from_static("Bearer"));
+                            Ok(refused)
+                        }
                     };
                 }
             }
@@ -183,7 +188,9 @@ fn origin_allowed(headers: &http::HeaderMap, allowed_origins: &HashSet<String>) 
 /// then `X-Api-Key`, then the `access_token` query parameter (decision 2) —
 /// checked in that order, the first present one wins (a real client sends
 /// exactly one).
-fn extract_credential<B>(request: &HttpRequest<B>) -> Option<String> {
+/// The credential `request` carries: `Authorization: Bearer`, then
+/// `X-Api-Key`, then the `access_token` query parameter.
+pub fn extract_credential<B>(request: &HttpRequest<B>) -> Option<String> {
     let headers = request.headers();
 
     if let Some(bearer) = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {

@@ -79,9 +79,18 @@ impl ConfigFile {
         if self == ConfigFile::Codex { Format::Toml } else { Format::Json }
     }
 
-    /// `claude mcp add` writes `"type": "stdio"`; the others write none.
-    pub(super) fn stdio_type(self) -> bool {
+    /// `claude mcp add` writes `"type"` (`"stdio"` or `"http"`); the others
+    /// write none.
+    pub(super) fn typed(self) -> bool {
         self == ConfigFile::ClaudeCli
+    }
+
+    /// Whether the app reading the file can be given a URL (docs/MCP_CONTRACT.md,
+    /// "One MCP for every agent", item 8). The Claude app's Chat tab cannot: its
+    /// local config takes commands, and its custom connectors are reached from
+    /// Anthropic's cloud, which cannot reach this computer's loopback.
+    pub(super) fn speaks_http(self) -> bool {
+        !matches!(self, ConfigFile::ClaudeApp | ConfigFile::ClaudeAppPackaged)
     }
 }
 

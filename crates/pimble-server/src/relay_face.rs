@@ -277,6 +277,8 @@ impl RelayHost {
             // Signs in to nothing, so its keystore is the file above, empty.
             key_rest: None,
             inherited_device: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            mcp: None,
         };
         let mut server = PimbleServer::relay_face(config);
         server.start().await.map_err(|e| anyhow::anyhow!("the relay face did not start: {}", e))?;

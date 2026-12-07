@@ -840,11 +840,12 @@ assistant:
    - a table in the LLM's Markdown is refused with its line, nothing written;
    - the same on Windows: the config, no console window, the server handoff.
 
-## One MCP for every agent, over HTTP on this computer (proposed 2026-12-07)
+## One MCP for every agent, over HTTP on this computer (built 2026-12-07)
 
 Status: proposed by the PM, 2026-12-07, from Joe's request of that day ("one MCP served over
-HTTP on a local port, cross-platform"). **Not approved, not built.** The choices marked
-**[Joe]** are his; each has a recommendation.
+HTTP on a local port, cross-platform"). **Approved by Joe the same day: every recommendation
+of items 1 to 8, as written** ("Approve as recommended"). Built the same day ("Built" at the
+end of this section says what differs in detail). Item 10 is still Joe's to decide.
 
 ### Why
 
@@ -1005,9 +1006,55 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
     needs full residency), because then an always-on server becomes cheap. The macOS
     LaunchAgent is written when a Mac build exists.
 
+### Built (2026-12-07)
+
+- **Where.** `crates/pimble-server/src/mcp_http.rs` is the edge: `LoopbackHostLayer`
+  (outermost, on the app's own server only: tokenless, loopback, no JWT, not a relay face),
+  then `auth.rs`'s layer, then `McpRouteLayer`, which hands `/mcp` to the
+  `ServerConfig::mcp` endpoint only with an agent's key. `local::set_mcp_endpoint` gives the
+  server `local` starts its endpoint. `crates/pimble-mcp` is a library (`http`, `bridge`,
+  `tools`, `connection`) and the binary; `pimble-app` links it and sets the endpoint at start.
+  `crate::http` holds one `AgentHost` per agent: its `pimble_api::Pimble`, its connection to
+  the server with its key, and an rmcp `StreamableHttpService` whose sessions are its own.
+- **Host check (item 3):** loopback by name (`127.0.0.1`, `localhost`, `[::1]`), at any
+  port: the request reached this port already, and the name is what DNS rebinding forges.
+  It covers every request to the app's server, the WebSocket included.
+- **401s carry `WWW-Authenticate: Bearer`**, the removed-key one too (in `auth.rs`), so an
+  MCP client reads them as "the credential is wrong" and the bridge can tell a removed agent
+  from a lost server.
+- **Sessions (item 4).** MCP 2026-07-28 has no sessions (SEP-2567): a client speaking it is
+  served statelessly, a handler per request; clients speaking an older version get rmcp's
+  sessions (`Mcp-Session-Id`). So `last_store` is per agent, shared by its sessions, rather
+  than per session. The limit of 64 counts live handlers. An agent's key that stops
+  working is refused at the edge on its next request at once, and its host (sessions,
+  documents) is dropped by a sweep every minute; an agent with no session is dropped after
+  ten minutes. A server that stops (a handover) ends every agent's sessions and drops their
+  documents: a process that no longer runs the server holds none.
+- **The bridge (item 7)** is `pimble_mcp::bridge`. A request that never reached a server is
+  held and sent to the next one (joining or starting it waits up to 10 s); a request the
+  lost server took and never answered is answered "Pimble's server stopped while this call
+  was running; try it again", never sent twice. A server handed over on the same address
+  answers 404 for the old session and rmcp's client transport starts a new one with the
+  client's `initialize`, unseen by the client. A removed agent's calls are answered with
+  the removed-agent sentence. `pimble-mcp` with no agent key, or with `PIMBLE_SERVER`
+  naming another server, serves the tools itself as before.
+- **"Add to ..." (item 8).** The bridge by default; a checkbox "Connect over HTTP (needs
+  Pimble running)" writes the URL entry instead, and the setup to copy follows it. Claude's
+  files all get the same entry (the Code tab loads one entry once only when its files name
+  it alike), so where the Claude app is installed (its Chat tab takes only commands) every
+  Claude file gets the bridge and the sentence says why; Claude Code alone gets
+  `"type": "http"`. Codex: `url` and `http_headers = { Authorization = "Bearer ..." }`
+  (its docs, 2026-12-07, list `url`, `http_headers`, `env_http_headers` and
+  `bearer_token_env_var`; no static bearer key). Pimble recognizes its URL entries (`/mcp`
+  on loopback) as its own, so removing an agent takes them out too.
+- **Tests:** `crates/pimble-mcp/src/http_tests.rs` (the edge refusals, `/mcp` absent on a
+  tokened server and without an endpoint, tools over both protocol versions, two agents
+  never sharing an API, removal, idling, the session limit, a stopping server) and
+  `bridge_tests.rs` (a tool call through the pipe, a handover on the same address, a call in
+  the gap held and sent to the server at its new address, a removed agent);
+  `crates/pimble-app/src/agents/` tests for the HTTP entries.
+
 ## Later
 
-- Streamable HTTP on the app's server: proposed in "One MCP for every agent, over HTTP on this
-  computer" above (2026-12-07), waiting on Joe.
 - Marking or attributing LLM edits; an undo for them (the options are under "Recovery: an open question for Joe").
 - A write scope narrower than the person's (an allowlist, or read-only mode).

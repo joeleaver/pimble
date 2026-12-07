@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use crate::protocol::BackendCommand;
 use crate::state::AppStore;
-use client_config::{Format, NewEntry};
+use client_config::{Format, NewEntry, Via};
 
 // Settings draws the AI Agents page on the desktop only.
 #[cfg(feature = "native")]
@@ -115,6 +115,9 @@ pub struct AgentsUi {
     /// entries come out of the apps' settings once the server says so.
     pub removing: Signal<BTreeSet<Uuid>>,
     pub busy: Signal<bool>,
+    /// "Connect over HTTP (needs Pimble running)": the next "Add to ..." and
+    /// the setup shown name the server's `/mcp` instead of the bridge.
+    pub over_http: Signal<bool>,
     /// The picker's expanded rows.
     pub expanded: Signal<HashSet<(StoreId, NodeId)>>,
 }
@@ -131,6 +134,7 @@ impl AgentsUi {
             placed: Signal::new(HashMap::new()),
             removing: Signal::new(BTreeSet::new()),
             busy: Signal::new(false),
+            over_http: Signal::new(false),
             expanded: Signal::new(HashSet::new()),
         }
     }
@@ -308,12 +312,26 @@ fn mcp_path() -> String {
         .unwrap_or_else(|| exe.to_string())
 }
 
-/// The whole snippet to paste, in the app's own format.
-pub fn snippet(app: ClientApp, agent_name: &str, key: &str) -> String {
+/// The server's `/mcp`, where this app's server serves every agent
+/// (docs/MCP_CONTRACT.md, "One MCP for every agent").
+#[cfg(feature = "native")]
+fn mcp_url() -> String {
+    format!("http://{}/mcp", pimble_server::local::server_addr())
+}
+
+#[cfg(not(feature = "native"))]
+fn mcp_url() -> String {
+    "http://127.0.0.1:7462/mcp".to_string()
+}
+
+/// The whole snippet to paste, in the app's own format: the bridge, or the
+/// server's URL when `over_http`.
+pub fn snippet(app: ClientApp, agent_name: &str, key: &str, over_http: bool) -> String {
     let name = client_config::entry_name(agent_name);
-    let mcp = mcp_path();
+    let (mcp, url) = (mcp_path(), mcp_url());
     let format = if app == ClientApp::ChatGpt { Format::Toml } else { Format::Json };
-    client_config::snippet(format, &NewEntry { name: &name, command: &mcp, key, stdio_type: false })
+    let via = if over_http { Via::Http(&url) } else { Via::Bridge(&mcp) };
+    client_config::snippet(format, &NewEntry { name: &name, via, key, typed: false })
 }
 
 /// "Add to <app>": write the agent into the app's config, remove from Pimble
@@ -323,8 +341,9 @@ fn set_up(store: AppStore) {
     let ui = store.agents_ui;
     let Some((agent, key, app)) = untracked(|| ui.created.get()) else { return };
     let (Some(at), Ok(id)) = (setup::Locations::here(), Uuid::parse_str(&agent.id)) else { return };
-    let (name, mcp) = (client_config::entry_name(&agent.name), mcp_path());
-    let added = setup::add(&at, app, NewEntry { name: &name, command: &mcp, key: &key, stdio_type: false }, id);
+    let (name, mcp, url) = (client_config::entry_name(&agent.name), mcp_path(), mcp_url());
+    let http = untracked(|| ui.over_http.get()).then_some(url.as_str());
+    let added = setup::add_over(&at, app, NewEntry { name: &name, via: Via::Bridge(&mcp), key: &key, typed: false }, http, id);
     let held = setup::holders(&at);
     let agents: Vec<(Uuid, String)> = untracked(|| ui.agents.get()).into_iter().filter_map(|a| Uuid::parse_str(&a.id).ok().map(|id| (id, a.name))).collect();
     let settled = setup::settle(app, &added, &held, &agents);

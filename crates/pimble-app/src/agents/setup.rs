@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use super::client_config::{self, Change, Entry, NewEntry};
+use super::client_config::{self, Change, Entry, NewEntry, Via};
 use super::ClientApp;
 pub use super::locations::{claude_package_in, ConfigFile, Install, InstallKind, Locations, Target, CLAUDE_PACKAGE};
 
@@ -45,6 +45,11 @@ pub struct Added {
     /// The entries it took out that were not the added agent's own, by name,
     /// with the agent each one's key names (none for an entry without one).
     pub dropped: Vec<(String, Option<Uuid>)>,
+    /// Whether the entries name the server's URL rather than run the bridge.
+    pub over_http: bool,
+    /// HTTP was asked for, and one of the app's files can only run the bridge,
+    /// so every file got the bridge (an app's files all get the same entry).
+    pub http_declined: bool,
 }
 
 impl Added {
@@ -63,6 +68,15 @@ impl Added {
 /// entry already in Claude's files comes out; for the others, an entry of
 /// the same name is replaced.
 pub fn add(at: &Locations, app: ClientApp, entry: NewEntry, agent: Uuid) -> Added {
+    add_over(at, app, entry, None, agent)
+}
+
+/// [`add`], naming the server's `/mcp` at `http` instead of running the
+/// bridge `entry` names, when every file the app reads can take a URL. Claude
+/// reads several files, and the Claude app's Code tab loads an entry once
+/// only when its files name it alike, so one file that cannot take a URL
+/// means the bridge in all of them.
+pub fn add_over(at: &Locations, app: ClientApp, entry: NewEntry, http: Option<&str>, agent: Uuid) -> Added {
     let mut added = Added::default();
     let mut files: Vec<(ConfigFile, PathBuf, &'static str)> = Vec::new();
     for file in ConfigFile::of(app) {
@@ -75,6 +89,17 @@ pub fn add(at: &Locations, app: ClientApp, entry: NewEntry, agent: Uuid) -> Adde
     if files.is_empty() && app == ClientApp::Claude {
         added.failed.push("Pimble found no Claude on this computer".into());
     }
+    let entry = match http {
+        Some(url) if !files.is_empty() && files.iter().all(|(f, _, _)| f.speaks_http()) => {
+            added.over_http = true;
+            NewEntry { via: Via::Http(url), ..entry }
+        }
+        Some(_) => {
+            added.http_declined = !files.is_empty();
+            entry
+        }
+        None => entry,
+    };
     let one_agent = |_: &str, e: &Entry| e.runs_pimble();
     let same_name = |name: &str, _: &Entry| name == entry.name;
     let drop: &dyn Fn(&str, &Entry) -> bool = if app == ClientApp::Claude { &one_agent } else { &same_name };
@@ -92,7 +117,7 @@ pub fn add(at: &Locations, app: ClientApp, entry: NewEntry, agent: Uuid) -> Adde
                 }
             }
         }
-        let change = Change { drop, add: Some(NewEntry { stdio_type: file.stdio_type(), ..entry }) };
+        let change = Change { drop, add: Some(NewEntry { typed: file.typed(), ..entry }) };
         match client_config::apply(&path, file.format(), &change) {
             Ok(changed) => {
                 if carried {
@@ -362,6 +387,12 @@ pub fn added_sentence(app: ClientApp, added: &Added, settled: &Settled) -> Strin
         }
     } else if !added.written.is_empty() {
         out.push(format!("Added to {}. Quit {} and open it again to connect it.", app.name(), app.name()));
+    }
+    if added.over_http && !added.written.is_empty() {
+        out.push("It connects over HTTP, so Pimble must be running for it to work.".to_string());
+    }
+    if added.http_declined {
+        out.push("The Claude app's Chat tab can only start Pimble's bridge, so every Claude was set up that way; it works whether or not Pimble runs.".to_string());
     }
     if !settled.removed.is_empty() {
         out.push(format!("It replaces {}, removed from Pimble.", quoted(&settled.removed)));

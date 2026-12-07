@@ -167,11 +167,32 @@ pub struct Pimble {
     /// connection, so the server judges them by its grant. None for an API
     /// handed in (the presence tests), whose plugins then run no tools.
     tool_backend: Option<Arc<dyn pimble_api::Backend>>,
-    /// The store this process last read or wrote in (any tool that named a
+    /// The store this agent last read or wrote in (any tool that named a
     /// node or a store in it): an unscoped search ranks its hits first
-    /// (docs/MCP_CONTRACT.md, "search"). In memory only.
-    last_store: std::sync::Mutex<Option<StoreId>>,
+    /// (docs/MCP_CONTRACT.md, "search"). Shared by every session of the agent
+    /// served over HTTP, as its documents are. In memory only.
+    last_store: Arc<std::sync::Mutex<Option<StoreId>>>,
+    /// Held while this handler serves an HTTP session, so the host knows the
+    /// agent still has one (`crate::http`). None over stdio.
+    _lease: Option<crate::http::Lease>,
     tool_router: ToolRouter<Self>,
+}
+
+/// Compile the installed plugins' tools in the background, once per process
+/// however many agents and sessions it serves.
+pub fn warm_plugins() {
+    static WARMED: std::sync::Once = std::sync::Once::new();
+    WARMED.call_once(viewer_tools::warm);
+}
+
+/// What every session of one agent shares, over HTTP: its API (the documents
+/// it holds), the connection a plugin's tools reach the stores through, and
+/// the store it last worked in.
+#[derive(Clone)]
+pub struct AgentShared {
+    pub api: Arc<Api>,
+    pub tool_backend: Option<Arc<dyn pimble_api::Backend>>,
+    pub last_store: Arc<std::sync::Mutex<Option<StoreId>>>,
 }
 
 /// A library's or the API's refusal, as the sentence a tool answers with.
@@ -209,15 +230,22 @@ impl Pimble {
             None => format!("mcp:{}", uuid::Uuid::new_v4()),
         };
         let tool_backend: Arc<dyn pimble_api::Backend> = Arc::new(RpcBackend::new(Shared(conn.clone())));
-        viewer_tools::warm();
+        warm_plugins();
         Self { tool_backend: Some(tool_backend), ..Self::with_api(Api::new(RpcBackend::new(Shared(conn)), client_id)) }
     }
 
     pub fn with_api(api: Api) -> Self {
+        Self::serving(AgentShared { api: Arc::new(api), tool_backend: None, last_store: Arc::default() }, None)
+    }
+
+    /// A handler over what an agent's sessions share (`crate::http`), holding
+    /// `lease` for as long as it serves.
+    pub fn serving(shared: AgentShared, lease: Option<crate::http::Lease>) -> Self {
         Self {
-            api: Arc::new(api),
-            tool_backend: None,
-            last_store: std::sync::Mutex::new(None),
+            api: shared.api,
+            tool_backend: shared.tool_backend,
+            last_store: shared.last_store,
+            _lease: lease,
             tool_router: Self::read_router() + Self::node_router() + Self::metanode_router() + Self::sheet_router() + Self::discussion_router() + Self::canvas_router() + Self::viewer_router() + Self::text_edit_router(),
         }
     }

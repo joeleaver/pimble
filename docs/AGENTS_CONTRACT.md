@@ -147,7 +147,14 @@ Pimble adds one `mcpServers.pimble-<agent name>` entry and touches nothing else:
 | Cursor | `~/.cursor/mcp.json` |
 
 The entry names the installed `pimble-mcp` by absolute path (the self-updating install's
-folder, so updates keep it working) and passes the key through `env`. The file is read,
+folder, so updates keep it working) and passes the key through `env`. Since 2026-12-07
+that `pimble-mcp` is a bridge to the server's `/mcp` (docs/MCP_CONTRACT.md, "One MCP for
+every agent"), and "Connect over HTTP (needs Pimble running)" writes the URL instead:
+`"url": "http://127.0.0.1:7462/mcp"` with `"headers": {"Authorization": "Bearer <key>"}`
+(`"type": "http"` in `~/.claude.json`; `url` and `http_headers` in Codex's TOML). Claude's
+files all get the same entry, so wherever the Claude app is installed (its Chat tab takes
+only commands) every Claude file gets the bridge, and the sentence after "Add" says so. An
+entry naming `/mcp` on loopback counts as Pimble's, like one running `pimble-mcp`. The file is read,
 the entry merged in, a backup written beside it (`.pimble-backup`), and the result
 written atomically; a file that does not parse is left alone and the person gets the
 snippet instead.
