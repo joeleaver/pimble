@@ -25,7 +25,9 @@ rhypedb-query = { workspace = true }
 # move this in lockstep with Cargo.toml's rhypedb-engine/-schema/-query pins.
 rhypedb-embed = { git = "https://github.com/joeleaver/rhypedb.git", branch = "master", default-features = false, optional = true }
 # fastembed's tokenizer, named only to switch off its rayon parallelism
-# (`embed::load`); the same version fastembed resolves, so no second copy.
+# (`embed::load`). It must be the version fastembed resolves: if they differ,
+# Cargo builds two copies and the switch reaches the one fastembed does not use
+# (`cargo tree -d -p pimble-search --features semantic` shows a second copy).
 tokenizers = { version = "0.22.2", default-features = false, optional = true }
 sha2 = "0.10"
 unicode-segmentation = "1"

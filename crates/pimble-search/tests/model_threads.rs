@@ -14,10 +14,17 @@ fn threads() -> usize {
 /// Loading the model starts a small ONNX pool and no tokenizer pool. Before
 /// 2026-12-07 it started half the cores as ONNX threads and the tokenizer's
 /// rayon pool started one more per core, all living as long as the process.
+/// The thread count catches a larger ONNX pool only on a machine with more
+/// than eight cores; the tokenizer's switch is checked everywhere. Run it once
+/// the model is downloaded: a first run counts the download's threads too.
 #[test]
 #[ignore = "downloads all-MiniLM-L6-v2 on first use"]
 #[cfg(target_os = "linux")]
 fn loading_the_model_starts_few_threads() {
+    // The environment would turn the tokenizer's parallelism off on its own;
+    // ask for it on, so only `embed::load` can turn it off. Set before any
+    // other thread of this test starts.
+    std::env::set_var("TOKENIZERS_PARALLELISM", "true");
     let before = threads();
     pimble_search::warmup::warm_embedding_model(pimble_search::embed::MODEL).expect("model loads");
     let started = threads().saturating_sub(before);
