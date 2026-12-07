@@ -26,9 +26,14 @@ are read under the read lock and can arrive after a notification that carried a 
 entry, and after a change that made their judgement wrong, so nothing is taken because it
 arrived last. `HeldStore` keeps, per store:
 
-- `session`: a number from one process-wide counter, taken each time the store's
-  subscription is made; `None` while it is not live (`lost`, never subscribed). Every
-  request records the counter's value when it is sent (`asked_at`).
+- `session`: a number from one process-wide counter, taken at the subscription's ack:
+  when `backend.subscribe` returns (`api/subscriptions.rs:164`), the server has
+  registered the stream's sink, so every change made after that is on the stream, and in
+  that same step the store is marked live. `None` while it is not live (`lost`, never
+  subscribed, or subscribing and not yet acked). Every request takes the next value of the
+  same counter when it is sent (`asked_at`), so no two values are equal: a request sent in
+  the gap between asking to subscribe and the ack has `asked_at < session`, and its answer
+  is never taken (rule 1), however late it arrives.
 - `epoch`: the epoch of the current session, adopted from the first message of the
   session that carries one (an answer's `epoch`, a notification's `at`).
 - `floor` per held node (`Judged.needed`, with a store-wide floor beside it): the lowest
@@ -71,7 +76,8 @@ taken in. The rules:
    answered with `as_of` at or above the floor (contract 2.1).
 7. **Entries that are no longer answered go.** The resubscribe's refresh (section 2)
    answers every held id the principal may still read, as of its `as_of`. A held id it
-   covers (one it named, or any for `allEntries`) and does not answer is removed and marked
+   covers (one it named, or any for `allEntries`, which answers tombstones too, as
+   `getEntries` with `include_deleted` does) and does not answer is removed and marked
    `absent`, as an id asked for and not handed over is today, unless the held entry is of
    the session's epoch with a `version.seq` above the answer's `as_of.seq`: that node was
    heard of on the stream after the answer was read (made, or put back), and stays.

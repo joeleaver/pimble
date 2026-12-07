@@ -533,7 +533,7 @@ listings stop carrying `Node.content`. The full design, readers and waves are in
   not change still locks its pane.
 - **New RPCs:** `listEntries { store_id, node_id }` (a node's live children as entries,
   through mounts), `getEntries { store_id, node_ids, include_deleted }`,
-  `allEntries { store_id }` (every entry the principal may read; what `hold_store` asks),
+  `allEntries { store_id }` (every entry the principal may read, tombstones included; what `hold_store` asks),
   `matchNodes { stores, source, skip, today }` (a query metanode's match, on the server,
   D5: text and links-to conditions keep today's exact match by reading the candidates'
   documents).

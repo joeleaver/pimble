@@ -90,12 +90,47 @@ two kinds of change, each under the store manager's write lock:
 2. **A judgement input changed** (`StructureIndex::judgement_changed() -> EntryVersion`):
    anything a per-principal judgement reads that is not a node document. On a server
    holding a replica that is how the store is held: `sync.json`'s `access`,
-   `read_only_roots`, `comment_roots` (written by `grant::refresh`,
-   `pimble-server/src/grant.rs:184-199`), and the scope roots and ended roots
-   (`record_ended_roots`, `manager.rs:479`). Today `grant::refresh` writes `sync.json` under
-   the manager's read lock; wave 3 moves that write, and the `seq` it takes, under the write
-   lock. An attachment linking or unlinking changes its host's count, but that is the
+   `read_only_roots` and `comment_roots` (a store with no `sync.json` reads as `Full` with
+   none, so deleting it is a change too), and the manifest's scope roots and ended roots.
+   An attachment linking or unlinking changes its host's count, but that is the
    attachment's own document changing, so kind 1 already takes the `seq`.
+
+   **Every write of a judgement input goes through `judgement_changed` under the write
+   lock.** The four `StoreManager` methods that write them, `write_sync_config`,
+   `clear_sync_config` (`pimble-store/src/manager.rs:529,534`), `add_scope_root` and
+   `set_ended_roots` (`manager.rs:484,479`), take `&mut self` and call `judgement_changed`
+   themselves when what they write differs from what is held, in the same critical
+   section; nothing else writes `sync.json` or the manifest's roots. A `seq` taken for a
+   write that changed nothing is harmless, but one skipped for a write that changed an
+   input breaks freshness rule 4: `setStoreSync` re-links a read-only replica as `Full`, a
+   `Rejudge` answer (`Full`, `as_of` N) arrives, then a stale `getEntries` read before the
+   write (`Read`, `as_of` N), and rule 4 lets the stale one replace the fresh one. Today
+   every writer below holds the manager's read lock, or none of the judgement's; wave 3
+   moves each under the write lock. The writers, from `crates/pimble-server/src/`:
+
+   | Writer | Input written |
+   | --- | --- |
+   | `grant.rs:147` (`grant::refresh`, nothing held any more: down to `Read`) | `access` |
+   | `grant.rs:195` (`grant::refresh`, the grant changed) | `access`, `read_only_roots`, `comment_roots` |
+   | `grant.rs:171` (`grant::refresh`, a share granted since) | scope roots |
+   | `grant.rs:240` (`record_ended_roots`) | ended roots |
+   | `handler.rs:2374` (`link_hosted_store`) | `access`, `read_only_roots`, `comment_roots` |
+   | `handler.rs:2652` (`create_replica_from`, a new replica's first link) | `access` (`Full`), no roots |
+   | `handler.rs:5908` (`setStoreSync` linking: `Full`, no roots) | `access`, `read_only_roots`, `comment_roots` |
+   | `handler.rs:5928` (`setStoreSync` unlinking: `sync.json` deleted) | all three, back to `Full` with none |
+   | `handler/hosted_plain.rs:131` (a plain hosted store linked) | `access`, `read_only_roots`, `comment_roots` |
+   | `handler/hosted_plain.rs:53,59` (a plain hosted store's roots added again) | scope roots, ended roots |
+   | `handler/hosted.rs:100,106` (a hosted store's roots added again) | scope roots, ended roots |
+   | `relay_face.rs:510` (`cloudRelayStore`) | `access`, `read_only_roots`, `comment_roots` |
+   | `relay_face.rs:601` (relaying stopped: `sync.json` deleted) | all three, back to `Full` with none |
+
+   Two `sync.json` writers copy every judgement input unchanged and write only link
+   bookkeeping: `sync_link/mod.rs:225` (`last_sync`) and `vault_link.rs:710` (`via_relay`
+   and the URL); they take no `seq`. A replica created with its roots
+   (`create_partial_replica`, `hosted_plain.rs:82`, `hosted.rs:139`) is a store opening, a
+   new epoch, not a change of one. Wave 3's server test `judgement_inputs_take_a_seq`
+   (section 9) drives every writer in the table, and a new writer of these inputs adds
+   its row there and here.
 
 A JWT principal's grants are not a server input: they are fixed for the life of its
 connection (`AuthMiddleware` resolves the `Principal` once per connection), and a changed
@@ -310,7 +345,7 @@ A hashtag change is content, and earns `ContentUpdated` from `effect.content` as
 | reader | file:line | today | under Step 1 |
 |---|---|---|---|
 | `HeldStore` | `pimble-api/src/held.rs:31` | a `Tree` of documents | entries (section 6.2) |
-| `Pimble::hold_store` | `api.rs:329` | two `syncNodes`: every readable document, whole | `allEntries`: every readable entry |
+| `Pimble::hold_store` | `api.rs:329` | two `syncNodes`: every readable document, whole | `allEntries`: every readable entry, tombstones included |
 | `Pimble::listing`, `children`, `held_node` | `api.rs:285,277,247` | held documents, missing ones fetched whole | entries; missing ones by `getEntries` |
 | `Pimble::tags_in` (every Properties open) | `api.rs:369` | `fields()` of every document: a text walk each | entries' `tags` and `text_tags` |
 | `Pimble::walk` | `api.rs:395` | documents | entries |
@@ -418,8 +453,8 @@ long the sweep took.
   so it builds and keeps the same index with no code of its own. The page reaches the new
   RPCs over the `MessagePort` like every other (`web/src/worker_mode/backend.rs`).
 - **The relay face and replicas** are ordinary servers holding `Tree`s: same index.
-- **The counter and what it covers** (section 2.1). A change of how a replica is held
-  takes a `seq` under the write lock and is broadcast on the store's subscription as
+- **The counter and what it covers** (section 2.1). A change of how a replica is held,
+  by any writer in section 2.1's table, takes a `seq` under the write lock and is broadcast on the store's subscription as
   `StoreChangeKind::AccessChanged`, carrying that `seq` as `at` (section 7); so is
   `SharesEnded`, which already exists. Every notification that took a `seq` carries it
   as `at`: a change with an entry has `at == entry.version`, `AttachmentChanged` has the
@@ -481,7 +516,7 @@ All additive except where marked. Listed again in `docs/API_CONTRACT.md` section
 |---|---|
 | new `listEntries { store_id, node_id }` → `{ store_id, entries }` | a node's children as entries, in stored order, live ones only, through a mount to its source like `getChildren` (`handler.rs:5658`); judged like `getChildren` |
 | new `getEntries { store_id, node_ids, include_deleted }` → `{ entries }` | the named entries the principal may read; tombstones only with `include_deleted` |
-| new `allEntries { store_id }` → `{ entries }` | every entry the principal may read (filtered by `Reach`): what `hold_store` asks |
+| new `allEntries { store_id }` → `{ entries }` | every entry the principal may read (filtered by `Reach`), tombstones included with `deleted_at` set: what `hold_store` asks, which holds tombstones today (it syncs every readable document) and keeps them (section 6.2), so a refresh drops none (freshness rule 7) |
 | new `matchNodes { stores, source, skip, today }` → `{ hits, scanned }` | a query metanode's match, evaluated on the server (section 8) |
 | answers of `listEntries`, `getEntries`, `allEntries`, `matchNodes` | carry `epoch` and `as_of` at the top, and each entry its `judged` (`STRUCTURE_INDEX_FRESHNESS.md`) |
 | `StoreChangedNotification.entry: Option<NodeEntry>` and `at: Option<EntryVersion>` | serde default; older clients ignore them. `at` is the `seq` the change took, on every notification that took one (6.1) |
@@ -546,6 +581,9 @@ listing methods may be removed is Open for Joe (section 12).
 | judgement, unchanged document | `rejudge_takes_access_with_an_equal_seq` (`pimble-api`, fake backend): an entry held as `Edit`, `as_of` 40; `AccessChanged { at: 41 }`; `rejudge` answers the same `version` with `Read`, `as_of` 41; `Pimble::node(..).access` is `Read` and current, and the pane's lock effect (`editor::set_read_only`, app test over the same fake) fires | an equal document `seq` drops the answer's judgement (the review's blocker), or the pane stays writable |
 | judgement, late answer | `late_answer_never_undoes_a_rejudge` (`pimble-api`): after the case above, deliver a `getEntries` answer read at `as_of` 40 with `Edit`; then, in a fresh fixture, deliver it before the `rejudge` answer | access goes back to `Edit`, or the `as_of` 40 judgement reads as current after `AccessChanged { at: 41 }` |
 | judgement floors | `heard_changes_raise_floors` (`pimble-api`): `AttachmentChanged` makes its host's judgement not current until an answer at its `at`; `NodeMoved` stamps the derived subtree `as_of = at`; a node `inherit` cannot derive is asked | a stale count or access reads as current |
+| shares ended raise the floor | `shares_ended_raises_the_store_floor` (`pimble-api`, fake backend): entries under two scope roots held `Edit`, `as_of` 40; `SharesEnded { at: 41 }` for one root; then a `getEntries` answer read at `as_of` 40 with `Edit` | a judgement at `as_of` 40, under either root, reads as current after `SharesEnded { at: 41 }`, or the late answer is taken as current |
+| the gap before the ack | `answers_before_the_ack_are_not_taken` (`pimble-api`, fake backend that holds the subscription's ack): a `getEntries` sent after asking to subscribe and before the ack, answered after the ack | the answer is taken, or the store reads as live before the ack |
+| tombstones in `allEntries` | `all_entries_keeps_tombstones` (server and `pimble-api`): a `complete` store holding a deleted node resubscribes; `allEntries` answers it with `deleted_at` set | the tombstone is left out of the answer, or the refresh removes it and marks it `absent` |
 | grant change while disconnected | `resubscribe_judges_everything_again` (`pimble-api`): end the subscription, change the fake server's access with its counter not moving (a new token) and, in a second run, moving; resubscribe | any held judgement keeps the old access, or reads as current before the refresh answers |
 | reconnect, same server | `reconnect_takes_its_own_refresh` (`pimble-api`): end the subscription, rename on the server, resubscribe to the same epoch | the refresh's entry is dropped and the old title stays (the review's wording blocker) |
 | answers from an old session | `answers_from_before_a_resubscribe_are_not_taken` (`pimble-api`): a `getEntries` sent before the subscription ends is answered after it is remade; an event from the ended stream is delivered after the new one starts | either is taken, or the call hands its caller the untaken answer |
@@ -553,7 +591,7 @@ listing methods may be removed is Open for Joe (section 12).
 | refresh and new nodes | `refresh_keeps_nodes_heard_after_it_was_read` (`pimble-api`): on a `complete` store, an `allEntries` refresh read at `as_of` 60, and a node made at `seq` 61 heard before the answer arrives | the new node is removed for being missing from the answer |
 | epoch inside a session | `another_epoch_in_a_session_resubscribes` (`pimble-api`): a notification of another epoch on a live stream | it is compared with held entries instead of making the store `lost` |
 | mounts | `mount_entries_are_held_under_the_source` (`pimble-api`, conformance server with a mount): `listEntries` through the mount, then `AccessChanged` on the source | the entries are held under the mounting store, or the source's change leaves them current |
-| counter on the server | `judgement_inputs_take_a_seq` (server): `grant::refresh` changing `access` sends `AccessChanged` with a new `seq`, and a `getEntries` after it answers `as_of` at or above it with the new access | the counter does not move, or an answer stamps the old access with the new `as_of` |
+| counter on the server | `judgement_inputs_take_a_seq` (server), one case per writer in section 2.1's table (`grant::refresh` down to `Read`, its grant change, a share granted since, `record_ended_roots`, `link_hosted_store`, `create_replica_from`, `setStoreSync` linking and unlinking, the plain and the vault hosted store linked and their roots added again, `cloudRelayStore` and stopping it): each that changes an input sends `AccessChanged` (`SharesEnded` for ended roots) with a new `seq`, and a `getEntries` after it answers `as_of` at or above it with the new judgement; `last_sync` and `via_relay` writes take none. The `setStoreSync` case is the review's: a replica held `Read` re-linked as `Full`, then a `getEntries` read before the write delivered after a `Rejudge` read after it | a writer's change keeps the counter where it was, an answer stamps the old judgement with the new `as_of`, or the stale answer replaces the `Rejudge`'s |
 | store close | `closing_a_store_ends_its_subscriptions` (server, over RPC and through the worker backend) | a subscriber's stream outlives the close, so it could see a second epoch |
 | cached documents on resubscribe | `resubscribe_reconciles_cached_documents` (`pimble-api`, conformance server): `Pimble::doc` a note, end the subscription, edit the note on the server, resubscribe; the cached document has the edit, a further edit merges with nothing missing, and `edit` writes over the current text | only entries are refreshed and the cached document stays behind |
 | client holds no documents | `hold_store_holds_entries_only`: after `tags_in` and `walk` on a 200-node store, `DocCache` is empty | a document was fetched whole for a structure read |
@@ -601,9 +639,10 @@ dependents, and wave 2 the gate in section 5.
    groups and share claims read entries. Gated on section 5; the oracle stays as a test.
 3. **The server's wire.** `listEntries`, `getEntries`, `allEntries`, `matchNodes` (the
    matcher moved into `pimble-crdt`), the notification's `entry` and `at`,
-   `AccessChanged`, answers' `epoch`, `as_of` and judgements, `grant::refresh` writing under
-   the write lock, a closed store ending its subscriptions, the `Backend` methods and their
-   RPC and worker implementations, the server tests in section 9. `getChildren` and
+   `AccessChanged`, answers' `epoch`, `as_of` and judgements, every judgement-input writer
+   in section 2.1's table under the write lock and through `judgement_changed` (the four
+   `StoreManager` writers take `&mut self`), a closed store ending its subscriptions, the
+   `Backend` methods and their RPC and worker implementations, the server tests in section 9. `getChildren` and
    `getNodes` unchanged.
 4. **App rows hold entries.** Row state is `NodeEntry`; labels from `first_line`; every
    reader in 4.4 reads its view's document. The app still calls today's `Pimble` methods
