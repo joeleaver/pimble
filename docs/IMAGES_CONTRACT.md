@@ -238,7 +238,14 @@ desktop and the browser; only the file picker differs between them.
   browser-only resolver). It never blocks: a picture it does not hold is asked for with
   `GetBlob` once and answered "not yet", and `rinch::image::reload_image` is called when
   `BlobLoaded` brings the bytes. Fetched bytes sit in a cache keyed by `BlobUrl`, 64 MiB,
-  oldest out first. A picture that is not here is asked for again when a document opens
+  least recently used out first. That cache (`pictures/showing.rs`) is the one way a
+  picture's bytes are fetched: rinch's loader, a canvas in text shown as its picture alone
+  and a board's decoding all ask it (`pictures::want`), so a picture is fetched once
+  however many ask, and asked again only when its `GetBlob` could not be sent or has been
+  on its way a minute. A canvas in text waiting on a picture is drawn again when that
+  picture arrives, not when any does, and what canvases in text keep is let go of when no
+  open note shows them (2026-12-07: before, each arrival drew every canvas ever shown
+  again, each asking anew for its evicted picture, and the app grew past 9 GB). A picture that is not here is asked for again when a document opens
   and when the connection comes back, and, while any is missing, on a timer (2 s, doubling
   to once a minute, back to 2 s when one arrives; `pictures::ask_again_later`, canvases'
   too through `boards::retry_missing_pictures`), so an open note or canvas shows a picture

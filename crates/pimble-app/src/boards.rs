@@ -1680,7 +1680,7 @@ pub(crate) fn end_markup(store: AppStore, pane: PaneId) {
 
 /// The decoded pictures `snapshot` names, for drawing it elsewhere (a
 /// picture in text, an embed), and whether every one is here; the missing
-/// ones are fetched, and `text_boards::picture_arrived` hears when they are.
+/// ones are fetched, and `text_boards::board_pictures_arrived` hears when they are.
 pub(crate) fn pictures_of(snapshot: &BoardSnapshot) -> (HashMap<String, Arc<Picture>>, bool) {
     let source = picture_source();
     let mut found = HashMap::new();
@@ -2297,8 +2297,8 @@ fn picture_bytes(src: &str) -> Option<Vec<u8>> {
     crate::pictures::held_bytes(&url).map(|b| b.as_ref().clone())
 }
 
-/// Fetch what the last frames wanted: from the text pictures' cache when it
-/// has the bytes, else from the backend.
+/// Fetch what the last frames wanted, through the one picture cache
+/// (`pictures::want`: fetched once however many ask).
 fn request_wanted_pictures() {
     let wanted: Vec<String> = PICTURES.with(|p| {
         let mut p = p.borrow_mut();
@@ -2306,16 +2306,26 @@ fn request_wanted_pictures() {
         p.asked.extend(wanted.iter().cloned());
         wanted
     });
+    let mut any_missing = false;
     for src in wanted {
         let Some(url) = BlobUrl::parse(&src) else { continue };
-        match crate::pictures::held_bytes(&url) {
-            Some(bytes) => decode(src, bytes),
-            None => {
-                if let Some(store) = APP.with(Cell::get) {
-                    store.send(BackendCommand::GetBlob { url });
-                }
+        match crate::pictures::want(&url) {
+            crate::pictures::Want::Held(bytes) => decode(src, bytes),
+            // `blob_loaded` takes it.
+            crate::pictures::Want::Coming => {}
+            // Not here when last asked: asked again with the others.
+            crate::pictures::Want::Missing => {
+                PICTURES.with(|p| {
+                    let mut p = p.borrow_mut();
+                    p.asked.remove(&src);
+                    p.missing.insert(src);
+                });
+                any_missing = true;
             }
         }
+    }
+    if any_missing {
+        crate::pictures::ask_again_later();
     }
 }
 
@@ -2380,7 +2390,7 @@ fn installed(src: String, picture: Result<Arc<Picture>, String>) {
                 p.used.insert(src.clone(), crate::text_boards::now_ms());
             });
             trim_pictures_soon();
-            crate::text_boards::picture_arrived();
+            crate::text_boards::board_pictures_arrived();
         }
         Err(e) => {
             tracing::warn!("the picture {src} could not be decoded: {e}");

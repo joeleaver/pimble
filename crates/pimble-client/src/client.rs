@@ -925,6 +925,11 @@ impl PimbleClient {
             if response.offset != bytes.len() as u64 || chunk.is_empty() || bytes.len() + chunk.len() > response.total as usize {
                 return Err(ClientError::Rpc("The server sent this picture out of order.".to_string()));
             }
+            // Room for the whole picture at once, rather than the doubling
+            // that would leave up to twice its size allocated.
+            if bytes.is_empty() {
+                bytes.reserve_exact(response.total as usize);
+            }
             bytes.extend_from_slice(&chunk);
             if bytes.len() as u64 == response.total {
                 return Ok((response.mime, bytes));

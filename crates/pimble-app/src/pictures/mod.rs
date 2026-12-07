@@ -10,33 +10,32 @@
 //!   the size limit, then stored), and when the URL comes back
 //!   ([`stored`]) the image is inserted where the picture was aimed, as an
 //!   ordinary local edit. Nothing but that URL ever enters a document.
-//! * **Showing.** rinch asks [`load`] for every `pimble-blob:` source. It
-//!   answers from a small cache; a picture it does not hold is asked of the
-//!   backend (`GetBlob`) and, when its bytes arrive ([`loaded`]), rinch is
-//!   told to ask again. The same loader serves the desktop and the browser:
-//!   rinch-web wraps the bytes in an object URL itself.
+//! * **Showing** ([`showing`]). rinch asks its loader for every
+//!   `pimble-blob:` source, and canvases in text and boards ask [`want`] for
+//!   the pictures they draw. Both answer from one bounded cache, and a
+//!   picture it does not hold is fetched once however many ask
+//!   (`GetBlob`); when its bytes arrive ([`loaded`]) whoever waited is told.
+//!   The same code serves the desktop and the browser: rinch-web wraps the
+//!   bytes in an object URL itself.
 //!
 //! [`PicturesPlugin`] is the rule for pasted HTML: an `<img>` that is not a
 //! picture of an open store is left out, so no `data:` or remote address
 //! enters a document by the back door.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+mod showing;
 
-use crossbeam_channel::Sender;
+pub(crate) use showing::{ask_again_later, held_bytes, loaded, opening, retry_missing, want, Want};
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
 use pimble_core::{BlobUrl, NodeId, StoreId};
-use rinch::image::ImageLoadResult;
 use rinch_editor_core::{Fragment, Node, PasteContent, Plugin, PluginKey, Slice};
 
 use crate::panes::PaneId;
 use crate::protocol::{BackendCommand, StoredBlob};
 use crate::rinch_editor::SelectionAnchor;
 use crate::state::AppStore;
-
-/// The scheme of a picture's `src`, without the colon, as rinch registers it.
-const SCHEME: &str = "pimble-blob";
-
 
 /// "Insert Image..." with no note in the focused pane.
 const NO_NOTE: &str = "Open a note to add a picture to it.";
@@ -320,193 +319,6 @@ fn pick(store: AppStore, pane: PaneId, anchor: SelectionAnchor) {
     input.click();
 }
 
-// ── Showing ─────────────────────────────────────────────────────────────────
-
-/// How many bytes of pictures the cache keeps before it lets the oldest go.
-/// rinch keeps what it decoded; this only spares a second fetch when it asks
-/// again (another pane, a reload).
-const CACHE_BYTES: usize = 64 * 1024 * 1024;
-
-/// What [`load`] knows, shared with the thread rinch calls it on.
-#[derive(Default)]
-struct Shown {
-    /// Pictures fetched, oldest first in `order`.
-    held: HashMap<BlobUrl, Arc<Vec<u8>>>,
-    order: VecDeque<BlobUrl>,
-    held_bytes: usize,
-    /// Asked of the backend and not answered yet, with the `src` each was
-    /// asked under (rinch reloads by the string the document spelled).
-    asked: HashMap<BlobUrl, HashSet<String>>,
-    /// Answered "not here": not asked again until [`retry_missing`].
-    missing: HashMap<BlobUrl, HashSet<String>>,
-    /// Where `GetBlob` goes. The loader runs on a thread of rinch's own on
-    /// the desktop, where the app's state cannot be reached.
-    backend: Option<Sender<BackendCommand>>,
-}
-
-#[cfg(not(test))]
-static SHOWN: std::sync::Mutex<Option<Shown>> = std::sync::Mutex::new(None);
-
-#[cfg(not(test))]
-fn shown<T>(f: impl FnOnce(&mut Shown) -> T) -> T {
-    let mut shown = SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    f(shown.get_or_insert_with(Default::default))
-}
-
-// Under `cargo test` each test is a thread with an app of its own, and one
-// test's backend must not be asked for another's pictures.
-#[cfg(test)]
-thread_local! {
-    static SHOWN: RefCell<Shown> = RefCell::new(Shown::default());
-}
-
-#[cfg(test)]
-fn shown<T>(f: impl FnOnce(&mut Shown) -> T) -> T {
-    SHOWN.with(|shown| f(&mut shown.borrow_mut()))
-}
-
-/// A document is opening in pane `pane`: answer for `pimble-blob:` sources
-/// (registered once per process), tell the loader which backend to ask (it
-/// runs on a thread of rinch's own on the desktop), take the pictures pasted
-/// into or dropped on the pane's editor, and ask again for any picture that
-/// was not here. All of it before the document's content, so before any
-/// picture of it can be asked for.
-pub(crate) fn opening(store: AppStore, pane: PaneId) {
-    static REGISTERED: std::sync::Once = std::sync::Once::new();
-    REGISTERED.call_once(|| rinch::image::register_image_scheme(SCHEME, load));
-    crate::text_boards::install_image_source();
-    connect(store);
-    take_image_input(store, pane);
-    retry_missing();
-}
-
-/// Point the loader at the backend the app talks to now.
-fn connect(store: AppStore) {
-    let backend = rinch::prelude::untracked(|| store.backend.with(|b| b.as_ref().map(|b| b.cmd_tx.clone())));
-    shown(|shown| shown.backend = backend);
-}
-
-/// rinch's loader for `pimble-blob:` sources: the picture's encoded bytes if
-/// they are here, else "not yet" and a request for them. Never blocks, and
-/// never reads a store's files: the server is the one way in.
-fn load(src: &str) -> ImageLoadResult {
-    // A picture with a board asks for the board drawn over it
-    // (docs/IMAGE_MARKUP_CONTRACT.md section 2).
-    if crate::text_boards::is_marked_src(src) {
-        return crate::text_boards::load(src);
-    }
-    let Some(url) = BlobUrl::parse(src) else {
-        return ImageLoadResult::Failed(format!("{src} is not a picture's address"));
-    };
-    shown(|shown| {
-        if let Some(bytes) = shown.held.get(&url) {
-            return ImageLoadResult::Loaded(bytes.to_vec());
-        }
-        if let Some(sources) = shown.missing.get_mut(&url) {
-            sources.insert(src.to_string());
-        } else {
-            let first = !shown.asked.contains_key(&url);
-            shown.asked.entry(url).or_default().insert(src.to_string());
-            if first {
-                if let Some(backend) = &shown.backend {
-                    let _ = backend.try_send(BackendCommand::GetBlob { url });
-                }
-            }
-        }
-        ImageLoadResult::Failed("This picture has not arrived yet.".to_string())
-    })
-}
-
-/// The answer to `GetBlob`: keep the bytes and have rinch ask again, or
-/// remember that the picture is not here.
-pub(crate) fn loaded(url: BlobUrl, result: &Result<Arc<Vec<u8>>, String>) {
-    let sources = shown(|shown| {
-        let sources = shown.asked.remove(&url).unwrap_or_default();
-        match result {
-            Ok(bytes) => {
-                if shown.held.insert(url, bytes.clone()).is_none() {
-                    shown.order.push_back(url);
-                    shown.held_bytes += bytes.len();
-                }
-                // The newest is kept whatever its size.
-                while shown.held_bytes > CACHE_BYTES && shown.order.len() > 1 {
-                    if let Some(oldest) = shown.order.pop_front() {
-                        if let Some(dropped) = shown.held.remove(&oldest) {
-                            shown.held_bytes -= dropped.len();
-                        }
-                    }
-                }
-                sources
-            }
-            Err(reason) => {
-                tracing::info!("picture {url} is not here: {reason}");
-                shown.missing.entry(url).or_default().extend(sources);
-                HashSet::new()
-            }
-        }
-    });
-    match result {
-        Ok(_) => RETRY_MS.with(|ms| ms.set(FIRST_RETRY_MS)),
-        Err(_) => ask_again_later(),
-    }
-    for src in sources {
-        rinch::image::reload_image(&src);
-    }
-}
-
-/// The first wait before asking again for a picture that was not here, and
-/// the longest (docs/IMAGES_CONTRACT.md "Showing"): a picture arrives on its
-/// own a moment after the document that names it (the server's copier), and
-/// nothing announces it, so a note or a canvas that is open asks again,
-/// sooner at first.
-const FIRST_RETRY_MS: u32 = 2_000;
-const LAST_RETRY_MS: u32 = 60_000;
-
-thread_local! {
-    static RETRY_MS: Cell<u32> = const { Cell::new(FIRST_RETRY_MS) };
-    static RETRY_ARMED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Ask again for the pictures that were not here (text's and canvases'),
-/// once, after the current wait; the wait doubles each time until one
-/// arrives. Called on the UI thread, where answers land.
-pub(crate) fn ask_again_later() {
-    if RETRY_ARMED.with(|armed| armed.replace(true)) {
-        return;
-    }
-    let ms = RETRY_MS.with(|ms| {
-        let now = ms.get();
-        ms.set((now * 2).min(LAST_RETRY_MS));
-        now
-    });
-    let fire = || {
-        RETRY_ARMED.with(|armed| armed.set(false));
-        retry_missing();
-        crate::boards::retry_missing_pictures();
-    };
-    #[cfg(not(test))]
-    rinch::core::reactive::unowned(|| rinch::prelude::set_timeout(ms, fire));
-    #[cfg(test)]
-    {
-        let _ = (ms, fire);
-    }
-}
-
-/// A picture's bytes, when the cache holds them (a board shows the same
-/// pictures, decoded).
-pub(crate) fn held_bytes(url: &BlobUrl) -> Option<Arc<Vec<u8>>> {
-    shown(|shown| shown.held.get(url).cloned())
-}
-
-/// Ask again for every picture that was not here: it may have arrived since.
-/// Called when a document opens and when the connection comes back.
-pub(crate) fn retry_missing() {
-    let sources: Vec<String> = shown(|shown| shown.missing.drain().flat_map(|(_, sources)| sources).collect());
-    for src in sources {
-        rinch::image::reload_image(&src);
-    }
-}
-
 // ── Pasted HTML ─────────────────────────────────────────────────────────────
 
 /// The paste rule for pictures: pasted HTML keeps an `<img>` only when its
@@ -773,47 +585,6 @@ mod tests {
         assert_eq!(store.notice.get(), pimble_core::StoreAccess::READ_ONLY_REFUSAL);
         assert!(images_in(P[1]).is_empty());
         crate::editor::stop_editing(store, P[1]);
-    }
-
-    /// The loader: a picture it does not hold is asked for once and answered
-    /// "not yet"; when the bytes come it has them; one that is not there is
-    /// not asked for again until something says it may have arrived.
-    #[test]
-    fn the_loader_asks_once_and_answers_from_what_arrived() {
-        let (store, commands) = store_with_commands();
-        connect(store);
-        let asked = |commands: &crossbeam_channel::Receiver<BackendCommand>, url: BlobUrl| {
-            commands.try_iter().filter(|c| matches!(c, BackendCommand::GetBlob { url: u } if *u == url)).count()
-        };
-
-        let url = BlobUrl::new(StoreId::new(), pimble_core::BlobId::new());
-        let src = url.to_string();
-        assert!(matches!(load(&src), ImageLoadResult::Failed(_)));
-        assert!(matches!(load(&src), ImageLoadResult::Failed(_)));
-        assert_eq!(asked(&commands, url), 1, "once, however many elements name it");
-
-        loaded(url, &Ok(Arc::new(PNG.to_vec())));
-        match load(&src) {
-            ImageLoadResult::Loaded(bytes) => assert_eq!(bytes, PNG),
-            ImageLoadResult::Failed(e) => panic!("{e}"),
-            ImageLoadResult::Decoded { .. } => panic!("a blob is handed over encoded"),
-        }
-        assert_eq!(asked(&commands, url), 0);
-
-        let absent = BlobUrl::new(StoreId::new(), pimble_core::BlobId::new());
-        let absent_src = absent.to_string();
-        assert!(matches!(load(&absent_src), ImageLoadResult::Failed(_)));
-        connect(store);
-        assert_eq!(asked(&commands, absent), 1);
-        loaded(absent, &Err("Blob not found".to_string()));
-        assert!(matches!(load(&absent_src), ImageLoadResult::Failed(_)));
-        assert_eq!(asked(&commands, absent), 0, "a picture that is not here is not asked for on every look");
-        retry_missing();
-        assert!(matches!(load(&absent_src), ImageLoadResult::Failed(_)));
-        assert_eq!(asked(&commands, absent), 1, "until it may have arrived");
-
-        assert!(matches!(load("pimble-blob:nonsense"), ImageLoadResult::Failed(_)));
-        assert!(matches!(load("https://example.com/a.png"), ImageLoadResult::Failed(_)));
     }
 
     /// Pasted HTML keeps a picture of an open store and loses every other
