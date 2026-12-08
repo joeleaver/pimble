@@ -63,17 +63,6 @@ impl AgentConnection {
             grants: HashMap::new(),
         })
     }
-
-    /// Which agent this is.
-    pub fn id(&self) -> Uuid {
-        self.id
-    }
-
-    /// Whether `key` still opens this agent: false once the agent is removed
-    /// or its key replaced.
-    pub fn is_current(&self, key: &str) -> bool {
-        self.registry.connect(key).is_some_and(|c| c.id == self.id)
-    }
 }
 
 /// One agent as saved.

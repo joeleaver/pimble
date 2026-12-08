@@ -74,9 +74,6 @@ url = { workspace = true }
 
 # --- native only (the desktop shell and the embedded server) ----------------
 pimble-server = { workspace = true, optional = true }
-# The agents' MCP, served at `/mcp` by the server this app runs
-# (docs/MCP_CONTRACT.md, "One MCP for every agent").
-pimble-mcp = { workspace = true, optional = true }
 pimble-store = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
@@ -148,7 +145,6 @@ rinch = { git = "https://github.com/joeleaver/rinch.git", branch = "main", defau
 default = ["native", "onnx-download"]
 native = [
     "dep:pimble-server",
-    "dep:pimble-mcp",
     "dep:open",
     "dep:pimble-store",
     "dep:tokio",

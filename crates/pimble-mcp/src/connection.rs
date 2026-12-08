@@ -73,7 +73,7 @@ pub const NOT_AN_AGENT: &str =
 
 /// The agent key this process was started with (`PIMBLE_AGENT_KEY`, which
 /// the agent's client config passes in its environment, never its command line).
-pub fn agent_key() -> Option<String> {
+fn agent_key() -> Option<String> {
     std::env::var("PIMBLE_AGENT_KEY").ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
@@ -103,24 +103,17 @@ async fn connect(owned: &mut Option<PimbleServer>) -> Result<PimbleClient, Strin
     if owned.is_some() {
         open_saved_stores(&service).await;
     }
-    PimbleClient::connect_with_auth(local::server_url(), &AuthMethod::Bearer { token: key }).await.map_err(|e| agent_refused(&e.to_string()))
+    PimbleClient::connect_with_auth(local::server_url(), &AuthMethod::Bearer { token: key }).await.map_err(|e| {
+        let e = e.to_string();
+        if e.contains("401") {
+            "This agent was removed in Pimble, or its key is wrong: set it up again in Account > AI Agents...".to_string()
+        } else {
+            format!("Pimble's server refused this agent: {e}")
+        }
+    })
 }
 
-/// What a tool answers when the server refused the agent's connection.
-pub fn agent_refused(e: &str) -> String {
-    if e.contains("401") {
-        REMOVED_AGENT.to_string()
-    } else {
-        format!("Pimble's server refused this agent: {e}")
-    }
-}
-
-/// What a tool answers when its agent's key no longer works.
-pub const REMOVED_AGENT: &str =
-    "This agent was removed in Pimble, or its key is wrong: set it up again in Account > AI Agents...";
-
-/// Open the saved store list on a server this process just started, as the app does.
-pub(crate) async fn open_saved_stores(client: &PimbleClient) {
+async fn open_saved_stores(client: &PimbleClient) {
     for path in local::load_open_stores() {
         match client.open_store(&path).await {
             Ok(store) => tracing::info!("opened {} ({})", store.name, path),

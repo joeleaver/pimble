@@ -1309,10 +1309,6 @@ pub struct RpcHandler {
     /// loopback server only.
     hand_over: Arc<std::sync::Mutex<Option<ListenerHandle>>>,
     hands_over: bool,
-    /// The MCP endpoint the running server serves, ended with it when it
-    /// hands over as `PimbleServer::stop` ends it (docs/MCP_CONTRACT.md).
-    #[cfg(not(target_arch = "wasm32"))]
-    mcp: Arc<std::sync::Mutex<Option<crate::mcp_http::McpEndpoint>>>,
     /// What `serverInfo` says this server is: this build's version.
     version: Arc<str>,
     /// Who is in which document, in memory only (docs/PRESENCE_CONTRACT.md;
@@ -1463,8 +1459,6 @@ impl RpcHandler {
             agents: None,
             hand_over: Arc::new(std::sync::Mutex::new(None)),
             hands_over: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            mcp: Arc::new(std::sync::Mutex::new(None)),
             version: Arc::from(env!("CARGO_PKG_VERSION")),
             presence: Arc::new(crate::presence::PresenceHub::new(runtime.clone())),
             cloud_changes: Arc::new(tokio::sync::watch::channel(0).0),
@@ -1555,12 +1549,10 @@ impl RpcHandler {
         self
     }
 
-    /// The running server's handle, for `handOver` to stop it with, and the
-    /// MCP endpoint it serves, for `handOver` to end.
+    /// The running server's handle, for `handOver` to stop it with.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_server_handle(&self, handle: ListenerHandle, mcp: Option<crate::mcp_http::McpEndpoint>) {
+    pub fn set_server_handle(&self, handle: ListenerHandle) {
         *self.hand_over.lock().unwrap() = Some(handle);
-        *self.mcp.lock().unwrap() = mcp;
     }
 
     /// The agents this server admits and manages (`ServerConfig::agents_path`).
@@ -4225,12 +4217,6 @@ impl PimbleApiServer for RpcHandler {
         // as `PimbleServer::stop` does, then the port freed.
         self.runtime.spawn(async move {
             handler.runtime.sleep(std::time::Duration::from_millis(50)).await;
-            // Every agent's sessions end first, as `stop` ends them, documents
-            // and all: their clients start again on the newer server.
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(mcp) = handler.mcp.lock().unwrap().take() {
-                mcp.close();
-            }
             handler.stop_folder_watches();
             handler.stop_links().await;
             handler.relay().stop().await;
