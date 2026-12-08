@@ -32,14 +32,7 @@ jobs:
       - name: Install system dependencies
         # A runner whose apt hangs fails here, not six hours later (2026-11-26).
         timeout-minutes: 15
-        run: |
-          # See ci.yml for why the google-chrome source is dropped first.
-          sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
-                     /etc/apt/sources.list.d/google-chrome*.sources
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev \
-            libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
+        uses: ./.github/actions/system-deps
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

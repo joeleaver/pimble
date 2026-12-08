@@ -39,21 +39,7 @@ jobs:
       - name: Install system dependencies
         # A runner whose apt hangs fails here, not six hours later (2026-11-26).
         timeout-minutes: 15
-        run: |
-          # ubuntu-22.04 runners ship a google-chrome apt source this build
-          # never uses; its CDN intermittently serves a stale index and
-          # `apt-get update` treats one bad repo as fatal, failing every step
-          # after it. Drop it rather than depend on Google's CDN for a Rust
-          # build (see joeleaver/rinch's own CI for the same workaround).
-          sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
-                     /etc/apt/sources.list.d/google-chrome*.sources
-          sudo apt-get update
-          # Only what the build links against: libmpv-dev's recommends alone
-          # are 300+ packages (yt-dlp, speech data, video drivers), and a slow
-          # mirror timed this step out three runs in a row (2026-12-07).
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev \
-            libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
+        uses: ./.github/actions/system-deps
 
       # The browser holds one path since wave 5 of
       # docs/ONE_CODEBASE_CONTRACT.md: its own server, nothing beside it.
@@ -183,13 +169,7 @@ jobs:
         if: steps.scope.outputs.args != ''
         # A runner whose apt hangs fails here, not six hours later (2026-11-26).
         timeout-minutes: 15
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
-                     /etc/apt/sources.list.d/google-chrome*.sources
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev \
-            libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
+        uses: ./.github/actions/system-deps
 
       - name: Cache cargo
         if: steps.scope.outputs.args != ''
