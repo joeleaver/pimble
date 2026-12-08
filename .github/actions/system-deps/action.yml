@@ -1,0 +1,102 @@
+name: Install system dependencies
+description: >
+  The GTK and mpv development packages the desktop build links against,
+  installed from a cache of their exact .deb files so that a run downloads
+  nothing from the Ubuntu mirror once the cache holds them.
+
+# Why a cache (2026-12-08): the install is 291 packages, 111 MB, one HTTP
+# request each, from the runner's EC2 Ubuntu mirror. On 2026-12-08 that mirror
+# stalled on request after request (each stall is apt's 30 s timeout, logged
+# as `Ign:`; 28 packages took 9 minutes) and the step timed out at 15 minutes
+# in two runs, while a job of the same run on another mirror host took 30 s.
+# The index refresh (about 14 MB, a few files) still comes from the mirror;
+# the packages come from the cache, keyed by the exact file names (package,
+# version, architecture) the refreshed index asks for. A changed version
+# misses the exact key, restores the closest older set, downloads only what
+# changed and saves the new set.
+#
+# The google-chrome source the runner images ship is dropped first: the build
+# never uses it, its CDN intermittently serves a stale index, and
+# `apt-get update` treats one bad repository as fatal.
+#
+# --no-install-recommends: libmpv-dev's recommends alone are 300+ packages
+# (yt-dlp, speech data, video drivers) the build never links.
+
+runs:
+  using: composite
+  steps:
+    - name: Refresh the package index and list the .debs the install needs
+      id: plan
+      shell: bash
+      env:
+        PACKAGES: >-
+          libgtk-3-dev libglib2.0-dev libatk1.0-dev libcairo2-dev
+          libpango1.0-dev libgdk-pixbuf2.0-dev libxdo-dev libmpv-dev
+      run: |
+        sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
+                   /etc/apt/sources.list.d/google-chrome*.sources
+        # The runner's sources are a `mirror+file:` list, so a stalled request
+        # moves to the next mirror after 10 s instead of 30.
+        echo 'Acquire::http::Timeout "10"; Acquire::https::Timeout "10"; Acquire::Retries "10";' \
+          | sudo tee /etc/apt/apt.conf.d/90-ci-timeouts > /dev/null
+        sudo apt-get update
+        # With the archive directory empty, --print-uris names every file the
+        # install needs: `'<url>' <file> <size> <hash>` per line.
+        sudo apt-get clean
+        # shellcheck disable=SC2086 # PACKAGES is a list of words.
+        sudo apt-get install --print-uris -qq --no-install-recommends $PACKAGES \
+          | awk '{ print $2 }' | sort > "$RUNNER_TEMP/apt-debs.txt"
+        echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
+        if [ ! -s "$RUNNER_TEMP/apt-debs.txt" ]; then
+          # The image has every package already: nothing to download or cache.
+          echo "Needs no files"
+          exit 0
+        fi
+        . /etc/os-release
+        prefix="apt-debs-${ID}-${VERSION_ID}-$(dpkg --print-architecture)-"
+        echo "Needs $(wc -l < "$RUNNER_TEMP/apt-debs.txt") files"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=${prefix}$(sha256sum "$RUNNER_TEMP/apt-debs.txt" | cut -c1-32)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the .debs
+      id: cache
+      if: steps.plan.outputs.key != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/apt-debs
+        key: ${{ steps.plan.outputs.key }}
+        restore-keys: ${{ steps.plan.outputs.prefix }}
+
+    - name: Install the packages
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.plan.outputs.packages }}
+      run: |
+        shopt -s nullglob
+        debs=(~/apt-debs/*.deb)
+        echo "The cache holds ${#debs[@]} files"
+        if [ ${#debs[@]} -gt 0 ]; then
+          sudo cp -- "${debs[@]}" /var/cache/apt/archives/
+        fi
+        # apt checks each cached file against the index's hash and downloads
+        # only what is missing or different ("Need to get 0 B" on a full hit).
+        # shellcheck disable=SC2086 # PACKAGES is a list of words.
+        sudo apt-get install -y --no-install-recommends $PACKAGES
+
+    - name: Keep exactly the .debs this install used
+      if: steps.plan.outputs.key != '' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        rm -rf ~/apt-debs
+        mkdir -p ~/apt-debs
+        while read -r file; do
+          cp -- "/var/cache/apt/archives/$file" ~/apt-debs/
+        done < "$RUNNER_TEMP/apt-debs.txt"
+        du -sh ~/apt-debs
+
+    - name: Save the .debs
+      if: steps.plan.outputs.key != '' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/apt-debs
+        key: ${{ steps.plan.outputs.key }}
