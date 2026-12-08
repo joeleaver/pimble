@@ -78,3 +78,26 @@ async fn only_this_computers_own_server_hands_over() {
     assert!(client.list_stores().await.is_ok(), "and it is still serving");
     hosted.stop().await.unwrap();
 }
+
+/// `stop` returns once the port is free, even with a client still connected
+/// (jsonrpsee frees it only after every connection drains): a server started
+/// on the same address in this process right after binds, and a plain bind
+/// of that address works too.
+#[tokio::test]
+async fn a_stopped_server_has_freed_its_port() {
+    for _ in 0..20 {
+        let dir = TempDir::new().unwrap();
+        let mut server = PimbleServer::with_config(config(&dir, "127.0.0.1:0"));
+        server.start().await.expect("server starts");
+        let addr = server.addr();
+        let client = PimbleClient::connect(format!("http://{addr}")).await.expect("a client connects");
+        client.server_info().await.expect("the client is served");
+        server.stop().await.expect("server stops");
+        let listener = std::net::TcpListener::bind(addr).expect("the port is free once stop returns");
+        drop(listener);
+        let mut next = PimbleServer::with_config(config(&dir, &addr.to_string()));
+        next.start().await.expect("a server starts on the same address");
+        next.stop().await.expect("it stops");
+        drop(client);
+    }
+}

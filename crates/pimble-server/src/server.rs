@@ -378,6 +378,7 @@ impl PimbleServer {
         // wait is bounded: a peer that never lets go is not a reason to hang.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(handle) = self.handle.take() {
+            // `stop` fails only when the server has gone already: its port is free.
             handle.stop().map_err(|e| crate::ServerError::Server(e.to_string()))?;
             if tokio::time::timeout(STOP_DRAIN, handle.stopped()).await.is_err() {
                 tracing::warn!("Pimble server: connections still open {STOP_DRAIN:?} after stopping; its port may stay in use until they close");
@@ -418,6 +419,8 @@ impl Default for PimbleServer {
 const EMBEDDING_MODEL: &str = "all-MiniLM-L6-v2";
 
 /// How long `stop` waits for connections to drain and the port to be freed.
+/// A server running a relay face waits for the face's own `stop` first, so
+/// its worst case is twice this.
 #[cfg(not(target_arch = "wasm32"))]
 const STOP_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
