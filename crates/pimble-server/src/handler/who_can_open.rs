@@ -8,7 +8,8 @@ use pimble_core::{custom_keys, StoreKind};
 use pimble_rpc::{to_rpc_error, Opener, WhoCanOpenRequest, WhoCanOpenResponse};
 use pimble_store::StoreError;
 
-use super::{require_in_scope, Reach, RpcHandler};
+use super::reach::{require_in_scope, Reach};
+use super::RpcHandler;
 use crate::agents::AgentConnection;
 use crate::principal::{authorize, authorize_service_only, principal_of, Access};
 
@@ -59,5 +60,9 @@ impl RpcHandler {
         let never_told = kept.is_none() && self.link_kind_of_locked(&manager, store_id).await.0 == StoreKind::Vault;
         let people = kept.unwrap_or_default().members_of(&chain).into_iter().map(|person| Opener { user_id: person.user_id, name: person.name }).collect();
         Ok(WhoCanOpenResponse { people, incomplete: unlisted_share || never_told || !ended.is_empty() })
+    }
+
+    pub(super) async fn handle_who_can_open(&self, ext: &Extensions, request: WhoCanOpenRequest) -> Result<WhoCanOpenResponse, ErrorObjectOwned> {
+        self.openers(ext, request).await
     }
 }

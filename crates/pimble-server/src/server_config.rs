@@ -42,7 +42,7 @@ pub struct ServerConfig {
     /// The directory this server creates replicas in and recognises them
     /// by (`addRemoteStore` with `path: None`, every replica a remote
     /// mount's resolution creates, `Store::is_replica`, `removeReplica`).
-    /// `None` uses [`crate::handler::default_replicas_dir`]
+    /// `None` uses [`crate::handler::setup::default_replicas_dir`]
     /// (`<data dir>/pimble/replicas`); tests set this to a temp directory
     /// so they never write into the real data directory.
     pub replicas_dir: Option<PathBuf>,
