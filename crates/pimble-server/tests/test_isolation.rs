@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 const PRODUCTION: &[&str] = &[
     "pimble-server/src/server.rs",
     "pimble-server/src/server_config.rs",
-    "pimble-server/src/handler.rs",
+    "pimble-server/src/handler/setup.rs",
     "pimble-server/src/local.rs",
     "pimble-server/src/relay_face.rs",
     "pimble-cli/src/main.rs",
