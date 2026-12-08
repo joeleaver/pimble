@@ -910,7 +910,8 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
    does it for its client itself.
 6. **When nothing runs.** An HTTP client can not start a program: with neither the app nor
    any `pimble-mcp` running, `127.0.0.1:7462` refuses the connection and the client marks
-   the server failed. Two ways to live with that, both offered (item 8):
+   the server failed. Two ways to live with that (item 8: since 2026-12-08 the second, for
+   every client that takes a URL; the first only for Claude Desktop, which takes nothing else):
    - the client launches the stdio `pimble-mcp` (item 7), which starts the server as today;
    - or the client speaks HTTP directly, and the person keeps Pimble running (the tray,
      since 0.31.0). Cheapest, but chats opened while Pimble is closed have no Pimble tools
@@ -934,16 +935,24 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
    | Claude Code (`claude`, the app's Code tab) | `~/.claude.json` (Windows `%USERPROFILE%\.claude.json`) | `{"type": "http", "url": "http://127.0.0.1:7462/mcp", "headers": {"Authorization": "Bearer pmbl_agent_..."}}`; by hand: `claude mcp add --transport http --scope user pimble-<name> http://127.0.0.1:7462/mcp --header "Authorization: Bearer pmbl_agent_..."` |
    | Claude Desktop (chat) | `claude_desktop_config.json` in each install's folder (section 6) | the stdio bridge, as today (`command` `pimble-mcp`, `env.PIMBLE_AGENT_KEY`): its local config takes commands, and its "custom connectors" are reached from Anthropic's cloud, which can not reach loopback. Checked again when built. |
    | Cursor | `~/.cursor/mcp.json` | `{"url": "http://127.0.0.1:7462/mcp", "headers": {"Authorization": "Bearer ..."}}` |
-   | ChatGPT / Codex | `~/.codex/config.toml` | `url = "http://127.0.0.1:7462/mcp"` with `bearer_token_env_var` or the bridge, whichever its current docs support |
-   | Any other client | | the URL and header to paste, or the bridge |
+   | ChatGPT / Codex | `~/.codex/config.toml` | `url = "http://127.0.0.1:7462/mcp"` with `http_headers = { Authorization = "Bearer ..." }` |
+   | Any other client | | the URL and header to paste (`"type": "http"`) |
 
-   **[Joe] Which "Add to ..." writes by default.** Recommended: the stdio bridge for every
-   client (it works whether or not Pimble runs, and with item 7 it holds no documents), with
-   a choice "Connect over HTTP (needs Pimble running)" for clients that speak it. The
-   alternative, HTTP by default for Claude Code, saves the bridge's few MB per chat but
-   leaves chats without Pimble whenever the app is closed. Existing entries are rewritten
-   only when the person presses "Add to ..." again (the release notes say so); old
-   `pimble-mcp` entries keep working, as bridges, once the new version is installed.
+   **[Joe] Which "Add to ..." writes: HTTP, and nothing else** (Joe, 2026-12-08: "I went to
+   go re-add the agent setup and learned http is now an _option_ which isn't what I wanted at
+   all. It should be the only choice."). This replaces the choice approved on 2026-12-07 (the
+   bridge by default, with a checkbox "Connect over HTTP (needs Pimble running)"), which is
+   gone. Every client whose config takes a URL (Claude Code, Cursor, Codex, and the setup to
+   paste into any other app) gets `http://127.0.0.1:<the app's server port>/mcp` with
+   `Authorization: Bearer <agent key>`. Claude Desktop's `claude_desktop_config.json` still
+   takes only commands (checked 2026-12-08: the MCP docs' local-server guide shows only
+   `command`/`args`/`env`, and its custom connectors connect "from Anthropic's cloud
+   infrastructure, rather than from your local device", so they can not reach loopback), so
+   it gets the stdio bridge, which is only a pipe to the same `/mcp`: every agent talks to
+   the one HTTP MCP. No choice is shown for it either. The dialog says, in one sentence, that
+   agents connect to Pimble while it is running. Existing bridge entries keep working and
+   are still recognized as Pimble's; pressing "Add to ..." again rewrites them to the URL
+   (the Claude app's file keeps the bridge).
 9. **Tests.** Edge: no credential, a wrong key, a removed key (401); the static token and
    `Service` refused on `/mcp`; any `Origin` (403); a foreign `Host` (421); `/mcp` absent on
    a server bound beyond loopback. Sessions: two sessions of one agent share an API (a
@@ -1043,15 +1052,17 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
   client's `initialize`, unseen by the client. A removed agent's calls are answered with
   the removed-agent sentence. `pimble-mcp` with no agent key, or with `PIMBLE_SERVER`
   naming another server, serves the tools itself as before.
-- **"Add to ..." (item 8).** The bridge by default; a checkbox "Connect over HTTP (needs
-  Pimble running)" writes the URL entry instead, and the setup to copy follows it. Claude's
-  files all get the same entry (the Code tab loads one entry once only when its files name
-  it alike), so where the Claude app is installed (its Chat tab takes only commands) every
-  Claude file gets the bridge and the sentence says why; Claude Code alone gets
-  `"type": "http"`. Codex: `url` and `http_headers = { Authorization = "Bearer ..." }`
+- **"Add to ..." (item 8).** Built first (2026-12-07) as the bridge by default with a
+  checkbox "Connect over HTTP (needs Pimble running)"; since Joe's decision of 2026-12-08
+  there is no checkbox: each file gets the entry its app takes
+  (`setup::AgentEntry::for_file`), the URL wherever the app takes one and the bridge only in
+  `claude_desktop_config.json`. Claude's files keep one name and one key; the Code tab, which
+  reads both, loads the `~/.claude.json` copy (`"type": "http"`) by the rule tested
+  2026-11-24 (docs/AGENTS_CONTRACT.md section 6). Codex: `url` and
+  `http_headers = { Authorization = "Bearer ..." }`
   (its docs, 2026-12-07, list `url`, `http_headers`, `env_http_headers` and
   `bearer_token_env_var`; no static bearer key). Pimble recognizes its URL entries (`/mcp`
-  on loopback) as its own, so removing an agent takes them out too.
+  on loopback) and its bridge entries as its own, so removing an agent takes them out too.
 - **Tests:** `crates/pimble-mcp/src/http_tests.rs` (the edge refusals, `/mcp` absent on a
   tokened server and without an endpoint, tools over both protocol versions, two agents
   never sharing an API, removal, idling, the session limit, a stopping server) and

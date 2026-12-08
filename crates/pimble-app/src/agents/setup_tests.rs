@@ -15,8 +15,19 @@ fn key(id: Uuid) -> String {
 
 const MCP: &str = "/opt/pimble/pimble-mcp";
 
-fn entry<'a>(name: &'a str, key: &'a str) -> NewEntry<'a> {
-    NewEntry { name, via: client_config::Via::Bridge(MCP), key, typed: false }
+const URL: &str = "http://127.0.0.1:7462/mcp";
+
+fn entry<'a>(name: &'a str, key: &'a str) -> AgentEntry<'a> {
+    AgentEntry { name, key, url: URL, bridge: MCP }
+}
+
+/// The agent key an entry carries: the bridge's environment or the bearer
+/// header.
+fn key_in(entry: &serde_json::Value) -> String {
+    match entry["env"]["PIMBLE_AGENT_KEY"].as_str() {
+        Some(k) => k.to_string(),
+        None => entry["headers"]["Authorization"].as_str().and_then(|h| h.strip_prefix("Bearer ")).expect("an agent key").to_string(),
+    }
 }
 
 fn servers(at: &Locations, file: ConfigFile) -> serde_json::Map<String, serde_json::Value> {
@@ -54,10 +65,10 @@ fn claude_is_one_entry_written_alike_to_both_files() {
     let app = servers(&at, ConfigFile::ClaudeApp);
     let cli = servers(&at, ConfigFile::ClaudeCli);
     assert_eq!(app.keys().collect::<Vec<_>>(), vec!["pimble-claude"]);
-    assert_eq!(app["pimble-claude"]["command"], cli["pimble-claude"]["command"]);
-    assert_eq!(app["pimble-claude"]["env"], cli["pimble-claude"]["env"]);
-    assert_eq!(cli["pimble-claude"]["type"], "stdio");
-    assert!(app["pimble-claude"].get("type").is_none());
+    // The Claude app takes only a command: the bridge. Claude Code, whose
+    // copy the Code tab loads, names the server's `/mcp`. One agent, one key.
+    assert_eq!(app["pimble-claude"], pimble(&k));
+    assert_eq!(cli["pimble-claude"], serde_json::json!({ "type": "http", "url": URL, "headers": { "Authorization": format!("Bearer {k}") } }));
     assert_eq!(cli["other"]["command"], "x", "other servers stay");
     let text = std::fs::read_to_string(at.path(ConfigFile::ClaudeCli).unwrap()).unwrap();
     assert!(text.contains("numStartups"), "the rest of ~/.claude.json stays");
@@ -137,7 +148,7 @@ fn adding_again_leaves_one_entry_and_replaces_the_stale_one() {
     for file in [ConfigFile::ClaudeApp, ConfigFile::ClaudeCli] {
         let s = servers(&at, file);
         assert_eq!(s.len(), 1);
-        assert_eq!(s["pimble-claude"]["env"]["PIMBLE_AGENT_KEY"], k2.as_str());
+        assert_eq!(key_in(&s["pimble-claude"]), k2);
     }
 }
 
@@ -175,7 +186,7 @@ fn other_apps_replace_only_an_entry_of_the_same_name() {
     assert_eq!(added.replaced(), [a].into_iter().collect());
     let s = servers(&at, ConfigFile::Cursor);
     assert_eq!(s.len(), 2);
-    assert_eq!(s["pimble-home"]["env"]["PIMBLE_AGENT_KEY"], kb.as_str());
+    assert_eq!(key_in(&s["pimble-home"]), kb);
 }
 
 #[test]
@@ -555,52 +566,97 @@ fn the_packaged_copy_keeps_the_plain_files_permissions() {
     assert_eq!(mode & 0o777, 0o600, "it holds an agent key");
 }
 
-const URL: &str = "http://127.0.0.1:7462/mcp";
-
 #[test]
-fn an_app_that_takes_a_url_is_set_up_over_http_and_taken_out_again() {
+fn every_app_that_takes_a_url_gets_the_servers_mcp() {
     let (_dir, at) = computer();
+    std::fs::create_dir_all(&at.codex).unwrap();
     let id = Uuid::new_v4();
     let k = key(id);
-    let added = add_over(&at, ClientApp::Cursor, entry("pimble-cursor", &k), Some(URL), id);
-    assert!(added.over_http && !added.http_declined);
-    let written = &servers(&at, ConfigFile::Cursor)["pimble-cursor"];
-    assert_eq!(written["url"], URL);
-    assert_eq!(written["headers"]["Authorization"], format!("Bearer {k}"));
-    assert!(written.get("command").is_none(), "{written}");
-    assert!(added_sentence(ClientApp::Cursor, &added, &Settled::default()).contains("Pimble must be running"));
+    let bearer = format!("Bearer {k}");
+    add(&at, ClientApp::Cursor, entry("pimble-cursor", &k), id);
+    assert_eq!(servers(&at, ConfigFile::Cursor)["pimble-cursor"], serde_json::json!({ "url": URL, "headers": { "Authorization": bearer } }));
 
-    // Pimble knows it as this agent's, and takes it out when the agent goes.
-    assert_eq!(holders(&at).by_agent.get(&id), Some(&vec![ClientApp::Cursor]));
-    forget(&at, id);
-    assert!(!servers(&at, ConfigFile::Cursor).contains_key("pimble-cursor"));
+    add(&at, ClientApp::ChatGpt, entry("pimble-chatgpt", &k), id);
+    let codex: toml_edit::Document = std::fs::read_to_string(at.path(ConfigFile::Codex).unwrap()).unwrap().parse().unwrap();
+    let written = &codex["mcp_servers"]["pimble-chatgpt"];
+    assert_eq!(written["url"].as_str(), Some(URL));
+    assert_eq!(written["http_headers"]["Authorization"].as_str(), Some(bearer.as_str()));
+    assert!(written.get("command").is_none());
+
+    // Pimble knows them as this agent's, and takes them out when it goes.
+    assert_eq!(holders(&at).by_agent.get(&id), Some(&vec![ClientApp::ChatGpt, ClientApp::Cursor]));
+    assert_eq!(forget(&at, id).changed, vec![ConfigFile::Codex, ConfigFile::Cursor]);
 }
 
 #[test]
-fn a_claude_with_its_chat_app_keeps_the_bridge_in_every_file() {
-    let (_dir, at) = computer();
-    let id = Uuid::new_v4();
-    let k = key(id);
-    let added = add_over(&at, ClientApp::Claude, entry("pimble-claude", &k), Some(URL), id);
-    assert!(!added.over_http && added.http_declined);
-    for file in [ConfigFile::ClaudeApp, ConfigFile::ClaudeCli] {
-        let written = &servers(&at, file)["pimble-claude"];
-        assert_eq!(written["command"], MCP, "{file:?}: the same bridge entry in every file Claude reads");
-        assert!(written.get("url").is_none());
-    }
-    assert!(added_sentence(ClientApp::Claude, &added, &Settled::default()).contains("only start Pimble's bridge"));
-}
-
-#[test]
-fn claude_code_alone_is_set_up_over_http_with_its_type() {
+fn claude_code_alone_gets_the_servers_mcp_with_its_type() {
     let (_dir, at) = computer();
     std::fs::remove_dir_all(at.config.join("Claude")).unwrap();
     let id = Uuid::new_v4();
     let k = key(id);
-    let added = add_over(&at, ClientApp::Claude, entry("pimble-claude", &k), Some(URL), id);
+    let added = add(&at, ClientApp::Claude, entry("pimble-claude", &k), id);
     assert_eq!(written(&added), vec![ConfigFile::ClaudeCli], "{added:?}");
-    assert!(added.over_http);
     let entry = &servers(&at, ConfigFile::ClaudeCli)["pimble-claude"];
     assert_eq!(entry["type"], "http");
     assert_eq!(entry["url"], URL);
+    assert!(entry.get("command").is_none() && entry.get("env").is_none(), "{entry}");
+}
+
+#[test]
+fn adding_again_over_a_bridge_entry_rewrites_it_to_the_url() {
+    // A setup from before 2026-12-08: the bridge in every file.
+    let (_dir, at) = computer();
+    let id = Uuid::new_v4();
+    let k = key(id);
+    let old = serde_json::json!({ "mcpServers": { "pimble-claude": pimble(&k) } });
+    write(&at, ConfigFile::ClaudeApp, old.clone());
+    write(&at, ConfigFile::ClaudeCli, old);
+    write(&at, ConfigFile::Cursor, serde_json::json!({ "mcpServers": { "pimble-cursor": pimble(&k), "other": { "command": "x" } } }));
+    std::fs::create_dir_all(&at.codex).unwrap();
+    std::fs::write(at.path(ConfigFile::Codex).unwrap(), format!("[mcp_servers.pimble-chatgpt]\ncommand = \"{MCP}\"\n\n[mcp_servers.pimble-chatgpt.env]\nPIMBLE_AGENT_KEY = \"{k}\"\n")).unwrap();
+
+    // Still shown as set up where they are.
+    assert_eq!(holders(&at).by_agent.get(&id), Some(&vec![ClientApp::Claude, ClientApp::ChatGpt, ClientApp::Cursor]));
+
+    for (app, name) in [(ClientApp::Claude, "pimble-claude"), (ClientApp::Cursor, "pimble-cursor"), (ClientApp::ChatGpt, "pimble-chatgpt")] {
+        let added = add(&at, app, entry(name, &k), id);
+        assert!(added.failed.is_empty() && added.replaced().is_empty(), "{added:?}");
+    }
+    assert_eq!(servers(&at, ConfigFile::ClaudeApp)["pimble-claude"], pimble(&k), "the Claude app keeps the bridge");
+    let cli = &servers(&at, ConfigFile::ClaudeCli)["pimble-claude"];
+    assert_eq!((cli["type"].as_str(), cli["url"].as_str(), cli.get("command")), (Some("http"), Some(URL), None));
+    let cursor = servers(&at, ConfigFile::Cursor);
+    assert_eq!((cursor["pimble-cursor"]["url"].as_str(), cursor["pimble-cursor"].get("command")), (Some(URL), None));
+    assert_eq!(cursor["other"]["command"], "x");
+    let codex = std::fs::read_to_string(at.path(ConfigFile::Codex).unwrap()).unwrap();
+    assert!(codex.contains(URL) && !codex.contains(MCP) && !codex.contains("PIMBLE_AGENT_KEY"), "{codex}");
+    assert_eq!(holders(&at).by_agent.get(&id), Some(&vec![ClientApp::Claude, ClientApp::ChatGpt, ClientApp::Cursor]));
+}
+
+#[test]
+fn the_setup_to_paste_names_the_servers_mcp() {
+    let k = key(Uuid::new_v4());
+    let e = entry("pimble-x", &k);
+    let bearer = format!("Bearer {k}");
+    for app in [ClientApp::Cursor, ClientApp::Other] {
+        let text = super::super::snippet_of(app, e);
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let written = &json["mcpServers"]["pimble-x"];
+        assert_eq!((written["url"].as_str(), written["headers"]["Authorization"].as_str()), (Some(URL), Some(bearer.as_str())), "{app:?}");
+        assert!(written.get("command").is_none(), "{app:?}: no bridge");
+    }
+    let codex = super::super::snippet_of(ClientApp::ChatGpt, e);
+    assert!(codex.contains(URL) && codex.contains(&bearer) && !codex.contains(MCP), "{codex}");
+    // Claude's two files: the bridge where only a command goes, the URL in Claude Code's.
+    let claude = super::super::snippet_of(ClientApp::Claude, e);
+    let (app, cli) = claude.split_once("Claude Code (~/.claude.json):").unwrap();
+    assert!(app.contains(MCP) && !app.contains(URL), "{claude}");
+    assert!(cli.contains(URL) && cli.contains("\"http\"") && !cli.contains(MCP), "{claude}");
+}
+
+#[test]
+fn the_dialog_says_agents_need_the_running_app() {
+    assert!(super::super::RUNNING_APP.contains("while it is running"));
+    let added = Added { written: vec![(ConfigFile::Cursor, "test")], ..Added::default() };
+    assert_eq!(added_sentence(ClientApp::Cursor, &added, &Settled::default()), "Added to Cursor. Quit Cursor and open it again to connect it.");
 }

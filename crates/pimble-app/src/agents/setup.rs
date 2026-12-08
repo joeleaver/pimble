@@ -1,14 +1,21 @@
 //! Setting an agent up in the apps Pimble knows, and taking it out again
 //! (docs/AGENTS_CONTRACT.md section 5, "Setting up the app").
 //!
+//! **Every agent reaches the one MCP the running app serves** (Joe,
+//! 2026-12-08, docs/MCP_CONTRACT.md "One MCP for every agent", item 8): a file
+//! whose app takes a URL gets `/mcp` with the key as a bearer header, and the
+//! Claude app's `claude_desktop_config.json`, which takes only commands, gets
+//! `pimble-mcp`, a pipe to the same `/mcp`. There is no choice to make.
+//!
 //! **Claude is one choice, written to every file a Claude here reads.** The
 //! Claude app's Chat tab reads `claude_desktop_config.json`; the terminal
 //! `claude` reads `~/.claude.json`; the app's Code tab reads both, and loads
-//! an entry once when both files name it alike (tested 2026-11-24). So "Add
-//! to Claude" writes one entry, the same name, command and key, into each
-//! file an installed Claude reads, and takes every other Pimble entry out of
-//! all of them: Claude keeps exactly one Pimble agent, and no tool is loaded
-//! twice. Which Claudes are installed, and where each reads its config (the
+//! an entry once when both files name it alike, the `~/.claude.json` copy
+//! winning (tested 2026-11-24). So "Add to Claude" writes one entry, the same
+//! name and key, into each file an installed Claude reads (the bridge in the
+//! app's, the URL in Claude Code's, which is the one the Code tab loads), and
+//! takes every other Pimble entry out of all of them: Claude keeps exactly
+//! one Pimble agent, and no tool is loaded twice. Which Claudes are installed, and where each reads its config (the
 //! Windows package reads a private copy of `%APPDATA%\Claude` once it has
 //! made one), is [`super::locations`]'.
 //!
@@ -45,11 +52,25 @@ pub struct Added {
     /// The entries it took out that were not the added agent's own, by name,
     /// with the agent each one's key names (none for an entry without one).
     pub dropped: Vec<(String, Option<Uuid>)>,
-    /// Whether the entries name the server's URL rather than run the bridge.
-    pub over_http: bool,
-    /// HTTP was asked for, and one of the app's files can only run the bridge,
-    /// so every file got the bridge (an app's files all get the same entry).
-    pub http_declined: bool,
+}
+
+/// An agent's entry before a file says how it reaches Pimble: its name, its
+/// key, the server's `/mcp` for a file whose app takes a URL, and the bridge
+/// for one whose app takes only a command.
+#[derive(Clone, Copy, Debug)]
+pub struct AgentEntry<'a> {
+    pub name: &'a str,
+    pub key: &'a str,
+    pub url: &'a str,
+    pub bridge: &'a str,
+}
+
+impl<'a> AgentEntry<'a> {
+    /// The entry written to `file`.
+    pub fn for_file(self, file: ConfigFile) -> NewEntry<'a> {
+        let via = if file.takes_url() { Via::Http(self.url) } else { Via::Bridge(self.bridge) };
+        NewEntry { name: self.name, via, key: self.key, typed: file.typed() }
+    }
 }
 
 impl Added {
@@ -64,19 +85,11 @@ impl Added {
     }
 }
 
-/// Add agent `agent` (its entry `entry`) to `app`. For Claude, every Pimble
-/// entry already in Claude's files comes out; for the others, an entry of
-/// the same name is replaced.
-pub fn add(at: &Locations, app: ClientApp, entry: NewEntry, agent: Uuid) -> Added {
-    add_over(at, app, entry, None, agent)
-}
-
-/// [`add`], naming the server's `/mcp` at `http` instead of running the
-/// bridge `entry` names, when every file the app reads can take a URL. Claude
-/// reads several files, and the Claude app's Code tab loads an entry once
-/// only when its files name it alike, so one file that cannot take a URL
-/// means the bridge in all of them.
-pub fn add_over(at: &Locations, app: ClientApp, entry: NewEntry, http: Option<&str>, agent: Uuid) -> Added {
+/// Add agent `agent` (its entry `entry`) to `app`, each file the way its app
+/// takes it ([`AgentEntry::for_file`]). For Claude, every Pimble entry already
+/// in Claude's files comes out; for the others, an entry of the same name is
+/// replaced, whichever way it reached Pimble.
+pub fn add(at: &Locations, app: ClientApp, entry: AgentEntry, agent: Uuid) -> Added {
     let mut added = Added::default();
     let mut files: Vec<(ConfigFile, PathBuf, &'static str)> = Vec::new();
     for file in ConfigFile::of(app) {
@@ -89,17 +102,6 @@ pub fn add_over(at: &Locations, app: ClientApp, entry: NewEntry, http: Option<&s
     if files.is_empty() && app == ClientApp::Claude {
         added.failed.push("Pimble found no Claude on this computer".into());
     }
-    let entry = match http {
-        Some(url) if !files.is_empty() && files.iter().all(|(f, _, _)| f.speaks_http()) => {
-            added.over_http = true;
-            NewEntry { via: Via::Http(url), ..entry }
-        }
-        Some(_) => {
-            added.http_declined = !files.is_empty();
-            entry
-        }
-        None => entry,
-    };
     let one_agent = |_: &str, e: &Entry| e.runs_pimble();
     let same_name = |name: &str, _: &Entry| name == entry.name;
     let drop: &dyn Fn(&str, &Entry) -> bool = if app == ClientApp::Claude { &one_agent } else { &same_name };
@@ -117,7 +119,7 @@ pub fn add_over(at: &Locations, app: ClientApp, entry: NewEntry, http: Option<&s
                 }
             }
         }
-        let change = Change { drop, add: Some(NewEntry { typed: file.typed(), ..entry }) };
+        let change = Change { drop, add: Some(entry.for_file(file)) };
         match client_config::apply(&path, file.format(), &change) {
             Ok(changed) => {
                 if carried {
@@ -387,12 +389,6 @@ pub fn added_sentence(app: ClientApp, added: &Added, settled: &Settled) -> Strin
         }
     } else if !added.written.is_empty() {
         out.push(format!("Added to {}. Quit {} and open it again to connect it.", app.name(), app.name()));
-    }
-    if added.over_http && !added.written.is_empty() {
-        out.push("It connects over HTTP, so Pimble must be running for it to work.".to_string());
-    }
-    if added.http_declined {
-        out.push("The Claude app's Chat tab can only start Pimble's bridge, so every Claude was set up that way; it works whether or not Pimble runs.".to_string());
     }
     if !settled.removed.is_empty() {
         out.push(format!("It replaces {}, removed from Pimble.", quoted(&settled.removed)));

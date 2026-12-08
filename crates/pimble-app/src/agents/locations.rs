@@ -85,11 +85,13 @@ impl ConfigFile {
         self == ConfigFile::ClaudeCli
     }
 
-    /// Whether the app reading the file can be given a URL (docs/MCP_CONTRACT.md,
-    /// "One MCP for every agent", item 8). The Claude app's Chat tab cannot: its
-    /// local config takes commands, and its custom connectors are reached from
-    /// Anthropic's cloud, which cannot reach this computer's loopback.
-    pub(super) fn speaks_http(self) -> bool {
+    /// Whether the app reading the file can be given a URL, and so gets the
+    /// server's `/mcp` (docs/MCP_CONTRACT.md, "One MCP for every agent", item
+    /// 8). The Claude app's Chat tab cannot: its local config takes commands
+    /// (checked 2026-12-08), and its custom connectors are reached from
+    /// Anthropic's cloud, which cannot reach this computer's loopback. It gets
+    /// the bridge, a pipe to the same `/mcp`.
+    pub(super) fn takes_url(self) -> bool {
         !matches!(self, ConfigFile::ClaudeApp | ConfigFile::ClaudeAppPackaged)
     }
 }
