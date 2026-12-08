@@ -12,7 +12,8 @@
 //! - Then `crate::auth`'s layer, unchanged: any `Origin` is refused (403), an
 //!   agent's key resolves to its connection, an unknown key is 401.
 //! - [`McpRouteLayer`], innermost: a request for [`PATH`] goes to the endpoint
-//!   only when it came with an agent's key. The static server token and no
+//!   only when it came with an agent's key, carrying the address the server is
+//!   bound to ([`ServerAddr`]). The static server token and no
 //!   credential at all (`Principal::Service` on the tokenless server) are
 //!   refused with 401; every other path reaches jsonrpsee as before.
 //!
@@ -20,8 +21,9 @@
 //! face) serves the endpoint; on any other server [`PATH`] is 404.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -43,6 +45,12 @@ pub const NOT_SERVED: &str =
 /// What a request for [`PATH`] without an agent's key is told.
 pub const NEEDS_AGENT_KEY: &str =
     "Pimble's MCP needs an agent key: in Pimble, Account > AI Agents..., then send it as Authorization: Bearer <key>.\n";
+
+/// The address the server serving a request for [`PATH`] is bound to, in the
+/// request's extensions: what the endpoint dials to reach that server, never
+/// the request's `Host` (which names loopback, but any port).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerAddr(pub SocketAddr);
 
 type EndpointFuture = Pin<Box<dyn Future<Output = HttpResponse> + Send>>;
 
@@ -171,11 +179,14 @@ where
 #[derive(Clone)]
 pub struct McpRouteLayer {
     endpoint: Option<McpEndpoint>,
+    bound: Arc<OnceLock<SocketAddr>>,
 }
 
 impl McpRouteLayer {
-    pub fn new(endpoint: Option<McpEndpoint>) -> Self {
-        Self { endpoint }
+    /// `bound` is set to the server's address once it is bound (the layer is
+    /// made before, and port 0 is known only then).
+    pub fn new(endpoint: Option<McpEndpoint>, bound: Arc<OnceLock<SocketAddr>>) -> Self {
+        Self { endpoint, bound }
     }
 }
 
@@ -183,7 +194,7 @@ impl<S> Layer<S> for McpRouteLayer {
     type Service = McpRoute<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        McpRoute { inner, endpoint: self.endpoint.clone() }
+        McpRoute { inner, endpoint: self.endpoint.clone(), bound: self.bound.clone() }
     }
 }
 
@@ -191,6 +202,7 @@ impl<S> Layer<S> for McpRouteLayer {
 pub struct McpRoute<S> {
     inner: S,
     endpoint: Option<McpEndpoint>,
+    bound: Arc<OnceLock<SocketAddr>>,
 }
 
 impl<S, B> Service<HttpRequest<B>> for McpRoute<S>
@@ -229,7 +241,13 @@ where
                 Ok(response)
             });
         }
-        let future = endpoint.call(request.map(HttpBody::new));
+        // Set before the server takes its first request.
+        let Some(&bound) = self.bound.get() else {
+            return Box::pin(async { Ok(text_response(http::StatusCode::SERVICE_UNAVAILABLE, "Pimble's server is still starting; try again.\n")) });
+        };
+        let mut request = request.map(HttpBody::new);
+        request.extensions_mut().insert(ServerAddr(bound));
+        let future = endpoint.call(request);
         Box::pin(async move { Ok(future.await) })
     }
 }

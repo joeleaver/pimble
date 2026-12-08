@@ -223,10 +223,7 @@ async fn removing_an_agent_ends_its_sessions_and_drops_its_documents() {
     f.service.remove_agent(&id.to_string()).await.unwrap();
     let after = call(&mcp, "get_node", serde_json::json!({ "node": f.project.to_string() })).await;
     assert!(after.is_err(), "a removed agent's next call is refused: {after:?}");
-
-    // The sweep drops it at once, idle or not.
-    f.hosts.sweep(Instant::now(), AGENT_IDLE);
-    assert!(f.hosts.agent_ids().is_empty());
+    wait_until(|| f.hosts.agent_ids().is_empty()).await;
     wait_until(|| api.upgrade().is_none()).await;
     mcp.cancel().await.ok();
 }
@@ -302,6 +299,75 @@ async fn a_server_handing_over_ends_every_agents_sessions() {
     wait_until(|| f.hosts.agent_ids().is_empty()).await;
     wait_until(|| api.upgrade().is_none()).await;
     mcp.cancel().await.ok();
+}
+
+#[tokio::test]
+async fn a_removed_agent_is_dropped_without_waiting_for_a_sweep() {
+    let f = fixture().await;
+    let (id, key) = f.agent("Claude", f.project, AgentRole::Editor).await;
+    let mcp = client(&f.url(), &key, true).await.unwrap();
+    call(&mcp, "get_node", serde_json::json!({ "node": f.project.to_string() })).await.unwrap();
+    let api = f.hosts.api_of(id).expect("the agent is held");
+
+    // No sweep runs here (the reaper's first is a minute away): removing the
+    // agent is what ends its sessions and drops its documents.
+    f.service.remove_agent(&id.to_string()).await.unwrap();
+    wait_until(|| f.hosts.agent_ids().is_empty()).await;
+    wait_until(|| api.upgrade().is_none()).await;
+    mcp.cancel().await.ok();
+}
+
+#[tokio::test]
+async fn the_link_to_the_server_ignores_the_host_a_request_names() {
+    let f = fixture().await;
+    let (_, key) = f.agent("Claude", f.project, AgentRole::Editor).await;
+    // Something else listening on this computer, on another port.
+    let decoy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let decoy_host = decoy.local_addr().unwrap().to_string();
+    let reached = Arc::new(AtomicUsize::new(0));
+    let counter = reached.clone();
+    tokio::spawn(async move {
+        while let Ok((_stream, _)) = decoy.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    // The agent's first request names the decoy's port in `Host` (loopback,
+    // so the edge lets it through)...
+    let bearer = format!("Bearer {key}");
+    let (status, _, body) = post(&f.url(), &[("authorization", &bearer), ("host", &decoy_host)]).await;
+    assert!(status.is_success(), "a loopback Host is admitted: {status} {body}");
+    // ...and every later call of that agent still reaches this server.
+    let mcp = client(&f.url(), &key, true).await.unwrap();
+    let answer = call(&mcp, "get_node", serde_json::json!({ "node": f.project.to_string() })).await;
+    assert!(answer.is_ok(), "the agent's calls reach its server: {answer:?}");
+    assert_eq!(reached.load(Ordering::SeqCst), 0, "nothing connected to the port the Host header named");
+    mcp.cancel().await.ok();
+}
+
+#[test]
+fn sessions_opening_at_once_never_pass_the_cap() {
+    // Many sessions of one agent opening together, with one place left:
+    // exactly one gets it, every round.
+    const AT_ONCE: usize = 8;
+    for round in 0..2000 {
+        let count = Arc::new(AtomicUsize::new(SESSIONS_PER_AGENT - 1));
+        let barrier = Arc::new(std::sync::Barrier::new(AT_ONCE));
+        let threads: Vec<_> = (0..AT_ONCE)
+            .map(|_| {
+                let (count, barrier) = (count.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Lease::admit(&count)
+                })
+            })
+            .collect();
+        let leases: Vec<_> = threads.into_iter().filter_map(|t| t.join().unwrap()).collect();
+        assert_eq!(leases.len(), 1, "round {round}: {} sessions took the last place", leases.len());
+        assert_eq!(count.load(Ordering::SeqCst), SESSIONS_PER_AGENT);
+        drop(leases);
+        assert_eq!(count.load(Ordering::SeqCst), SESSIONS_PER_AGENT - 1);
+    }
 }
 
 async fn wait_until(mut done: impl FnMut() -> bool) {

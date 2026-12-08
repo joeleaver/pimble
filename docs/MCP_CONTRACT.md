@@ -1025,10 +1025,15 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
 - **Sessions (item 4).** MCP 2026-07-28 has no sessions (SEP-2567): a client speaking it is
   served statelessly, a handler per request; clients speaking an older version get rmcp's
   sessions (`Mcp-Session-Id`). So `last_store` is per agent, shared by its sessions, rather
-  than per session. The limit of 64 counts live handlers. An agent's key that stops
+  than per session. The limit of 64 counts live handlers, and taking a place is one atomic
+  step (two sessions opening together cannot both take the last). An agent's key that stops
   working is refused at the edge on its next request at once, and its host (sessions,
-  documents) is dropped by a sweep every minute; an agent with no session is dropped after
-  ten minutes. A server that stops (a handover) ends every agent's sessions and drops their
+  documents) is dropped when the agent registry says so (each host waits on the registry's
+  changes); a sweep every minute drops an agent with no session after ten minutes.
+- **The agent's link (item 4)** dials the address the server is bound to, which the edge puts
+  in the request's extensions (`mcp_http::ServerAddr`), never the request's `Host`: that
+  names loopback but any port, and an agent's first request would otherwise choose where
+  every later call of that agent, its key with it, is sent. A server that stops (a handover) ends every agent's sessions and drops their
   documents: a process that no longer runs the server holds none.
 - **The bridge (item 7)** is `pimble_mcp::bridge`. A request that never reached a server is
   held and sent to the next one (joining or starting it waits up to 10 s); a request the
