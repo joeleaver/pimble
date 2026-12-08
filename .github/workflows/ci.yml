@@ -65,6 +65,10 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            plugins -> target
 
       - name: cargo check --workspace --all-targets
         run: cargo check --workspace --all-targets
@@ -73,6 +77,18 @@ jobs:
       # misses it; the Release workflow runs it, and it broke there once.
       - name: cargo check the plugin index tool
         run: cargo check -p pimble-plugin-host --features index-tool --bins
+
+      # plugins/ is a workspace of its own, with its own lock, and only the
+      # Release workflow built it: v0.36.0's plugin build failed on a rinch
+      # pin that the root and web/ locks had moved and plugins/ had not.
+      - name: Same rinch in every lock
+        run: scripts/ci/check-rinch-pins.sh
+
+      - name: cargo check the plugins (wasm32-wasip1)
+        working-directory: plugins
+        run: |
+          rustup target add wasm32-wasip1
+          cargo check --locked --release --target wasm32-wasip1
 
   # The browser build (web/) is its own workspace with its own lock, and only
   # the deploy built it: a lock that broke the worker's wasm build (two
