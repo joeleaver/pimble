@@ -1,5 +1,27 @@
 # Next session: start here
 
+**2026-12-08: 0.36.0 cut, the first of the efficiency plan (docs/EFFICIENCY_STUDY.md).**
+- PR #17, structure index wave 0: the vault link compares state vectors before encoding a
+  diff. On a copy of Personal (654 documents) a reconnect went from 654 diffs to 0.
+- PR #23, wave 1 (docs/STRUCTURE_INDEX_CONTRACT.md): `Tree` keeps a derived, in-memory
+  entry per document, built at open and refreshed by every write path. Link resolution,
+  Recently Deleted, mount resolution, share and watch scopes, the vault catch-up vector,
+  folder merges, change detection and hashtags read entries. `getChildren`/`getNodes`
+  still copy documents until Step 2 (contract section 7). A local edit still rebuilds its
+  whole entry (decodes the text); a partial refresh like a merge's is wave 2.
+- PR #18, pictures as binary WebSocket frames (subprotocol `pimble.frames.1`, ranged
+  reads, -32007/-32008 for oversized messages). Extra server memory at peak: 266-323 MB to
+  52-75 MB one picture at a time, 402-450 MB to 79-125 MB with 16 at once.
+- PRs #20 and #22, one MCP for every agent: the app's server answers MCP at `/mcp` on
+  127.0.0.1:7462 (agent key as bearer token, Origin and Host checks); `pimble-mcp` is a
+  thin stdio bridge to it. Before, 36 agent processes held 511 MB. #16 first landed with a
+  flaky test (`stop()` returned before the port was free), was reverted (#19) and re-landed.
+- PR #21, Markdown edits keep one yrs client per node instead of one per edit (rinch
+  park/resume), so documents stop growing a client id per MCP edit.
+- Open: split `handler.rs` (~6,900 lines) and `pimble-store/src/local.rs` (~2,670); the
+  flaky `sharing_against_the_real_accounts_service` (rhypedb-server start timeout); CI's
+  "Install system dependencies" step timed out twice on 2026-12-08; waves 2-6 and Step 2.
+
 **2026-12-07: 0.35.1 cut, the memory fixes.**
 - PR #10, the picture runaway: pictures in text are canvases, and they sent `GetBlob` on
   every render, every arrival redrew every canvas, and the cache evicted oldest-first. On
