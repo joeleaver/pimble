@@ -56,8 +56,8 @@ fn a_new_node_copies_nothing_from_its_parent() {
     a.add_node(chapter, Some(novel), Place::Last, "document", "Chapter", T2).unwrap();
     a.add_node_with_doc(notes, NodeDoc::new(), Some(novel), Place::Last, "document", "Notes", T2).unwrap();
     for node in [chapter, notes] {
-        assert!(custom(&a, node).get(PARAGRAPHS).is_none());
-        assert!(custom(&a, node).get(THEME).is_none());
+        assert!(!custom(&a, node).contains_key(PARAGRAPHS));
+        assert!(!custom(&a, node).contains_key(THEME));
     }
 }
 
