@@ -65,6 +65,10 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            plugins -> target
 
       - name: cargo check --workspace --all-targets
         run: cargo check --workspace --all-targets

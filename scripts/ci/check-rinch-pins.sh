@@ -9,7 +9,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 pins() {
-  grep -o 'git+https://github.com/joeleaver/rinch.git[^"]*' "$1" | sed 's/.*#//' | sort -u
+  local found
+  found=$(grep -o 'git+https://github.com/joeleaver/rinch.git[^"]*' "$1" | sed 's/.*#//' | sort -u || true)
+  if [ -z "$found" ]; then
+    echo "$1 names no rinch revision." >&2
+    exit 1
+  fi
+  printf '%s\n' "$found"
 }
 
 expected=$(pins Cargo.lock)
