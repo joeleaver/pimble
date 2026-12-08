@@ -157,13 +157,18 @@ impl PimbleServer {
         // admitting no browser origin. Only it checks `Host` against DNS
         // rebinding and serves `/mcp`.
         let app_own = !self.face && self.config.addr.ip().is_loopback() && self.config.auth_token.is_none() && !jwt_configured && self.config.allowed_origins.is_empty();
+        // Inside the edge, the WebSocket that carries pictures' bytes
+        // (docs/IMAGES_CONTRACT.md, "The binary blob path"): a request
+        // reaches it only once the edge has let it through.
+        let serving = crate::ws_session::Serving::new();
         let http_middleware = tower::ServiceBuilder::new()
             .layer(crate::mcp_http::LoopbackHostLayer::new(app_own))
             .layer(
                 crate::auth::AuthLayer::new(self.config.auth_token.clone(), jwt, self.config.allowed_origins.clone())
                     .with_agents(agents.clone()),
             )
-            .layer(crate::mcp_http::McpRouteLayer::new(self.config.mcp.clone().filter(|_| app_own)));
+            .layer(crate::mcp_http::McpRouteLayer::new(self.config.mcp.clone().filter(|_| app_own)))
+            .layer(crate::ws_session::FramesLayer::new(Arc::clone(&serving)));
 
         let server = Server::builder()
             .set_http_middleware(http_middleware)
@@ -190,9 +195,11 @@ impl PimbleServer {
             handler.restart_notices();
         }
         let methods = handler.clone().into_rpc();
+        serving.set_handler(Arc::new(handler.clone()));
 
         info!("Starting Pimble server on {}", local_addr);
         let handle = server.start(methods);
+        serving.set_handle(handle.clone());
         handler.set_server_handle(handle.clone(), self.config.mcp.clone());
         self.handle = Some(handle);
 
@@ -314,19 +321,23 @@ impl PimbleServer {
         Some(pimble_client::PimbleClient::in_process(client_end))
     }
 
-    /// Serve one connection whose JSON-RPC text arrives on `incoming` and
+    /// Serve one connection whose frames (JSON-RPC text, and pictures' blob
+    /// frames) arrive on `incoming` and
     /// whose answers and notifications go to `send` (which says `false` once
     /// the other side has gone), every call carrying `ext`: what a transport
     /// other than the in-process channel feeds, such as a browser worker's
-    /// `MessagePort` (crates/pimble-worker). Served on a task of the server's
-    /// runtime until either side ends; `false` before the server has started.
+    /// `MessagePort` (crates/pimble-worker), with the session's
+    /// `Limits::LOCAL`. Served on a task of the server's runtime until
+    /// either side ends; `false` before the server has started.
     pub fn serve_connection<I, F>(&self, ext: http::Extensions, incoming: I, send: F) -> bool
     where
-        I: futures::Stream<Item = String> + Unpin + pimble_host::runtime::MaybeSend + 'static,
-        F: FnMut(String) -> bool + pimble_host::runtime::MaybeSend + 'static,
+        I: futures::Stream<Item = pimble_rpc::Frame> + Unpin + pimble_host::runtime::MaybeSend + 'static,
+        F: FnMut(pimble_rpc::Frame) -> bool + pimble_host::runtime::MaybeSend + 'static,
     {
         let Some(handler) = self.handler.clone() else { return false };
-        self.config.runtime.spawn(pimble_rpc::dispatch::session::serve_with(Arc::new(handler), ext, incoming, send));
+        let mut send = send;
+        let send = move |frame| std::future::ready(send(frame));
+        self.config.runtime.spawn(pimble_rpc::dispatch::session::serve_with(Arc::new(handler), ext, incoming, send, pimble_rpc::dispatch::session::Limits::LOCAL));
         true
     }
 

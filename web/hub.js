@@ -22,7 +22,9 @@
 //   leader { id, mode }     the leader, answering or newly in place
 //   bye { id }              the leader tab is going
 //   open { conn, from, to } a tab's new connection, for the leader `to`
-//   rpc { conn, to?, text } text for one connection, either way
+//   rpc { conn, to?, text } a frame for one connection, either way: JSON-RPC
+//                           text, or a picture's blob frame as an ArrayBuffer
+//                           (docs/IMAGES_CONTRACT.md); the name is older
 //   close { conn }          a tab's connection ended
 //   end { conn }            the leader ended a tab's connection
 //   control { req, from, cmd } / controlled { req, to, ok, value }
@@ -74,6 +76,15 @@
     function knownLeader() {
         if (leader) return Promise.resolve(leader);
         return new Promise((resolve) => leaderWaiters.push(resolve));
+    }
+
+    // Hand a frame on to `port`: a string as it is, an ArrayBuffer (a
+    // picture's bytes) transferred, so the browser does not copy it. A
+    // BroadcastChannel cannot transfer, so a frame relayed between tabs is
+    // copied once there.
+    function pass(port, frame) {
+        if (frame instanceof ArrayBuffer) port.postMessage(frame, [frame]);
+        else port.postMessage(frame);
     }
 
     // End one of this tab's connections: its client hears `null` and
@@ -218,11 +229,11 @@
         local.set(conn, c);
         hub.onmessage = (event) => {
             if (event.data === null) { endLocal(conn); return; }
-            channel.port1.postMessage(event.data);
+            pass(channel.port1, event.data);
         };
         channel.port1.onmessage = (event) => {
             if (event.data === null) { endLocal(conn); return; }
-            hub.postMessage(event.data);
+            pass(hub, event.data);
         };
     }
 
@@ -263,9 +274,9 @@
                 break;
             case "rpc": {
                 const r = relayed.get(m.conn);
-                if (r && leading) { r.worker.postMessage(m.text); break; }
+                if (r && leading) { pass(r.worker, m.text); break; }
                 const c = local.get(m.conn);
-                if (c && c.remote) c.hub.postMessage(m.text);
+                if (c && c.remote) pass(c.hub, m.text);
                 break;
             }
             case "close":

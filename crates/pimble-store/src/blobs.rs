@@ -9,8 +9,12 @@
 //! The header is the magic `PIMG`, a version byte, the MIME type (a length
 //! byte and that many bytes), the image's length (`u64`, little-endian) and
 //! its SHA-256. A blob is written under its `.part` name and renamed, so a
-//! file named by an id is whole or absent; the hash is checked on every read,
-//! and a file that fails it is an absent blob and a line in the log.
+//! file named by an id is whole or absent. Every read checks the header and
+//! that the file is as long as the header says; the hash is checked by every
+//! read of the whole blob ([`BlobStore::get`]) and, for a picture fetched in
+//! chunks ([`BlobStore::read_chunk`]), once per fetch, by the read at offset
+//! 0, which hashes the whole file before it answers. A file that fails is an
+//! absent blob and a line in the log.
 //!
 //! A blob is never changed and never deleted while its store exists: undo,
 //! history and "Put Back" can bring a reference back. What a store's text
@@ -50,6 +54,21 @@ pub struct Blob {
     pub mime: ImageMime,
     pub bytes: Vec<u8>,
 }
+
+/// Part of a picture read from a store ([`BlobStore::read_chunk`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobChunk {
+    pub mime: ImageMime,
+    /// The whole image's length.
+    pub total: u64,
+    /// Where `bytes` starts in the image.
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// How much of a blob file is read and hashed at once while it is checked:
+/// a 20 MiB picture is never held whole to check it.
+const HASH_PIECE: usize = 1024 * 1024;
 
 /// Where an upload stands after one of its chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +239,92 @@ impl BlobStore {
     /// file, or one whose length or hash is not what its header says (logged).
     pub async fn get(&self, id: BlobId) -> Result<Option<Blob>> {
         Ok(self.read(id).await)
+    }
+
+    /// At most `max` bytes of the blob `id` from `offset`, reading only those
+    /// bytes and the header (docs/IMAGES_CONTRACT.md "The binary blob path").
+    /// `None` when the store does not hold it whole, as [`BlobStore::get`].
+    /// An offset at or past the end is refused with a sentence.
+    ///
+    /// What is checked: every read, the header and that the file is as long
+    /// as it says; the read at offset 0, also the hash of the whole image,
+    /// hashed in pieces before it answers (a file that fails is absent, and
+    /// a line in the log). A read at a later offset does not hash again,
+    /// which would hash a 20 MiB picture once per chunk. Its bytes are still
+    /// the bytes that hashed: a fetch starts at offset 0 and continues where
+    /// the last chunk stopped (`PimbleClient::get_blob`, and the JSON
+    /// `getBlob` read the same way), and a blob's file never changes once it
+    /// is named (written under `.part` and renamed). Only a caller that
+    /// starts past 0 gets bytes checked for their length alone.
+    pub async fn read_chunk(&self, id: BlobId, offset: u64, max: usize) -> Result<Option<BlobChunk>> {
+        let Some(header) = self.holds(id).await else { return Ok(None) };
+        if offset >= header.len {
+            return Err(StoreError::InvalidOperation(format!(
+                "This picture is {} bytes long; there is nothing at byte {}.",
+                header.len, offset
+            )));
+        }
+        let path = self.path(id);
+        let start = Header::size(header.mime) as u64;
+        let len = (header.len - offset).min(max.max(1) as u64) as usize;
+        let mut bytes = match self.disk.read_range(&path, start + offset, len).await {
+            Ok(bytes) if bytes.len() == len => bytes,
+            Ok(_) => {
+                warn!("Store {}: blob {} is shorter than its header says; treating it as absent", self.store_id, id);
+                return Ok(None);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                warn!("Store {}: blob {} cannot be read: {}", self.store_id, id, e);
+                return Ok(None);
+            }
+        };
+        if offset == 0 {
+            // The whole image in this chunk is hashed from what was read;
+            // a larger one is read again, a piece at a time, to hash it.
+            let matches = if len as u64 == header.len {
+                let shared = Arc::new(bytes);
+                let matches = self.digest(Arc::clone(&shared)).await? == header.hash;
+                bytes = Arc::try_unwrap(shared).unwrap_or_else(|shared| shared.as_ref().clone());
+                matches
+            } else {
+                self.matches_hash(&path, start, &header).await
+            };
+            if !matches {
+                warn!("Store {}: blob {} does not match its own hash; treating it as absent", self.store_id, id);
+                return Ok(None);
+            }
+        }
+        Ok(Some(BlobChunk { mime: header.mime, total: header.len, offset, bytes }))
+    }
+
+    /// Whether the image in the file at `path` (from `start`) hashes to what
+    /// `header` says, read [`HASH_PIECE`] at a time and hashed off the async
+    /// threads.
+    async fn matches_hash(&self, path: &Path, start: u64, header: &Header) -> bool {
+        let mut hasher = Sha256::new();
+        let mut at = 0u64;
+        while at < header.len {
+            let n = (header.len - at).min(HASH_PIECE as u64) as usize;
+            let piece = match self.disk.read_range(path, start + at, n).await {
+                Ok(piece) if piece.len() == n => piece,
+                _ => return false,
+            };
+            hasher = match self
+                .runtime
+                .run_heavy(move || {
+                    hasher.update(&piece);
+                    hasher
+                })
+                .await
+            {
+                Ok(hasher) => hasher,
+                Err(_) => return false,
+            };
+            at += n as u64;
+        }
+        let hash: [u8; HASH_LEN] = hasher.finalize().into();
+        hash == header.hash
     }
 
     /// Whether the store holds `id`: a file whose header reads and whose
@@ -458,209 +563,6 @@ impl BlobStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pimble_host::disk::testfs as fs;
-    use tempfile::TempDir;
-
-    /// The smallest thing that passes for a PNG here: the signature, then
-    /// `len - 8` bytes that differ from one image to the next.
-    fn png(len: usize, seed: u8) -> Vec<u8> {
-        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-        bytes.extend((0..len.saturating_sub(8)).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)));
-        bytes
-    }
-
-    fn store() -> (TempDir, BlobStore) {
-        let dir = TempDir::new().unwrap();
-        let blobs = BlobStore::new(StoreId::new(), dir.path());
-        (dir, blobs)
-    }
-
-    fn names(blobs: &BlobStore) -> Vec<String> {
-        fs::names(&blobs.dir).unwrap_or_default()
-    }
-
-    fn sentence(result: Result<impl std::fmt::Debug>) -> String {
-        result.unwrap_err().to_string()
-    }
-
-    #[tokio::test]
-    async fn a_blob_is_put_and_read_back_with_its_type() {
-        let (_dir, blobs) = store();
-        let image = png(5000, 1);
-        let id = blobs.put("image/png", image.clone()).await.unwrap();
-        assert_eq!(blobs.get(id).await.unwrap(), Some(Blob { mime: ImageMime::Png, bytes: image.clone() }));
-        assert!(blobs.has(id).await);
-        assert_eq!(names(&blobs), vec![id.to_string()], "one file, named by the id, and no part left");
-
-        // On disk: the header the contract describes, then the bytes.
-        let file = fs::read(blobs.path(id)).unwrap();
-        assert_eq!(&file[..4], b"PIMG");
-        assert_eq!(file[4], 1);
-        assert_eq!(&file[6..6 + file[5] as usize], b"image/png");
-        assert!(file.ends_with(&image));
-
-        // The same picture again is a second blob.
-        let again = blobs.put("image/png", image).await.unwrap();
-        assert_ne!(again, id);
-
-        let absent = BlobId::new();
-        assert_eq!(blobs.get(absent).await.unwrap(), None);
-        assert_eq!(blobs.missing(&[id, absent, again]).await, vec![absent]);
-    }
-
-    #[tokio::test]
-    async fn what_is_not_an_accepted_image_is_refused_with_a_sentence() {
-        let (_dir, blobs) = store();
-        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".to_vec();
-        assert_eq!(sentence(blobs.put("image/svg+xml", svg.clone()).await), NOT_AN_IMAGE);
-        // An SVG that says it is a PNG, and a PNG that says it is a JPEG.
-        assert_eq!(sentence(blobs.put("image/png", svg).await), NOT_AN_IMAGE);
-        assert_eq!(sentence(blobs.put("image/jpeg", png(100, 0)).await), NOT_AN_IMAGE);
-        assert_eq!(sentence(blobs.put("image/png", Vec::new()).await), EMPTY_IMAGE);
-        assert_eq!(sentence(blobs.put("image/png", png(MAX_IMAGE_BYTES as usize + 1, 0)).await), IMAGE_TOO_LARGE);
-        assert_eq!(IMAGE_TOO_LARGE, "Pictures can be at most 20 MiB.");
-        assert!(names(&blobs).is_empty(), "a refusal writes nothing: {:?}", names(&blobs));
-
-        // Exactly the limit is kept.
-        let id = blobs.put("image/png", png(MAX_IMAGE_BYTES as usize, 0)).await.unwrap();
-        assert!(blobs.has(id).await);
-    }
-
-    #[tokio::test]
-    async fn a_file_that_fails_its_hash_is_an_absent_blob() {
-        let (_dir, blobs) = store();
-        let image = png(4000, 2);
-        let id = blobs.put("image/png", image.clone()).await.unwrap();
-
-        // One flipped bit in the image.
-        let path = blobs.path(id);
-        let mut file = fs::read(&path).unwrap();
-        let last = file.len() - 1;
-        file[last] ^= 1;
-        fs::write(&path, &file).unwrap();
-        assert_eq!(blobs.get(id).await.unwrap(), None);
-
-        // Cut short: not even held.
-        fs::write(&path, &file[..file.len() / 2]).unwrap();
-        assert!(!blobs.has(id).await);
-        assert_eq!(blobs.get(id).await.unwrap(), None);
-        assert_eq!(blobs.missing(&[id]).await, vec![id]);
-
-        // Not a blob file at all.
-        fs::write(&path, b"junk").unwrap();
-        assert_eq!(blobs.get(id).await.unwrap(), None);
-
-        // An absent blob can be put again under its id.
-        assert!(blobs.put_as(id, "image/png", image.clone()).await.unwrap());
-        assert_eq!(blobs.get(id).await.unwrap().unwrap().bytes, image);
-    }
-
-    #[tokio::test]
-    async fn putting_under_a_given_id_is_a_no_op_for_the_same_bytes_and_an_error_for_others() {
-        let (_dir, blobs) = store();
-        let id = BlobId::new();
-        let image = png(3000, 3);
-        assert!(blobs.put_as(id, "image/png", image.clone()).await.unwrap());
-        let written = fs::modified(blobs.path(id)).unwrap();
-        assert!(!blobs.put_as(id, "image/png", image.clone()).await.unwrap());
-        assert_eq!(fs::modified(blobs.path(id)).unwrap(), written, "the file was not rewritten");
-
-        let err = blobs.put_as(id, "image/png", png(3000, 4)).await.unwrap_err();
-        assert!(err.to_string().contains("different contents"), "{err}");
-        assert_eq!(blobs.get(id).await.unwrap().unwrap().bytes, image, "the first bytes stay");
-        assert_eq!(sentence(blobs.put_as(BlobId::new(), "image/svg+xml", image).await), NOT_AN_IMAGE);
-    }
-
-    #[tokio::test]
-    async fn a_chunked_upload_is_readable_only_once_its_last_chunk_arrives() {
-        let (_dir, blobs) = store();
-        let image = png(10_000, 5);
-        let total = image.len() as u64;
-
-        let first = blobs.upload_chunk(None, "image/png", total, 0, image[..4096].to_vec()).await.unwrap();
-        assert_eq!((first.received, first.complete), (4096, false));
-        assert!(!blobs.has(first.id).await);
-        assert_eq!(blobs.get(first.id).await.unwrap(), None);
-        assert_eq!(names(&blobs), vec![format!(".{}.part", first.id)]);
-
-        // A chunk from the wrong place changes nothing and loses nothing.
-        for offset in [0, 4000, 5000] {
-            let err = blobs.upload_chunk(Some(first.id), "image/png", total, offset, image[4096..8000].to_vec()).await.unwrap_err();
-            assert!(err.to_string().contains("out of step"), "{err}");
-        }
-        // Nor does one that changes its story.
-        assert!(blobs.upload_chunk(Some(first.id), "image/png", total + 1, 4096, image[4096..8000].to_vec()).await.is_err());
-        assert!(blobs.upload_chunk(Some(first.id), "image/gif", total, 4096, image[4096..8000].to_vec()).await.is_err());
-        assert!(blobs.upload_chunk(Some(first.id), "image/png", total, 4096, image[4096..].iter().chain(&[0u8]).copied().collect()).await.is_err());
-
-        let second = blobs.upload_chunk(Some(first.id), "image/png", total, 4096, image[4096..8000].to_vec()).await.unwrap();
-        assert_eq!((second.id, second.received, second.complete), (first.id, 8000, false));
-        let last = blobs.upload_chunk(Some(first.id), "image/png", total, 8000, image[8000..].to_vec()).await.unwrap();
-        assert_eq!((last.received, last.complete), (total, true));
-
-        assert_eq!(blobs.get(first.id).await.unwrap(), Some(Blob { mime: ImageMime::Png, bytes: image.clone() }));
-        assert_eq!(names(&blobs), vec![first.id.to_string()]);
-        // A finished upload takes no more.
-        assert!(blobs.upload_chunk(Some(first.id), "image/png", total, total - 1, vec![0]).await.is_err());
-        // An upload nobody started.
-        assert!(blobs.upload_chunk(Some(BlobId::new()), "image/png", total, 4096, image[4096..].to_vec()).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_chunked_copy_keeps_the_id_it_was_given_and_a_held_one_is_done_at_once() {
-        let (_dir, blobs) = store();
-        let image = png(10_000, 6);
-        let total = image.len() as u64;
-        let id = BlobId::new();
-        let first = blobs.upload_chunk_as(None, Some(id), "image/png", total, 0, image[..5000].to_vec()).await.unwrap();
-        assert_eq!((first.id, first.complete), (id, false));
-        let last = blobs.upload_chunk(Some(id), "image/png", total, 5000, image[5000..].to_vec()).await.unwrap();
-        assert!(last.complete);
-        assert_eq!(blobs.get(id).await.unwrap().unwrap().bytes, image);
-
-        let again = blobs.upload_chunk_as(None, Some(id), "image/png", total, 0, image[..5000].to_vec()).await.unwrap();
-        assert_eq!((again.id, again.received, again.complete), (id, total, true));
-        assert_eq!(names(&blobs), vec![id.to_string()]);
-    }
-
-    #[tokio::test]
-    async fn an_upload_is_refused_for_its_size_at_the_first_chunk_and_for_its_bytes_at_the_last() {
-        let (_dir, blobs) = store();
-        let over = MAX_IMAGE_BYTES + 1;
-        assert_eq!(sentence(blobs.upload_chunk(None, "image/png", over, 0, png(4096, 0)).await), IMAGE_TOO_LARGE);
-        assert_eq!(sentence(blobs.upload_chunk(None, "image/svg+xml", 9000, 0, png(4096, 0)).await), NOT_AN_IMAGE);
-        // A first chunk large enough to tell is checked at once.
-        assert_eq!(sentence(blobs.upload_chunk(None, "image/png", 9000, 0, vec![b'<'; 4096]).await), NOT_AN_IMAGE);
-        assert!(names(&blobs).is_empty(), "{:?}", names(&blobs));
-
-        // One too small to tell is caught when the image is whole.
-        let first = blobs.upload_chunk(None, "image/png", 200, 0, vec![b'<'; 100]).await.unwrap();
-        assert_eq!(sentence(blobs.upload_chunk(Some(first.id), "image/png", 200, 100, vec![b'>'; 100]).await), NOT_AN_IMAGE);
-        assert!(names(&blobs).is_empty(), "a refused upload leaves nothing: {:?}", names(&blobs));
-    }
-
-    #[tokio::test]
-    async fn an_abandoned_upload_is_swept() {
-        let (_dir, blobs) = store();
-        let kept = blobs.put("image/png", png(2000, 6)).await.unwrap();
-        let image = png(10_000, 7);
-        let abandoned = blobs.upload_chunk(None, "image/png", image.len() as u64, 0, image[..5000].to_vec()).await.unwrap();
-        assert_eq!(names(&blobs).len(), 2);
-
-        // A new upload does not disturb one that is still fresh.
-        let other = blobs.upload_chunk(None, "image/png", image.len() as u64, 0, image[..5000].to_vec()).await.unwrap();
-        assert!(fs::exists(blobs.part_path(abandoned.id)));
-
-        assert_eq!(blobs.sweep_partial().await.unwrap(), 2);
-        assert_eq!(names(&blobs), vec![kept.to_string()]);
-        assert!(blobs.has(kept).await);
-        assert!(blobs.upload_chunk(Some(other.id), "image/png", image.len() as u64, 5000, image[5000..].to_vec()).await.is_err());
-        assert_eq!(names(&blobs), vec![kept.to_string()]);
-
-        // A store with no blobs directory sweeps nothing.
-        let (_dir, empty) = store();
-        assert_eq!(empty.sweep_partial().await.unwrap(), 0);
-    }
-}
+mod chunk_tests;
+#[cfg(test)]
+mod tests;

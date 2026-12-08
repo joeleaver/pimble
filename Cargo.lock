@@ -5305,6 +5305,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures",
+ "futures-timer",
+ "js-sys",
  "jsonrpsee",
  "pimble-core",
  "pimble-crdt",
@@ -5312,9 +5314,11 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "url",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -5689,6 +5693,7 @@ name = "pimble-store"
 version = "0.35.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "futures",

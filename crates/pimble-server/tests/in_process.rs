@@ -159,8 +159,8 @@ async fn both_transports_answer_the_same_bytes() {
         let pimble_rpc::dispatch::session::ClientEnd { to_server, mut from_server } = client_end;
         for request in &requests {
             let (native, _notifications) = module.raw_json_request(request, 16).await.unwrap();
-            to_server.send(request.clone()).unwrap();
-            let in_process = tokio::time::timeout(Duration::from_secs(5), from_server.recv()).await.expect("an answer").unwrap();
+            to_server.send(pimble_rpc::Frame::Text(request.clone())).unwrap();
+            let Some(pimble_rpc::Frame::Text(in_process)) = tokio::time::timeout(Duration::from_secs(5), from_server.recv()).await.expect("an answer") else { panic!("a text answer") };
             // A subscription id is the one thing chosen per server (jsonrpsee
             // draws a random integer; the session counts).
             assert_eq!(without_subscription_id(&in_process), without_subscription_id(&native), "{request}");

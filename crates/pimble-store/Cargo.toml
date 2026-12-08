@@ -40,6 +40,8 @@ notify = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# A disk that counts what it reads, in the test of ranged blob reads.
+async-trait = { workspace = true }
 # `PIMBLE_TEST_DISK=memory` runs the suite on the memory disk (pimble_host::disk::testfs).
 pimble-host = { workspace = true, features = ["test-disk"] }
 # A sealed disk's key in local.rs's test of a file that does not open.

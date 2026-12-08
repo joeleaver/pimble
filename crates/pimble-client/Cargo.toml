@@ -16,29 +16,37 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 base64 = { workspace = true }
-# The in-process transport's channels (src/in_process.rs): `sync` builds for
-# wasm32 too.
+# Every transport's channels (src/frames.rs, src/in_process.rs): `sync`
+# builds for wasm32 too.
 tokio = { version = "1", default-features = false, features = ["sync"] }
+futures = { workspace = true }
 
-# Native: the tokio-backed WebSocket transport, with the credential in an
-# `Authorization` / `X-Api-Key` header.
+# Native: the WebSocket (src/websocket.rs), tokio-tungstenite with the
+# credential in an `Authorization` / `X-Api-Key` header and binary frames for
+# pictures, which jsonrpsee's own `ws-client` cannot send. The version and
+# TLS roots pimble-server already has, so the lock file gains nothing.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 jsonrpsee = { workspace = true }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 
-# wasm32: the browser's own WebSocket through web-sys. A browser `WebSocket`
-# cannot set request headers, so the credential travels as an `access_token`
-# query parameter instead (see `PimbleClient::connect_with_auth`). No tokio,
-# and no `server` feature on jsonrpsee: both pull in `mio`, which has no
+# wasm32: the browser's own WebSocket through web-sys (src/websocket_web.rs).
+# A browser `WebSocket` cannot set request headers, so the credential travels
+# as an `access_token` query parameter instead (see
+# `PimbleClient::connect_with_auth`). No tokio runtime, and no `server`
+# feature on jsonrpsee: both pull in `mio`, which has no
 # wasm32-unknown-unknown implementation.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 jsonrpsee = { version = "0.24", default-features = false, features = [
     "client-core",
-    "wasm-client",
     "async-wasm-client",
     "macros",
 ] }
 # The `MessagePort` transport to the server in a browser's worker
-# (src/message_port.rs).
+# (src/message_port.rs) and the page's `WebSocket`, both carrying pictures as
+# `ArrayBuffer`s; a blob call's timeout (src/frames.rs).
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["MessageEvent", "MessagePort"] }
-futures = { workspace = true }
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["BinaryType", "Event", "MessageEvent", "MessagePort", "WebSocket"] }
+futures-timer = { version = "3", features = ["wasm-bindgen"] }

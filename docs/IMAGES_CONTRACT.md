@@ -51,8 +51,9 @@ co-editable.
 
 `<store>/blobs/<blob id>`: a header (magic `PIMG`, version, MIME type, byte length,
 SHA-256 of the image) followed by the image bytes. Written to a temp name and renamed, so a
-blob is either whole or absent. The header's hash is checked on every read; a mismatch is
-an absent blob plus a log line.
+blob is either whole or absent. Every read checks the header and the file's length; the
+hash is checked by every read of a whole blob and once per chunked fetch (the read at
+offset 0, "Ranged reads" below). A mismatch is an absent blob plus a log line.
 
 What a node references is derived from its content, like its links:
 `NodeDoc::blob_refs() -> Vec<BlobRef>` (and `blob_refs_of(bytes)`), reading every `image`
@@ -66,9 +67,94 @@ atom in the `content` root.
 | `getBlob { store_id, blob_id }` → `{ mime, bytes }` | read one (authorized as a read of any node that may reach it; below) |
 | `haveBlobs { store_id, ids }` → `{ missing }` | which of these this server lacks |
 
-`bytes` travel base64 in JSON-RPC, under the 16 MiB message limit after encoding for
-anything up to the 20 MiB image cap by chunking: `putBlob`/`getBlob` take and return
-`offset`/`total` and a blob is assembled server-side before it is renamed into place.
+`putBlob`/`getBlob` take and return `offset`/`total`, and a blob is assembled
+server-side before it is renamed into place. A current client sends the bytes as binary
+frames on its connection ("The binary blob path", below); the JSON methods, with `bytes`
+base64, are answered for clients and servers from before it.
+
+## The binary blob path (designed 2026-12-07)
+
+Why: base64 inside JSON-RPC cost a third more bytes, an encode and a decode on each side,
+and a JSON string the size of the chunk, even between the desktop app and its own server.
+The server read the whole blob (up to 20 MiB) and hashed it for every 3 MiB chunk it
+served. On the 1,000-note SyntheticRich store (309 pictures) that queued 1.8 GB of base64
+in the server's writer before PR #10 (docs/EFFICIENCY_STUDY.md, "binary blob path").
+
+- **Frames, not a second endpoint.** Every connection carries `Frame::Text` (JSON-RPC, as
+  before) and `Frame::Binary` (a blob frame). The three transports are thin adapters onto
+  the one session (`pimble_rpc::dispatch::session`): the desktop's WebSocket (binary
+  WebSocket messages), the in-process channel (a `Vec<u8>`), and the browser's
+  `MessagePort` (an `ArrayBuffer`, transferred, not copied). Nothing new is reachable and
+  nothing about auth changes: a frame arrives on a connection the HTTP edge already
+  admitted, carries that connection's principal, and is judged exactly as `getBlob` /
+  `putBlob` are (`blobs_for_read`, `blob_target_for_write`).
+- **The native WebSocket is served by the session.** The server's HTTP-edge layer stack
+  (auth first) ends in one (`pimble-server/src/ws_session.rs`) that takes the WebSocket
+  upgrades offering `pimble.frames.1` and runs the session over them
+  (`tokio-tungstenite`); every other request, plain HTTP POST and an older client's
+  WebSocket included, goes on to jsonrpsee unchanged. Those sockets are limited to 100 at
+  once (jsonrpsee's own limit on connections, which stops counting one once its upgrade
+  is handed over), and end when the server stops or hands over, as jsonrpsee's do. The client's WebSocket is
+  `tokio-tungstenite` natively and the browser's `WebSocket` in wasm, both demultiplexed
+  by one shared module in `pimble-client`: text to jsonrpsee's client, binary to the blob
+  calls waiting on it.
+- **Negotiated.** A client offers the WebSocket subprotocol `pimble.frames.1`; a server
+  that serves frames accepts it. A server from before (or anything between, such as the
+  relay, which carries only text) does not, and the client then connects again without
+  it and uses the JSON methods on that connection. The in-process channel always carries
+  frames (both ends are one build). A local server is never older than its clients
+  (`local.rs` hands an older one over), so between the app, the MCP, the CLI and their
+  server the JSON methods are never used.
+- **Asked where nothing negotiates.** A browser page's `MessagePort` reaches the worker of
+  the leader tab, which may be another version: a tab loaded before a deploy keeps
+  leading, and a newer page's blob frame would reach a worker that skips anything but
+  text, leaving the call unanswered. So a client over a port (and any client made with
+  `PimbleClient::over_bridge`) asks before its first picture with the JSON-RPC call
+  `pimble_blobFrames` (`BLOB_FRAMES_METHOD`). The session answers it itself with the
+  frames' version, `1` (`BLOB_FRAMES_VERSION`, the `1` of `pimble.frames.1`); it is not
+  an API method, so jsonrpsee never answers it. An older worker answers "method not
+  found", and the connection keeps to the JSON methods; only a failed connection leaves
+  the question open for the next picture. One round trip, once per connection, and no
+  wait on a timeout: the answer is definite either way. An older page never asks and
+  never sends a frame, so a newer worker serves it as before. `web/hub.js` hands frames
+  on without looking at them, so tabs of any versions relay each other's connections.
+- **A blob frame** is the payload first, then a small JSON header, then the header's
+  length (`u32` LE) and the magic `PBF1`, so decoding truncates the frame to the payload
+  and copies nothing. Requests: `get { id, store_id, blob_id, offset }` and `put { id,
+  store_id, node_id, mime, offset, total, blob_id?, copy_of? }` with the chunk as payload.
+  Answers name the request's `id`: `read { mime, offset, total }` with the bytes,
+  `stored { url, received, complete }`, or `error { code, message }`, the same codes and
+  sentences the JSON methods answer.
+- **Chunks of 1 MiB** (`BINARY_BLOB_CHUNK_BYTES`), so a 20 MiB picture never holds the
+  connection for longer than one of them while edits wait behind it. The client knows
+  the length from the first answer and assembles into one buffer of that size.
+- **Ranged reads.** `BlobStore::read_chunk` reads the header and only the bytes asked
+  for. The hash is checked once per fetch: the read at offset 0 hashes the file in 1 MiB
+  pieces before answering (never holding it whole), and a file that fails is an absent
+  blob, as before. A later chunk reads only its range and checks only the header and the
+  file's length, since hashing again would hash a 20 MiB picture once per chunk; its
+  bytes are the ones that hashed, because a fetch starts at offset 0 and continues where
+  the last chunk stopped, and a named blob's file never changes. A caller that starts
+  past 0 gets bytes checked for their length alone.
+- **The limit on a message.** A WebSocket connection is held to `MAX_MESSAGE_BYTES` a
+  JSON-RPC message by the session (`pimble_rpc::message_limit`), as jsonrpsee held it: a
+  request over it is answered "Request is too big" (`-32007`) and an answer over it is
+  replaced with "Response is too big" (`-32008`), each naming the call's own id, so the
+  call fails and the connection stays (docs/DRAWING_CONTRACT.md "Large canvases"). The
+  client refuses to send a request over it with the same answer, and the socket itself
+  reads up to 64 MiB more, so a message just over the limit reaches the session to be
+  answered. A notification over it ends its subscription with `-32008`. Each connection
+  has at most 256 calls and blob frames in flight; past that the session stops reading
+  it until one is answered. A blob frame whose header names no request is answered with
+  "Invalid request" and a null id, never left waiting. The in-process channel and a
+  worker's port have no limit on a message, as before the session.
+- **The JSON methods stay.** `getBlob`/`putBlob` keep their shape and are answered
+  through the same ranged read, so older clients notice nothing; a current client uses
+  them only towards a peer that does not read frames (an older server or worker, the
+  relay). No minimum client version is enforced, so older desktops, CLIs and pages still
+  call them, and older servers and workers know nothing else. Retiring them, and the
+  client's fallback, is a later decision (Joe's), to be taken with a way to refuse
+  clients too old to follow.
 
 ## Who may read a blob
 

@@ -962,7 +962,7 @@ pub struct PutBlobRequest {
     pub copy_of: Option<BlobId>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutBlobResponse {
     /// The `src` to give the image: `pimble-blob:<store>/<blob id>`. The
     /// store is the one the blob was put in (a mount's source store when
@@ -975,7 +975,7 @@ pub struct PutBlobResponse {
 }
 
 /// Read a picture, or one chunk of it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetBlobRequest {
     pub store_id: StoreId,
     pub blob_id: BlobId,
