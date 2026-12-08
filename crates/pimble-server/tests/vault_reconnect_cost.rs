@@ -14,7 +14,11 @@
 //! network away and gives it back `PIMBLE_RECONNECT_ROUNDS` times (5 by
 //! default), and prints per round the wall time from the network's return to
 //! `Synced`, the CPU this process spent in that time (the device, the hosted
-//! server and the stub all run in it) and the diffs the link encoded.
+//! server and the stub all run in it) and the diffs the link encoded. The link
+//! says `Synced` once its catch-up is done and before the state reports that
+//! follow it (`compare_at_connect`), so the numbers are the connect and the
+//! catch-up, not the reports. CPU is read from `/proc/self/stat` in clock
+//! ticks taken as 10 ms (`CLK_TCK` 100, the Linux default).
 
 mod common;
 use common::*;

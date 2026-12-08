@@ -142,6 +142,10 @@ async fn vault_catch_up_diffs_only_what_is_owed() {
     let deleted_doc = NodeDoc::load(&client.get_node(store_id, deleted_from).await.unwrap().content).unwrap();
     assert_eq!(deleted_doc.state_vector(), vector_before_delete, "the edit is delete-only: the document's vector did not move");
 
+    // Still delete-only as the link comes back: nothing moved its vector while
+    // down, so only its mark can make it owed.
+    let at_reconnect = NodeDoc::load(&client.get_node(store_id, deleted_from).await.unwrap().content).unwrap().state_vector();
+    assert_eq!(at_reconnect, vector_before_delete, "the document's vector has not moved at reconnect");
     let diffed = faults.diffs_encoded();
     online(&faults, &client, store_id).await;
     let after = settle(&env, &client, store_id, &docs).await;
@@ -157,7 +161,9 @@ async fn vault_catch_up_diffs_only_what_is_owed() {
         }
     }
 
-    // Another device reads both edits from the twin alone.
+    // Another device reads both edits from the twin alone: this device
+    // answers no report of it, so nothing reaches it but the log.
+    faults.set_deaf_to_reports(true);
     let (_second, second, _second_dir) = start_local_server().await;
     env.sign_in(&second, ALICE).await;
     second.cloud_add_hosted_store(store_id).await.expect("the second device adds the store");
