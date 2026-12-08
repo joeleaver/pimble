@@ -9,9 +9,8 @@ use yrs::{Any, Array, ArrayRef, GetString, Map, MapRef, Out, Transact, Transacti
 
 use crate::blobs::{blob_refs_of_model, BlobRef};
 use crate::blocks::Block;
-use crate::content_doc::{
-    append_delta, blocks_of_projection, fresh_snapshot, join_units, project, replacement_delta, units_of_projection,
-};
+use crate::content_doc::{blocks_of_projection, fresh_snapshot, join_units, project, units_of_projection};
+use crate::content_edits::{append_delta, replacement_delta};
 use crate::error::{CrdtError, Result};
 use crate::links::{self, links_of_model, LinkRef, Resolved, Spot};
 use crate::markdown;
@@ -34,7 +33,7 @@ impl NodeDoc {
     /// content holds none, so the tag is what counts.
     pub fn replace_plain_text(&mut self, text: &str) -> Result<Vec<u8>> {
         let seed = !self.has_projection();
-        let delta = replacement_delta(&self.save(), seed, text)?;
+        let delta = replacement_delta(&self.save(), seed, text, &mut self.editor)?;
         self.apply_update(&delta)?;
         Ok(delta)
     }
@@ -44,7 +43,7 @@ impl NodeDoc {
     /// node whose content was never written). Answers the delta applied.
     pub fn append_blocks(&mut self, blocks: &[Block]) -> Result<Vec<u8>> {
         let seed = !self.has_projection();
-        let delta = append_delta(&self.save(), seed, blocks)?;
+        let delta = append_delta(&self.save(), seed, blocks, &mut self.editor)?;
         self.apply_update(&delta)?;
         Ok(delta)
     }

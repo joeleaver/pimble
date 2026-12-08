@@ -4,7 +4,8 @@
 use pimble_core::PimbleUrl;
 use yrs::{Map, Transact};
 
-use crate::content_doc::{model_edit_delta, model_of};
+use crate::content_doc::model_of;
+use crate::content_edits::{editing_session, model_edit_delta, park};
 use crate::error::{CrdtError, Result};
 use crate::markdown;
 
@@ -35,28 +36,39 @@ impl NodeDoc {
             return Err(CrdtError::Refused("This note has no text to split.".into()));
         }
         let schema = std::rc::Rc::new(rinch_editor_core::Schema::starter_kit());
-        let mut session = CollabSession::from_bytes(&self.save()).map_err(collab)?;
+        let mut session = editing_session(&self.save(), &mut self.editor)?;
         let model = session.projected_doc(&schema).map_err(collab)?;
-        let at = session
-            .resolve_sticky(&model, sticky)
-            .ok_or_else(|| CrdtError::Refused("That place in the text is gone, so nothing was split.".into()))?;
-        let at = split_point(&model, at.0)?;
-        let end = model.content_size();
-        let (before, after) = (model.cut(0, at), model.cut(at, end));
-        let empty = |half: &rinch_editor_core::Node| half.child_count() == 0 || markdown::is_blank(half);
-        if empty(&before) {
-            return Err(CrdtError::Refused("Nothing comes before the caret, so there is nothing to split off.".into()));
-        }
-        if empty(&after) {
-            return Err(CrdtError::Refused("Nothing comes after the caret, so there is nothing to split off.".into()));
-        }
-        let rest = {
+        // Judged before anything is recorded: a refusal keeps the session's identity
+        // for the next edit (`crate::content_edits`).
+        let halves = (|| {
+            let at = session
+                .resolve_sticky(&model, sticky)
+                .ok_or_else(|| CrdtError::Refused("That place in the text is gone, so nothing was split.".into()))?;
+            let at = split_point(&model, at.0)?;
+            let end = model.content_size();
+            let (before, after) = (model.cut(0, at), model.cut(at, end));
+            let empty = |half: &rinch_editor_core::Node| half.child_count() == 0 || markdown::is_blank(half);
+            if empty(&before) {
+                return Err(CrdtError::Refused("Nothing comes before the caret, so there is nothing to split off.".into()));
+            }
+            if empty(&after) {
+                return Err(CrdtError::Refused("Nothing comes after the caret, so there is nothing to split off.".into()));
+            }
             let state = rinch_editor_core::EditorState::create(schema.clone(), after.clone(), rinch_editor_core::default_plugins());
-            CollabSession::new(&state).map_err(collab)?.snapshot()
+            let rest = CollabSession::new(&state).map_err(collab)?.snapshot();
+            Ok((before, after, rest))
+        })();
+        let (before, after, rest) = match halves {
+            Ok(halves) => halves,
+            Err(refusal) => {
+                park(session, &mut self.editor);
+                return Err(refusal);
+            }
         };
         let keys: Vec<String> = data_keys_named(&after).into_iter().filter(|k| !data_keys_named(&before).contains(k)).collect();
         session.record_local(&schema, &model, &before).map_err(collab)?;
         let delta = session.save_incremental().map_err(collab)?;
+        park(session, &mut self.editor);
         self.apply_update(&delta)?;
         let mut txn = self.doc.transact_mut();
         for key in &keys {
@@ -78,7 +90,7 @@ impl NodeDoc {
             return Ok(());
         }
         let seed = !self.has_projection();
-        let delta = model_edit_delta(&self.save(), seed, |_schema, mine| {
+        let delta = model_edit_delta(&self.save(), seed, &mut self.editor, |_schema, mine| {
             if markdown::is_blank(mine) {
                 return Ok(theirs.clone());
             }

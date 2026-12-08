@@ -122,6 +122,8 @@ pub struct Pimble {
     whereabouts: Whereabouts,
     /// What walks for references found, per store ([`crate::references`]).
     pub(crate) refs: Mutex<crate::references::Cache>,
+    /// The identity each node's content edits are written as ([`crate::editors`]).
+    pub(crate) editors: crate::editors::Editors,
 }
 
 impl Pimble {
@@ -151,6 +153,7 @@ impl Pimble {
             me: futures::lock::Mutex::new(None),
             whereabouts: Whereabouts::default(),
             refs: Mutex::new(Default::default()),
+            editors: Default::default(),
         }
     }
 
@@ -476,16 +479,25 @@ impl Pimble {
             doc.save()
         };
         // The documents are dropped before anything is awaited.
-        let (value, caret, delta, changed) = {
+        let (value, caret, delta, changed, editor) = {
             let mut doc = NodeDoc::load(&before_bytes).map_err(ApiError::unreadable)?;
+            self.editors.lend(addr, &mut doc);
             let before = doc.state_vector();
             let text_before = doc.textblock_texts();
-            let value = edit(&mut doc, &now()).map_err(Into::into)?;
+            let value = edit(&mut doc, &now());
+            let editor = doc.take_editor();
+            let value = match value {
+                Ok(value) => value,
+                Err(refusal) => {
+                    self.editors.keep(addr, editor);
+                    return Err(refusal.into());
+                }
+            };
             let caret = doc.sticky_after_change(&text_before);
             let delta = doc.diff_since(&before)?;
             let mut untouched = NodeDoc::load(&before_bytes).map_err(ApiError::unreadable)?;
             let changed = untouched.apply_update(&delta)?.changed;
-            (value, caret, delta, changed)
+            (value, caret, delta, changed, editor)
         };
         if changed {
             self.backend.apply(addr.store, addr.node, delta.clone(), &self.client_id).await?;
@@ -493,6 +505,7 @@ impl Pimble {
                 self.held.lock().unwrap().store_mut(addr.store).merge(addr.node, &delta, false);
             }
         }
+        self.editors.keep(addr, editor);
         Ok(Edited { value, changed, caret: caret.filter(|_| changed), host: node.attached_to, delta: changed.then_some(delta) })
     }
 

@@ -37,7 +37,9 @@ use pimble_core::{Node, NodeId, NodeMetadata, PimbleUrl, StoreAccess};
 use yrs::{ArrayRef, BranchID, Doc, MapRef, Out, ReadTxn, StateVector, Transact};
 
 use crate::blocks::{blocks_from_plain_text, Block};
-use crate::content_doc::{decode_update, diff_since, snapshot_from_blocks, transaction_changed};
+use crate::content_doc::{decode_update, diff_since, transaction_changed};
+use crate::content_edits::snapshot_from_blocks;
+use rinch_editor_collab::Parked;
 use crate::error::{CrdtError, Result};
 
 // The document's surface by root: construction and bytes here; the rich text
@@ -225,6 +227,11 @@ pub struct NodeDoc {
     data: MapRef,
     meta: MapRef,
     content: ArrayRef,
+    /// The identity this document's content edits are written as, parked between
+    /// them (`crate::content_edits`): one client for every edit made while it is
+    /// held, never a second copy of the document. Not part of the document: not
+    /// saved, and a loaded document starts without one.
+    editor: Option<Parked>,
 }
 
 #[cfg(test)]
@@ -266,7 +273,7 @@ impl NodeDoc {
         let data = doc.get_or_insert_map(ROOT_DATA);
         let meta = doc.get_or_insert_map(ROOT_META);
         let content = doc.get_or_insert_array(ROOT_CONTENT);
-        Self { doc, node, children, data, meta, content }
+        Self { doc, node, children, data, meta, content, editor: None }
     }
 
     /// Load from `bytes`, a yrs v1 update (a full snapshot or any update).
@@ -286,7 +293,28 @@ impl NodeDoc {
 
     /// Content from blocks (the importer's way in); no `node` root yet.
     pub fn from_blocks(blocks: &[Block]) -> Result<Self> {
-        Self::load(&snapshot_from_blocks(blocks)?)
+        let mut editor = None;
+        let mut doc = Self::load(&snapshot_from_blocks(blocks, &mut editor)?)?;
+        doc.editor = editor;
+        Ok(doc)
+    }
+
+    /// Take the identity this document's content edits are written as, to hand to
+    /// the next copy of the same document that will be edited
+    /// ([`NodeDoc::lend_editor`]). `None` when it has made no content edit, or
+    /// another holder has it.
+    pub fn take_editor(&mut self) -> Option<Parked> {
+        self.editor.take()
+    }
+
+    /// Write this document's content edits as `editor`, an identity taken from
+    /// an earlier copy of the same document ([`NodeDoc::take_editor`]) once that
+    /// copy's edits are in this one: so a document edited through a fresh copy
+    /// per edit is still edited by one client. An identity whose edits are not
+    /// all in this document (or that wrote more than it has) is not used: the
+    /// next edit writes as a new client.
+    pub fn lend_editor(&mut self, editor: Parked) {
+        self.editor = Some(editor);
     }
 
     /// Full snapshot: the v1 update encoding of the whole document from an
@@ -440,3 +468,5 @@ fn string_value(out: Option<Out>) -> Option<String> {
 mod tests;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod editor_tests;

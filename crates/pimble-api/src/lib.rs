@@ -17,6 +17,7 @@ pub mod api;
 pub mod backend;
 pub mod book;
 pub mod error;
+mod editors;
 mod held;
 pub mod identity;
 pub mod names;
