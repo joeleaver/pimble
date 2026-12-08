@@ -181,8 +181,9 @@ To move the pinned rinch revision, do it here as well as in the root workspace:
 cd web && cargo update -p rinch --precise <sha>
 ```
 
-Both locks should name the same revision. `pimble-app` is a path dependency, so
-this workspace compiles it from source and its rinch must be the same one.
+Both locks should name the same revision, and so should `plugins/Cargo.lock`
+(`scripts/ci/check-rinch-pins.sh` fails CI otherwise). `pimble-app` is a path
+dependency, so this workspace compiles it from source and its rinch must be the same one.
 
 ## Running the whole stack locally
 

@@ -131,7 +131,8 @@ version bump landed like any change:
 ```bash
 # in a worktree branched from develop, with the change that ships already landed
 sed -i '0,/^version = "/s/^version = ".*"/version = "X.Y.Z"/' Cargo.toml web/Cargo.toml
-cargo check --workspace && (cd web && cargo check --target wasm32-unknown-unknown)   # refreshes both locks
+cargo check --workspace && (cd web && cargo check --target wasm32-unknown-unknown) \
+  && (cd plugins && cargo check --target wasm32-wasip1)   # refreshes all three locks
 git commit -am "Release X.Y.Z" && git push -u origin HEAD
 gh pr create --base develop --title "Release X.Y.Z"   # merge it once the per-PR tier is green
 # when a landing run on develop has passed on the merge, or on a later develop commit if a

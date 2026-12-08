@@ -326,6 +326,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctor"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea691ed9f36489d087419b8b2ba3ef27d89621380b4178c73e2445a379e4e0f4"
+dependencies = [
+ "link-section",
+]
+
+[[package]]
 name = "curve25519-dalek"
 version = "4.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1365,6 +1374,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "link-section"
+version = "0.19.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d9aae57673c1a235149777a74d152f3210ebd3e3b13346d2cdb6809e566bd3c"
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1538,7 +1553,7 @@ dependencies = [
 [[package]]
 name = "parlance"
 version = "0.1.1"
-source = "git+https://github.com/joeleaver/parley-fork?rev=909eb3bf8ab37247a6ad79df816bd7a2f2f7502b#909eb3bf8ab37247a6ad79df816bd7a2f2f7502b"
+source = "git+https://github.com/joeleaver/parley-fork?rev=3f0748fb598fc40ed09a7447f960c22f992e41f9#3f0748fb598fc40ed09a7447f960c22f992e41f9"
 
 [[package]]
 name = "password-hash"
@@ -1565,7 +1580,7 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pimble-api"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1584,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-board"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -1602,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-core"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1616,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-crdt"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "chrono",
  "pimble-core",
@@ -1628,12 +1643,13 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tracing",
+ "uuid",
  "yrs",
 ]
 
 [[package]]
 name = "pimble-crypto"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1653,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-discussion"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "chrono",
  "pimble-core",
@@ -1665,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-plugin-abi"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "base64 0.22.1",
  "pimble-api",
@@ -1696,7 +1712,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-rpc"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1718,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-rpc-macros"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1728,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-sheet"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "chrono",
  "pimble-core",
@@ -1741,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-ui"
-version = "0.34.4"
+version = "0.36.1"
 dependencies = [
  "pimble-core",
  "rinch",
@@ -1974,7 +1990,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rinch"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "js-sys",
  "log",
@@ -1994,7 +2010,7 @@ dependencies = [
 [[package]]
 name = "rinch-components"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-core",
  "rinch-macros",
@@ -2006,8 +2022,9 @@ dependencies = [
 [[package]]
 name = "rinch-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
+ "ctor",
  "thiserror 1.0.69",
  "tracing",
  "web-time",
@@ -2016,7 +2033,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-collab"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "rinch-editor-core",
  "thiserror 1.0.69",
@@ -2026,7 +2043,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -2038,7 +2055,7 @@ dependencies = [
 [[package]]
 name = "rinch-macros"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2048,7 +2065,7 @@ dependencies = [
 [[package]]
 name = "rinch-platform"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "web-time",
 ]
@@ -2056,7 +2073,7 @@ dependencies = [
 [[package]]
 name = "rinch-spell"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "dispatch2",
  "icu_normalizer",
@@ -2072,7 +2089,7 @@ dependencies = [
 [[package]]
 name = "rinch-tabler-icons"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "heck",
  "rinch-core",
@@ -2084,12 +2101,12 @@ dependencies = [
 [[package]]
 name = "rinch-theme"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 
 [[package]]
 name = "rinch-words"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#68e23c0aa5d6b79fb75238eb8f193b3c0908aa50"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
 dependencies = [
  "regex",
  "unicode-segmentation",

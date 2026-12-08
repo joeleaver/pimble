@@ -20,7 +20,9 @@ Pimble is an **offline-first personal information manager**:
 - **rinch comes from GitHub `main`** (`joeleaver/rinch`), never a `path` dependency on
   `/home/joe/dev/rinch`. That directory is off limits. To read rinch source use the cargo
   checkout under `~/.cargo/git/checkouts/` or a fresh clone in the scratchpad. Move the
-  pinned revision with `cargo update rinch rinch-tabler-icons rinch-editor-core`.
+  pinned revision with `cargo update rinch rinch-tabler-icons rinch-editor-core`, and in
+  `web/` and `plugins/` with `cargo update -p rinch --precise <sha>`: all three locks pin
+  the same revision (`scripts/ci/check-rinch-pins.sh`, run by CI).
 - rinch fixes go upstream as pull requests; point `Cargo.toml` at the branch until merged.
 - Always build and run `pimble-app` with `--release`; debug builds are unusably slow.
 - **Nothing is hosted unless the person asked for it.** Only "Host on Pimble Cloud..."
@@ -492,9 +494,10 @@ target takes about 12 minutes to build.
   account page are that server's RPCs; signup and recovery are pages that call the accounts
   service directly. `scripts/check-one-path.sh` (run by CI) fails if a second path (a
   vault client, a `Backend` of the page's own, `server=old`) comes back. Check it with
-  `cargo check --workspace --target wasm32-unknown-unknown` in `web/` (CI does). Both
-  `Cargo.lock`s must pin the same rinch revision (`cd web && cargo update -p rinch --precise
-  <sha>` alongside the root update).
+  `cargo check --workspace --target wasm32-unknown-unknown` in `web/` (CI does). All three
+  `Cargo.lock`s (the root, `web/`, `plugins/`) must pin the same rinch revision (`cd web &&
+  cargo update -p rinch --precise <sha>` alongside the root update, the same in `plugins/`;
+  CI checks it).
 - **Site and CI.** `site/` is static HTML/CSS/JS. `.github/workflows/ci.yml` checks and
   tests; `release.yml` builds Linux and Windows packages on a `v*` tag and attaches them
   to a GitHub release, which the download page reads through `/api/v1/releases`.
@@ -737,8 +740,9 @@ the discovery file's per-session token is required).
 Work lands on `develop`; `master` is what ships (`~/.claude/rules/batched-ci.md`). GitHub's
 default branch is `develop`, so pull requests and new worktrees start from it.
 `.github/workflows/ci.yml` has three jobs, `cargo check` (the workspace with all targets,
-the plugin index tool, the one-path check, the test-scope script's own tests), `cargo
-check (web, wasm)` (the browser workspace, checked and tested in wasm) and `cargo test`
+the plugin index tool, the plugins workspace in wasm, the one rinch pin in all three locks,
+the one-path check, the test-scope script's own tests), `cargo check (web, wasm)` (the
+browser workspace, checked and tested in wasm) and `cargo test`
 (`--release`, against a built rhypedb-server and the pimble-cloud binary).
 
 | Tier | When | What runs | Time |

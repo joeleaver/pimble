@@ -1,5 +1,13 @@
 # Next session: start here
 
+**2026-12-08: 0.36.1, the release 0.36.0 should have been.** The v0.36.0 tag's Release
+run failed in `build-plugins`: PR #21 moved rinch in the root and `web/` locks, and
+`plugins/Cargo.lock` still pinned the rinch before `CollabSession::park`. No GitHub release
+was published for v0.36.0 (the web app was deployed from it, jkbase v80). 0.36.1 moves the
+plugins' pin, and CI's `cargo check` job now fails when the three locks name different
+rinch revisions (`scripts/ci/check-rinch-pins.sh`) and checks the plugins workspace in
+`wasm32-wasip1`, so the release tier is no longer the first build of it.
+
 **2026-12-08: 0.36.0 cut, the first of the efficiency plan (docs/EFFICIENCY_STUDY.md).**
 - PR #17, structure index wave 0: the vault link compares state vectors before encoding a
   diff. On a copy of Personal (654 documents) a reconnect went from 654 diffs to 0.
