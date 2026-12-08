@@ -146,7 +146,7 @@ members), the browser's vault client, the hosted server and the relay face (both
   scopes are stored when its group lands. A group's parts are announced one notification
   each. `vaultFetch` pages, and `waiting_of` fills `GetStoreSyncResponse.waiting` and
   `Store.waiting` (`listStores`, `openStore`, `describe_link`).
-- `crates/pimble-server/src/vault_link.rs`:
+- `crates/pimble-server/src/vault_link/`:
   - Sending: the link seals in parts when the remote takes them, sends a group again
     whole once if the remote lost it, records the sizes, and snapshots by
     `snapshot_due_by`. A snapshot also goes in parts. The 200 MiB catch-up cap applies

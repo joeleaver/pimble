@@ -115,7 +115,7 @@
   - tests that wait on conditions, not the clock (Joe asked whether load-failing tests meant
     load-failing code: they did not; the indexer, relay and vault link only slow down under load).
 - The full suite passed on the combined master: 2,215 tests, 0 failed.
-- Follow-up from the load work: fixed sleeps remain in `src/vault_link.rs`, `tests/share.rs` and
+- Follow-up from the load work: fixed sleeps remain in `src/vault_link/`, `tests/share.rs` and
   pimble-cloud `tests/integration.rs` (all over 700 lines: fix them in their splits), and a few
   quiet-window append counts (`link_faults`, `convergence`). Details: `load-robustness.md` in the
   shared notes folder of session local_0e9ad72e.

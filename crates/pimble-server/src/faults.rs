@@ -27,9 +27,18 @@
 //!   other device while a device that crashed catches up: what it read before
 //!   the crash must come back from the log alone
 //!   (docs/ONE_CODEBASE_CONTRACT.md wave 0).
+//!
+//! And one thing a test reads rather than sets: [`LinkFaults::diffs_encoded`],
+//! how many diffs the link encoded of each document, so a test can say a
+//! reconnect between replicas in step encodes none
+//! (docs/STRUCTURE_INDEX_CONTRACT.md wave 0).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
+
+use pimble_core::NodeId;
 
 #[derive(Debug, Default)]
 pub struct LinkFaults {
@@ -44,6 +53,8 @@ pub struct LinkFaults {
     /// exercised.
     lost: AtomicU32,
     dropped: AtomicU32,
+    /// Diffs the link encoded of each document from what the remote holds.
+    diffs: Mutex<HashMap<NodeId, u32>>,
 }
 
 impl LinkFaults {
@@ -98,6 +109,16 @@ impl LinkFaults {
         (self.lost.load(Ordering::SeqCst), self.dropped.load(Ordering::SeqCst))
     }
 
+    /// How many diffs the link has encoded of each document so far (a
+    /// document it never diffed is absent).
+    pub fn diffs_encoded(&self) -> HashMap<NodeId, u32> {
+        self.diffs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn note_diff_encoded(&self, node_id: NodeId) {
+        *self.diffs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(node_id).or_insert(0) += 1;
+    }
+
     pub(crate) fn take_lost_answer(&self) -> bool {
         let took = take_one(&self.lose_answers);
         if took {
@@ -128,5 +149,5 @@ impl LinkFaults {
 }
 
 fn take_one(counter: &AtomicU32) -> bool {
-    counter.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+    counter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
 }

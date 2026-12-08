@@ -176,7 +176,7 @@ may still be in flight. The request carries `covers_prefix: true` to say so; the
 acknowledges and ignores one without it, and keeps the snapshot it holds over one that is
 not newer. The same cursor is where a client fetches from after a reconnect.
 
-`VaultLink` (`pimble-server/src/vault_link.rs`) replaces `SyncLink` for `mode: "vault"`:
+`VaultLink` (`pimble-server/src/vault_link/`) replaces `SyncLink` for `mode: "vault"`:
 at start `vaultListDocs`, then `vaultFetch` per document from its `last_seq`, decrypt, and
 apply through `apply_edit`/`apply_store_update` with `client_id = "vault-link:<uuid>"`;
 subscribe and apply `VaultAppended` blobs live; encrypt and `vaultAppend` every local update
