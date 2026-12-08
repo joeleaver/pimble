@@ -148,6 +148,8 @@ fn main() {
     };
 
     pimble_server::local::set_host_kind("app");
+    // The server this app starts serves every agent's MCP at `/mcp`.
+    pimble_server::local::set_mcp_endpoint(pimble_mcp::http::endpoint());
 
     // Logging: `<data dir>/pimble/logs/pimble.log` on every platform
     // (docs/DIAGNOSTICS_CONTRACT.md section 1), and standard error where a

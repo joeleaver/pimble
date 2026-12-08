@@ -34,6 +34,8 @@ pub mod keystore;
 pub mod local;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod logs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_http;
 pub mod diagnostics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memory;
@@ -49,6 +51,7 @@ mod relay_writes;
 #[cfg(not(target_arch = "wasm32"))]
 mod relay_tunnel;
 pub mod server;
+mod server_config;
 pub mod share;
 pub mod sync_link;
 pub mod vault_link;
