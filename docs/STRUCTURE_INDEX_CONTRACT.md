@@ -125,7 +125,7 @@ two kinds of change, each under the store manager's write lock:
    | `relay_face.rs:601` (relaying stopped: `sync.json` deleted) | all three, back to `Full` with none |
 
    Two `sync.json` writers copy every judgement input unchanged and write only link
-   bookkeeping: `sync_link/mod.rs:225` (`last_sync`) and `vault_link.rs:710` (`via_relay`
+   bookkeeping: `sync_link/mod.rs:225` (`last_sync`) and `vault_link/connection.rs:142` (`via_relay`
    and the URL); they take no `seq`. A replica created with its roots
    (`create_partial_replica`, `hosted_plain.rs:82`, `hosted.rs:139`) is a store opening, a
    new epoch, not a change of one. Wave 3's server test `judgement_inputs_take_a_seq`
@@ -249,7 +249,7 @@ manager's write lock), and no reader can see a document and its entry disagree.
 | `Tree::new`, `Tree::from_docs` | `tree.rs:228,238` | build an entry per document |
 | `Tree::insert_doc`, `take_doc` | `tree.rs:257,262` | insert or remove the entry; `take_doc` hands back `(NodeDoc, Entry)` through a `take_held` so entries move with their documents |
 | `Tree::apply_update` (every merge: `apply_node_update_from` via `LocalStore::apply_node_update`, folder merges `local/folder.rs:276`, flush's re-read `:296`) | `tree.rs:283` | refresh the entry when `effect.changed` |
-| `Tree::doc_mut` (callers: `local.rs:1152` `node_doc`, `vault_link.rs:3083`, `pimble-api` `held.rs:83`) | `tree.rs:252` | returns a `DocMut<'_>` guard (derefs to `NodeDoc`) that refreshes the entry on drop |
+| `Tree::doc_mut` (callers: `local.rs:1152` `node_doc`, `vault_link/out_of_step.rs:165`, `pimble-api` `held.rs:83`) | `tree.rs:252` | returns a `DocMut<'_>` guard (derefs to `NodeDoc`) that refreshes the entry on drop |
 | every structural edit (`add_node`, `add_node_with_doc`, `add_attachment`, `move_node`, `tombstone`, `undelete_node`, `set_title`, `set_tags`, `set_custom`, `remove_custom`, `set_node_type`, `touch_modified`, `remove_transplanted`, `plant`) | `tree/editing.rs:17-316`, `tree/shares.rs:205,280` | refresh every document the returned `TreeEdit` names, before returning |
 | `Tree::repair`, `repair_held` | `tree/shape.rs:35`, `rules.rs:242` | as structural edits; `repair_held`'s scope trees take entries with their documents (`take_held`), so a scope pass derives nothing again |
 | migration from `store.yrs` | `rules.rs:266,320` | builds documents, then `from_docs` |
@@ -322,7 +322,7 @@ A hashtag change is content, and earns `ContentUpdated` from `effect.content` as
 | `resolve_mount`, `ensure_store_open` | `handler.rs:2447`, `manager/mounts.rs:17` | the mount node's `MountRef` | entries |
 | `Reach` (scoped reads, writes, notification delivery) | `handler.rs:224` | subtree walks of the plain store's tree | entries; the rules do not change |
 | notices and watches | `pimble-server/src/notices/watches.rs:52` | subtree walk | entries |
-| the vault link's catch-up | `pimble-server/src/vault_link.rs:1894` | `doc_diff` of every document, then `ahead` | the entry's state vector first; `doc_diff` only for a document that is unseen, ahead or dirty (wave 0) |
+| the vault link's catch-up | `pimble-server/src/vault_link/reconcile.rs:125` | the document's state vector first; `doc_diff` only for a document that is unseen, ahead or dirty (wave 0, built) | the entry's state vector in place of the document's |
 | query metanodes (new, D5) | today on the client, `pimble-api/src/metanode.rs:202,335` | every held document | the server, over entries; section 8 |
 
 ### 4.2 Readers that still need whole documents (unchanged in Step 1)
@@ -331,7 +331,7 @@ A hashtag change is content, and earns `ContentUpdated` from `effect.content` as
 |---|---|---|
 | `getNode` / `Tree::node` (one node, for a view) | `handler.rs:4979`, `rules.rs:340` | the editor joins the whole document |
 | `syncNodes`, plain link reconcile | `handler.rs:6107`, `sync_link/reconcile.rs:25` | diffs; the state vectors could come from entries (Step 2) |
-| vault link pushes and `compare_at_connect` | `vault_link.rs:1894`, `:2688` | diffs and delete-set digests |
+| vault link pushes and `compare_at_connect` | `vault_link/outbound.rs:395`, `reports.rs:32` | diffs and delete-set digests |
 | flush | `handler.rs:2728-2770`, `local.rs:1509`, `local/folder.rs:296` | writes documents |
 | `take_cutting`, `plant`, `fresh_content` (transplant) | `tree/shares.rs:125,205`, `node_doc/content.rs:373` | copies content |
 | search backfill and indexing | `handler.rs:3254,3475,3511` | text and units |
@@ -627,7 +627,7 @@ Each wave is one reviewed PR into `develop` (CLAUDE.md "CI"). Per `rust-test-cad
 each runs `cargo check --workspace --tests`, the tests of the crates it changes and their
 dependents, and wave 2 the gate in section 5.
 
-0. **Vault link: state vectors before diffs.** `vault_link.rs:1894` compares the document's
+0. **Vault link: state vectors before diffs.** `vault_link/reconcile.rs:125` compares the document's
    state vector with `progress.known` and skips `doc_diff` when it is neither unseen, ahead
    nor dirty. Independent of everything else; server only. Test: wave 0's row.
 1. **The index in `pimble-crdt`.** `Entry`, `StructureIndex`, `DataKinds`, `NodeEntry` in
