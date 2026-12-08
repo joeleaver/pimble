@@ -65,10 +65,11 @@ pub(crate) async fn open(url: &Url, headers: &[(HeaderName, HeaderValue)]) -> Re
 /// The socket reads up to the transport's limit, above any message a
 /// server sends (at most `MAX_MESSAGE_BYTES`, the session's limit).
 fn config() -> WebSocketConfig {
-    let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
-    config.max_frame_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
-    config
+    WebSocketConfig {
+        max_message_size: Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES),
+        max_frame_size: Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES),
+        ..WebSocketConfig::default()
+    }
 }
 
 fn connection_error(e: WsError) -> Failed {

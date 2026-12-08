@@ -16,6 +16,8 @@ use pimble_rpc::{
     BLOB_FRAMES_VERSION,
 };
 
+use pimble_rpc::{HaveBlobsRequest};
+
 use super::{rpc_error, PimbleClient};
 use crate::error::{ClientError, Result};
 use crate::frames::BlobLink;
@@ -131,6 +133,16 @@ impl PimbleClient {
             copy_of: chunk.copy_of,
         };
         self.client.put_blob(request).await.map_err(rpc_error)
+    }
+
+    /// Which of `ids` the server does not hold in `store_id`, in the order
+    /// given.
+    pub async fn have_blobs(&self, store_id: StoreId, ids: &[BlobId]) -> Result<Vec<BlobId>> {
+        self.client
+            .have_blobs(HaveBlobsRequest { store_id, ids: ids.to_vec() })
+            .await
+            .map(|answer| answer.missing)
+            .map_err(rpc_error)
     }
 
     /// Read a picture: its MIME type and its bytes, fetched in as many

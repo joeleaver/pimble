@@ -132,10 +132,11 @@ fn plain(status: StatusCode, body: &'static str) -> HttpResponse {
 /// "Request is too big" ([`Limits::NETWORK`]); only a message over the
 /// transport's own limit ends the connection.
 fn config() -> WebSocketConfig {
-    let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
-    config.max_frame_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
-    config
+    WebSocketConfig {
+        max_message_size: Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES),
+        max_frame_size: Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES),
+        ..WebSocketConfig::default()
+    }
 }
 
 impl<S, B> Service<HttpRequest<B>> for FramesService<S>
