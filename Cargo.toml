@@ -134,6 +134,7 @@ pimble-plugin-abi = { path = "crates/pimble-plugin-abi" }
 pimble-plugin-host = { path = "crates/pimble-plugin-host" }
 pimble-ui = { path = "crates/pimble-ui" }
 pimble-themes = { path = "crates/pimble-themes" }
+pimble-mcp = { path = "crates/pimble-mcp", default-features = false }
 
 # The browser's worker (crates/pimble-worker, built by web/index.html through
 # trunk): shipped over the wire, so built for size, as web/'s own release
