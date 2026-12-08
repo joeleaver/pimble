@@ -5,7 +5,7 @@ use super::*;
 
 // ── The accounts-service stub ──────────────────────────────────────────────
 //
-// `tests/vault_link.rs`'s stub, plus what sharing calls: members and
+// `tests/vault_link/`'s stub, plus what sharing calls: members and
 // invitations of a scope, and a scope's key envelopes. It keeps the rules of
 // the real service that the code under test leans on: a scope's listing
 // names the grants *of that scope* (never the owner's whole-store grant),

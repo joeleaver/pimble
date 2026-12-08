@@ -3,7 +3,7 @@
 //! [`grown_scope`]): nothing a share's upkeep publishes for a root is ever
 //! taken away except by stopping the share. The harness (the stub accounts
 //! service, `H`, `Env`, `Fixture`, `hosted_fixture`, `member_device`) is
-//! `tests/common`; `tests/share.rs` is the fuller sharing test suite this
+//! `tests/common`; `tests/share/` is the fuller sharing test suite this
 //! one does not repeat.
 //!
 //! What is proven here: a node deleted inside a share stays in its

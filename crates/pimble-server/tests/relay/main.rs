@@ -1,7 +1,7 @@
 //! End-to-end tests for the relay tier (docs/RELAY_CONTRACT.md): a store that
 //! is **not** hosted on Pimble Cloud, shared from its owner's computer.
 //!
-//! The environment is `tests/share.rs`'s, with the accounts-service stub
+//! The environment is `tests/share/`'s, with the accounts-service stub
 //! grown by what the relay tier adds to the real service (`pimble-cloud`'s
 //! `src/relay.rs` and `routes/stores.rs` are the authority on the wire):
 //!

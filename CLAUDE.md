@@ -684,7 +684,7 @@ vault-link start), so a reopened replica no longer reports a placeholder root.
 - `docs/NODE_DOCUMENT_CONTRACT.md` - node documents and sharing on them
 - `crates/pimble-crdt/src/node_doc.rs`, `tree.rs` - NodeDoc (one node's document) and Tree
 - `crates/pimble-server/src/share.rs`, `vault_link/` - the owner's side of a share; the encrypted link (`mod.rs` its loop, `connection.rs`, `reconcile.rs` the catch-up at connect, `outbound.rs`, `inbound.rs`, `progress.rs` what the remote is known to hold, `reports.rs`, `out_of_step.rs`, `share_session.rs`), keys, grants
-- `crates/pimble-server/tests/common/mod.rs` - the sharing test harness (`share.rs`, `share_upkeep.rs`): stub accounts service, hosted server, cuttable relay, fixture
+- `crates/pimble-server/tests/common/mod.rs` - the sharing test harness (`share/`, `share_upkeep.rs`): stub accounts service, hosted server, cuttable relay, fixture
 - `docs/RELAY_CONTRACT.md`, `crates/pimble-server/src/relay_face.rs`, `relay_tunnel.rs`, `crates/pimble-cloud/src/relay.rs` - sharing from an unhosted store
 - `scripts/local-stack/` - the whole stack on one machine, and the sharing walk-through
 - `docs/MCP_CONTRACT.md`, `crates/pimble-mcp/`, `scripts/mcp/` - the MCP server, its tools, and driving it over stdio; `crates/pimble-server/src/mcp_http.rs` - who reaches `/mcp` (loopback `Host`, no `Origin`, an agent's key)

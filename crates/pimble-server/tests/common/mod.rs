@@ -1,4 +1,4 @@
-//! The sharing harness `tests/share.rs` and `tests/share_upkeep.rs` run on
+//! The sharing harness `tests/share/` and `tests/share_upkeep.rs` run on
 //! (each test file is its own crate, so this is a `tests/common` module):
 //! `H`, a real `PimbleServer` in JWT mode holding the hosted `Vault` twins;
 //! an axum stub standing in for the accounts service with the scoped
@@ -10,7 +10,7 @@
 //! two to share with), and a fourth that appears later, for an invitation
 //! sent before its address had an account.
 //!
-//! `tests/vault_link.rs` and `tests/relay.rs` still carry harnesses of
+//! `tests/vault_link/` and `tests/relay/` still carry harnesses of
 //! their own (an earlier stub without the sharing endpoints, and one with
 //! the relay's routes).
 
@@ -49,7 +49,7 @@ pub use settle::*;
 pub use stub::*;
 pub use stub_notices::*;
 
-// ── Small generic helpers (mirrors tests/vault_link.rs) ───────────────────
+// ── Small generic helpers (mirrors tests/vault_link/) ───────────────────
 
 pub async fn node_text(client: &PimbleClient, store_id: StoreId, node_id: NodeId) -> String {
     match client.get_node(store_id, node_id).await {
