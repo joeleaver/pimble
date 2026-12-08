@@ -77,6 +77,7 @@ impl Network {
         let (id, update) = self.queues.get_mut(&key).unwrap().pop_front().unwrap();
         let to = key.1;
         let effect = replicas[to].apply_update(id, &update).unwrap();
+        replicas[to].check_index();
         stats.delivered += 1;
         if effect.structure {
             if let Some(repair) = checked_repair(&mut replicas[to], "repair", stats) {
@@ -163,6 +164,7 @@ fn checked_repair(tree: &mut Tree, now: &str, stats: &mut Stats) -> Option<TreeE
         .collect();
 
     let repair = tree.repair(now).unwrap();
+    tree.check_index();
     if let Some(edit) = &repair {
         stats.trail.push_back((issues.clone(), edit.touched.iter().map(|(id, _)| *id).collect()));
         if stats.trail.len() > 6 {
@@ -352,8 +354,9 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
                 (Some(id), Some(parent)) => match tree.move_node(id, parent, Place::Last, &now) {
                     Ok(mut edit) => {
                         stats.old_client_moves += 1;
-                        let (_, update) = tree.docs[&id]
-                            .edit_node(|d, txn| {
+                        let (_, update) = tree
+                            .doc_edit(id, |d, txn| {
+                                d.require_initialised(txn)?;
                                 d.clear_placement(txn);
                                 Ok(())
                             })
@@ -388,6 +391,9 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
                 Err(e) => Err(e),
             }
         };
+        // Every operation, refused or not (a refusal must change nothing),
+        // left the index equal to one built again.
+        replicas[r].check_index();
         match result {
             Ok(edit) => net.broadcast(r, REPLICAS, &edit),
             Err(_) => stats.refused += 1,

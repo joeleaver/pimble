@@ -17,8 +17,7 @@ use super::*;
 /// The internal kind of `id`'s document in `tree`, tombstone or not: a
 /// child under a deleted theme is still under a theme.
 fn kind_of(tree: &Tree, id: NodeId) -> Option<InternalKind> {
-    let fields = tree.doc(id)?.stored_fields().ok()?;
-    internal_kind(&fields.node_type)
+    internal_kind(&tree.entry(id)?.fields.as_ref()?.node_type)
 }
 
 /// Refuse `parent_id` as a parent when it is an internal node.
@@ -69,7 +68,10 @@ impl StoreManager {
         // which is what every peer and every later open sees: a forged
         // update can merge in memory to a state its own save does not keep,
         // and that one is refused (`NodeDoc::merged_as_saved`).
-        let merged = NodeDoc::merged_as_saved(held, update)?;
+        let merged = match held {
+            Some(doc) => doc.merged_as_saved(update)?,
+            None => NodeDoc::merged_as_saved(None, update)?,
+        };
         let Ok(fields) = merged.stored_fields() else {
             // No `node` root yet: nothing places this document.
             return Ok(());

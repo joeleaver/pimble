@@ -196,7 +196,7 @@ pub(crate) fn plain_scope(tree: &Tree, roots: &[NodeId]) -> HashSet<NodeId> {
         // An attachment is in the scopes its host is in
         // (docs/DISCUSSIONS_CONTRACT.md section 1).
         .filter_map(|id| {
-            let fields = tree.doc(id)?.fields().ok()?;
+            let fields = tree.entry(id)?.fields.as_ref()?;
             Some((id, fields.parent_id.or(fields.attached_to)?))
         })
         .collect();
@@ -819,8 +819,10 @@ async fn move_pictures_planted(manager: &mut StoreManager, from: StoreId, to: St
         if !all_here {
             continue;
         }
-        let Ok(doc) = manager.node_doc(to, id) else { continue };
-        match doc.move_pictures(from, to) {
+        let Ok(mut doc) = manager.node_doc(to, id) else { continue };
+        let moved = doc.move_pictures(from, to);
+        drop(doc);
+        match moved {
             Ok(Some(update)) => {
                 edit.touched.push((id, update));
                 let _ = manager.mark_dirty(to, id);
@@ -2876,7 +2878,7 @@ impl RpcHandler {
                 manager.judge_placement(store_id, node_id, update).map_err(to_rpc_error)?;
             }
             let tree = manager.tree(store_id).map_err(to_rpc_error)?;
-            let before = tree.shape(node_id);
+            let before = tree.entry(node_id).cloned();
             // A document holding a parked update: what was held back before
             // this merge, and where the document stood.
             let waited = tree.doc(node_id).and_then(|d| d.missing().map(|missing| (missing, d.state_vector())));
@@ -2911,7 +2913,7 @@ impl RpcHandler {
                 Some((missing_before, sv_before)) if missing.as_ref() != Some(missing_before) => tree.doc(node_id).and_then(|d| d.diff_since(sv_before).ok()),
                 _ => None,
             };
-            let after = tree.shape(node_id);
+            let after = tree.entry(node_id).cloned();
             // What the merge changed, by the one derivation the browser's
             // vault client makes too (`pimble_crdt::derive_changes`).
             let kinds: Vec<StoreChangeKind> =
@@ -5643,10 +5645,7 @@ impl PimbleApiServer for RpcHandler {
         let mount_ref = {
             let manager = self.store_manager.read().await;
             require_in_scope(&Reach::of(&manager, &principal, request.store_id), request.node_id, Access::Read)?;
-            let node = manager
-                .get_node(request.store_id, request.node_id)
-                .map_err(to_rpc_error)?;
-            node.mount_ref().filter(|_| node.is_mount())
+            manager.mount_of(request.store_id, request.node_id).map_err(to_rpc_error)?
         };
 
         if let Some(mount_ref) = mount_ref {
@@ -6047,15 +6046,13 @@ impl PimbleApiServer for RpcHandler {
             request.node_id, request.store_id
         );
 
-        let node = {
+        let mount_ref = {
             let manager = self.store_manager.read().await;
             require_in_scope(&Reach::of(&manager, &principal, request.store_id), request.node_id, Access::Read)?;
-            manager
-                .get_node(request.store_id, request.node_id)
-                .map_err(to_rpc_error)?
+            manager.mount_of(request.store_id, request.node_id).map_err(to_rpc_error)?
         };
 
-        let mount_ref = node.mount_ref().filter(|_| node.is_mount()).ok_or_else(|| {
+        let mount_ref = mount_ref.ok_or_else(|| {
             to_rpc_error(format!("Node {} is not a mount point", request.node_id))
         })?;
         // Read on the source too, uniformly with `getChildren`/`createMount`

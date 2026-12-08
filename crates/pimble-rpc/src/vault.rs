@@ -919,7 +919,7 @@ pub fn scope_key_ids(tree: &Tree, node_id: NodeId, store_key: Option<KeyId>, fal
     let mut ids: Vec<KeyId> = store_key.into_iter().collect();
     let mut cur = Some(node_id);
     for _ in 0..=tree.ids().len() {
-        let Some(fields) = cur.and_then(|id| tree.doc(id)).and_then(|doc| doc.fields().ok()) else { break };
+        let Some(fields) = cur.and_then(|id| tree.entry(id)).and_then(|entry| entry.fields.clone()) else { break };
         if let Some(marker) = share_marker(&fields) {
             ids.push(marker.key_id);
         }
@@ -953,7 +953,7 @@ pub struct NewDocument {
 
 impl NewDocument {
     pub fn of(tree: &Tree, node_id: NodeId) -> Self {
-        let Some(fields) = tree.doc(node_id).and_then(|doc| doc.fields().ok()) else { return Self::default() };
+        let Some(fields) = tree.entry(node_id).and_then(|entry| entry.fields.clone()) else { return Self::default() };
         let parent_id = fields.parent_id.or(fields.attached_to);
         let discussion = fields.node_type == node_types::DISCUSSION && fields.attached_to.is_some();
         Self { parent_id, discussion_host: parent_id.filter(|_| discussion) }
@@ -1017,7 +1017,8 @@ struct ReportWire {
 
 impl Report {
     /// What `doc` holds now.
-    pub fn of(doc: &pimble_crdt::NodeDoc) -> Self {
+    pub fn of(doc: &(impl AsRef<pimble_crdt::HeldDoc> + ?Sized)) -> Self {
+        let doc = doc.as_ref();
         Self { state_vector: doc.state_vector(), deletes: Some(doc.delete_set_digest()), missing: doc.missing(), aside: Vec::new() }
     }
 

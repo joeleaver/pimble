@@ -372,11 +372,13 @@ fn get_children_filters_and_dedups_the_stored_list() {
     let unknown = id();
     let content_only = id();
     a.apply_update(content_only, &NodeDoc::from_plain_text("c").unwrap().save()).unwrap();
-    let root_doc = a.doc_mut(root).unwrap();
-    root_doc.insert_child(0, x).unwrap();
-    root_doc.insert_child(99, unknown).unwrap();
-    root_doc.insert_child(99, content_only).unwrap();
-    root_doc.insert_child(99, root).unwrap();
+    {
+        let mut root_doc = a.doc_mut(root).unwrap();
+        root_doc.insert_child(0, x).unwrap();
+        root_doc.insert_child(99, unknown).unwrap();
+        root_doc.insert_child(99, content_only).unwrap();
+        root_doc.insert_child(99, root).unwrap();
+    }
     a.remove_node(y, T2).unwrap();
     root_doc_insert(&mut a, root, y);
 

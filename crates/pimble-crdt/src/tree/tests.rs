@@ -153,8 +153,11 @@ fn never_asked() -> NodeId {
 /// What a client that does not keep the rule writes: a `parent_id`, and
 /// no list. `None` removes it.
 fn tamper_parent(tree: &mut Tree, node: NodeId, parent: Option<NodeId>) -> TreeEdit {
-    let (_, update) = tree.docs[&node]
-        .edit_node(|d, txn| {
+    // Through the tree's one write path, so the entry follows the forgery
+    // as it follows a forged update merged from a peer.
+    let (_, update) = tree
+        .doc_edit(node, |d, txn| {
+            d.require_initialised(txn)?;
             d.write_parent_only(txn, parent);
             Ok(())
         })

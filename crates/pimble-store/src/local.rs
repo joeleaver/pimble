@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use pimble_core::{LeftShare, Node, NodeId, NodeMetadata, Place, RemoteEndpoint, StoreAccess, StoreId, StoreManifest};
-use pimble_crdt::{Cutting, NodeDoc, Planted, NodeUpdateEffect, StoreDocument, Tree, TreeEdit};
+use pimble_crdt::{Cutting, DocMut, NodeDoc, Planted, NodeUpdateEffect, StoreDocument, Tree, TreeEdit};
 use pimble_host::{Disk, Runtime, TmpName};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
@@ -1148,7 +1148,7 @@ impl LocalStore {
     /// before its place), to edit: marked dirty at once, since a caller
     /// asking for `&mut` is about to change it. `NodeNotFound` when no
     /// document is held under `node_id`.
-    pub fn node_doc(&mut self, node_id: NodeId) -> Result<&mut NodeDoc> {
+    pub fn node_doc(&mut self, node_id: NodeId) -> Result<DocMut<'_>> {
         let doc = self.tree.doc_mut(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
         self.dirty.insert(node_id);
         Ok(doc)
@@ -1177,11 +1177,13 @@ impl LocalStore {
         Ok(effect)
     }
 
-    /// v1-encoded state vector of `node_id`'s document. `NodeNotFound` when
-    /// no document is held under the id (a tombstone is held).
+    /// v1-encoded state vector of `node_id`'s document, from its entry (the
+    /// vault link's catch-up asks it of every document; nothing is encoded).
+    /// `NodeNotFound` when no document is held under the id (a tombstone is
+    /// held).
     pub fn node_state_vector(&self, node_id: NodeId) -> Result<Vec<u8>> {
-        let doc = self.tree.doc(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
-        Ok(doc.state_vector())
+        let entry = self.tree.entry(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
+        Ok(entry.state_vector.clone())
     }
 
     /// Everything `node_id`'s document has that a peer at `state_vector`
@@ -1263,7 +1265,7 @@ impl LocalStore {
         // A #hashtag of the content is a tag already, never an entered one
         // (docs/HASHTAGS_CONTRACT.md): a node read and created again keeps
         // its text tags in its text.
-        let text_tags = self.tree.doc(node_id).map(|doc| doc.text_tags()).unwrap_or_default();
+        let text_tags = self.tree.entry(node_id).and_then(|entry| entry.fields.as_ref()).map(|f| f.text_tags.clone()).unwrap_or_default();
         let entered: Vec<String> = node
             .metadata
             .tags
@@ -2363,8 +2365,8 @@ mod tests {
         // on each side, and each side's repair applied to the other.
         let ids: HashSet<NodeId> = a.doc_ids().into_iter().chain(b.doc_ids()).collect();
         for &id in &ids {
-            let from_a = a.tree().doc(id).map(NodeDoc::save);
-            let from_b = b.tree().doc(id).map(NodeDoc::save);
+            let from_a = a.tree().doc(id).map(|doc| doc.save());
+            let from_b = b.tree().doc(id).map(|doc| doc.save());
             if let Some(bytes) = from_a {
                 b.apply_node_update(id, &bytes).unwrap();
             }
@@ -2435,6 +2437,7 @@ mod tests {
         partial.node_doc(b).unwrap().remove_child(b2).unwrap();
 
         let edit = partial.repair_tree().unwrap().expect("the half-arrived child needs listing");
+        partial.tree().check_index();
         let touched: HashSet<_> = edit.node_ids().into_iter().collect();
         assert_eq!(touched, [b].into_iter().collect::<HashSet<_>>(), "{touched:?}");
 
@@ -2446,6 +2449,7 @@ mod tests {
         assert_eq!(partial.get_children(r1).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![a]);
         assert_eq!(partial.get_children(r2).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b]);
         assert!(partial.repair_tree().unwrap().is_none(), "settled");
+        partial.tree().check_index();
 
         // A reopen keeps the roots and repairs nothing more.
         partial.flush().await.unwrap();
@@ -2481,11 +2485,13 @@ mod tests {
         partial.node_doc(share).unwrap().remove_child(a).unwrap();
 
         assert!(partial.repair_tree().unwrap().is_none(), "the share lists `late`, which is not here yet: not judged");
+        partial.tree().check_index();
         assert!(partial.node_doc(share).unwrap().children().contains(&late), "and the entry is still there for the owner's folder");
         assert_eq!(partial.get_node(moved_out).unwrap().parent_id, Some(root), "a stray is not adopted under a single root either");
 
         partial.apply_node_update(late, &owner.tree().doc(late).unwrap().save()).unwrap();
         let edit = partial.repair_tree().unwrap().expect("judged now");
+        partial.tree().check_index();
         assert_eq!(edit.node_ids(), vec![share]);
         assert_eq!(partial.get_children(share).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![late, a]);
         assert_eq!(partial.get_node(share).unwrap().parent_id, Some(root));
@@ -2509,6 +2515,7 @@ mod tests {
             partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
         }
         assert!(partial.repair_tree().unwrap().is_none(), "nothing to fix, and nothing removed");
+        partial.tree().check_index();
         assert_eq!(partial.get_children(outer).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![inner]);
         assert_eq!(partial.get_children(inner).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![leaf]);
     }

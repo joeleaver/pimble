@@ -33,7 +33,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use pimble_core::metanode::Metanode;
-use pimble_core::{Node, NodeId, NodeMetadata, PimbleUrl, StoreAccess};
+use pimble_core::{Node, NodeEntry, NodeId, NodeMetadata, PimbleUrl};
 use yrs::{ArrayRef, BranchID, Doc, MapRef, Out, ReadTxn, StateVector, Transact};
 
 use crate::blocks::{blocks_from_plain_text, Block};
@@ -164,7 +164,24 @@ impl NodeFields {
     /// entered tag already is (docs/HASHTAGS_CONTRACT.md "Where it shows"),
     /// and `metadata.text_tags` says which tags are in the text.
     pub fn into_node(self, id: NodeId) -> Node {
-        Node {
+        Node::from_entry(self.into_entry(id), Vec::new())
+    }
+
+    /// The entry these fields describe (docs/STRUCTURE_INDEX_CONTRACT.md
+    /// section 2): the one mapping of a document's stored fields to a
+    /// [`NodeEntry`], which [`NodeFields::into_node`] is built on. What the
+    /// fields do not hold is left empty for the caller to fill
+    /// (`Entry::node_entry` does): `stored_children` (the document's list),
+    /// `first_line` (its text), `data_kinds`, `version` and the judgement.
+    ///
+    /// `deleted_at` is `Some` exactly when the document is a tombstone; a
+    /// tombstone whose time does not parse reads as deleted at the Unix
+    /// epoch, so it stays a tombstone and reads the same every time.
+    pub fn into_entry(self, id: NodeId) -> NodeEntry {
+        let deleted_at = self.deleted_at.as_deref().map(|raw| {
+            DateTime::parse_from_rfc3339(raw).map(|dt| dt.with_timezone(&Utc)).unwrap_or(DateTime::UNIX_EPOCH)
+        });
+        NodeEntry {
             id,
             parent_id: self.parent_id,
             node_type: self.node_type,
@@ -178,12 +195,14 @@ impl NodeFields {
                 fields: self.fields,
                 metanode: Metanode::from_stored(self.metanode_viewer.as_deref(), self.metanode_source.as_deref()),
             },
-            content: Vec::new(),
-            children: Vec::new(),
+            stored_children: Vec::new(),
             became: self.became,
             attached_to: self.attached_to,
-            attachments: 0,
-            access: StoreAccess::Full,
+            deleted_at,
+            first_line: String::new(),
+            data_kinds: Default::default(),
+            version: Default::default(),
+            judged: None,
         }
     }
 }

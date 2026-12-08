@@ -36,6 +36,7 @@ use pimble_core::NodeId;
 
 use crate::error::Result;
 use crate::node_doc::{NodeDoc, NodeFields, NodeUpdateEffect};
+use crate::index::{DocMut, Entry, EntryVersion, HeldDoc, StructureIndex};
 
 pub use crate::store_document::{NodeInfo, TreeIssue};
 
@@ -190,10 +191,14 @@ enum ShareClaim {
     Unknown,
 }
 
-/// A store's node documents.
+/// A store's node documents, and the structure index beside them
+/// (docs/STRUCTURE_INDEX_CONTRACT.md section 3): an entry for every held
+/// document, tombstones and uninitialized documents included, and for
+/// nothing else, kept under the same `&mut Tree` borrow as the documents.
 pub struct Tree {
     root: NodeId,
     docs: HashMap<NodeId, NodeDoc>,
+    index: StructureIndex,
 }
 
 /// What one document gets from a repair: the node, its new `parent_id` if
@@ -226,17 +231,37 @@ struct TreeAnalysis {
 impl Tree {
     /// A new store: a root folder named `name`.
     pub fn new(root: NodeId, name: &str, now: &str) -> Result<Self> {
-        let mut tree = Self { root, docs: HashMap::new() };
         let mut doc = NodeDoc::new();
         doc.init(pimble_core::node_types::FOLDER, name, None, now)?;
-        tree.docs.insert(root, doc);
-        Ok(tree)
+        Ok(Self::from_docs(root, HashMap::from([(root, doc)])))
     }
 
-    /// The documents a store holds, as loaded from disk. Nothing is repaired
-    /// here; the caller runs [`Tree::repair`] after loading.
+    /// The documents a store holds, as loaded from disk, and their index,
+    /// built here with a new epoch (an open; the index is never persisted).
+    /// Nothing is repaired here; the caller runs [`Tree::repair`] after
+    /// loading.
     pub fn from_docs(root: NodeId, docs: HashMap<NodeId, NodeDoc>) -> Self {
-        Self { root, docs }
+        let mut index = StructureIndex::opened();
+        for (&id, doc) in &docs {
+            index.build(id, doc);
+        }
+        Self { root, docs, index }
+    }
+
+    /// An empty tree rooted at `root` continuing `from`'s history: documents
+    /// move into it with their entries ([`Tree::take_held`]) for a while (a
+    /// scope's repair), and what it changes is a change of `from`'s store.
+    pub(crate) fn continuing(from: &Tree, root: NodeId) -> Self {
+        Self { root, docs: HashMap::new(), index: StructureIndex::continuing(&from.index) }
+    }
+
+    /// Take back the counter of a tree made with [`Tree::continuing`].
+    pub(crate) fn catch_up(&mut self, with: &Tree) {
+        self.index.catch_up(&with.index);
+    }
+
+    pub(crate) fn set_root(&mut self, root: NodeId) {
+        self.root = root;
     }
 
     pub fn root(&self) -> NodeId {
@@ -245,22 +270,41 @@ impl Tree {
 
     // ── Documents ────────────────────────────────────────────────────────
 
-    pub fn doc(&self, id: NodeId) -> Option<&NodeDoc> {
-        self.docs.get(&id)
+    pub fn doc(&self, id: NodeId) -> Option<&HeldDoc> {
+        self.docs.get(&id).map(HeldDoc::of)
     }
 
-    pub fn doc_mut(&mut self, id: NodeId) -> Option<&mut NodeDoc> {
-        self.docs.get_mut(&id)
+    /// A held document to write: its entry is refreshed when the guard drops.
+    pub fn doc_mut(&mut self, id: NodeId) -> Option<DocMut<'_>> {
+        let doc = self.docs.get_mut(&id)?;
+        Some(DocMut::new(id, doc, &mut self.index))
     }
 
     /// Hold a document (a peer's, the importer's). Replaces one already held.
     pub fn insert_doc(&mut self, id: NodeId, doc: NodeDoc) {
+        self.index.refresh(id, &doc);
         self.docs.insert(id, doc);
     }
 
     /// Stop holding a document (a purge). Not a delete: see [`Tree::remove_node`].
     pub fn take_doc(&mut self, id: NodeId) -> Option<NodeDoc> {
+        self.index.remove(id);
         self.docs.remove(&id)
+    }
+
+    /// Stop holding a document, handing back its entry with it, so that a
+    /// tree of the same history ([`Tree::hold_taken`]) holds both without
+    /// deriving anything again.
+    pub(crate) fn take_held(&mut self, id: NodeId) -> Option<(NodeDoc, Entry)> {
+        let doc = self.docs.remove(&id)?;
+        let entry = self.index.remove(id).unwrap_or_else(|| Entry::of(&doc, self.index.as_of()));
+        Some((doc, entry))
+    }
+
+    /// Hold what [`Tree::take_held`] took from a tree of the same history.
+    pub(crate) fn hold_taken(&mut self, id: NodeId, doc: NodeDoc, entry: Entry) {
+        self.index.adopt(id, entry);
+        self.docs.insert(id, doc);
     }
 
     /// Every held document, tombstones included, whose stored `parent_id` is
@@ -269,7 +313,8 @@ impl Tree {
     /// list (one of them lacks part of a child's document, most often its
     /// tombstone).
     pub fn documents_under(&self, parents: &HashSet<NodeId>) -> Vec<NodeId> {
-        let mut ids: Vec<NodeId> = self.docs.iter().filter(|(_, d)| d.stored_parent().is_some_and(|p| parents.contains(&p))).map(|(&id, _)| id).collect();
+        let mut ids: Vec<NodeId> =
+            self.index.iter().filter(|(_, e)| e.stored_parent().is_some_and(|p| parents.contains(&p))).map(|(&id, _)| id).collect();
         ids.sort_by_key(|id| id.to_string());
         ids
     }
@@ -279,21 +324,66 @@ impl Tree {
         self.docs.keys().copied().collect()
     }
 
-    /// Merge a peer's update into `id`'s document, creating it when unknown.
+    /// Merge a peer's update into `id`'s document, creating it when unknown,
+    /// and refresh its entry from what the merge changed.
     pub fn apply_update(&mut self, id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
-        self.docs.entry(id).or_default().apply_update(update)
+        let doc = self.docs.entry(id).or_default();
+        let merged = doc.apply_update(update);
+        match &merged {
+            Ok(effect) => self.index.refresh_after(id, doc, *effect),
+            // A failed merge leaves the document as it was, but a document
+            // made for it is held now and has an entry like every other.
+            Err(_) => self.index.refresh(id, doc),
+        }
+        merged
+    }
+
+    // ── The index ────────────────────────────────────────────────────────
+
+    /// `id`'s index entry: held exactly when its document is.
+    pub fn entry(&self, id: NodeId) -> Option<&Entry> {
+        self.index.get(id)
+    }
+
+    /// The structure index: every held document's entry, and the store's counter.
+    pub fn index(&self) -> &StructureIndex {
+        &self.index
+    }
+
+    /// A judgement input changed (docs/STRUCTURE_INDEX_CONTRACT.md section
+    /// 2.1): take a `seq` for it.
+    pub fn judgement_changed(&mut self) -> EntryVersion {
+        self.index.judgement_changed()
+    }
+
+
+    /// Panic unless the index is exactly what building it again would give:
+    /// an entry for every held document and nothing else, each equal to
+    /// [`Entry::of`] its document (every field but `version`, which the
+    /// index stamps). What tests call after every path that changes a
+    /// document, so a path that forgets to refresh an entry fails there.
+    #[cfg(any(test, debug_assertions, feature = "index-check"))]
+    pub fn check_index(&self) {
+        let held: HashSet<NodeId> = self.docs.keys().copied().collect();
+        let indexed: HashSet<NodeId> = self.index.iter().map(|(id, _)| *id).collect();
+        assert_eq!(held, indexed, "the index holds an entry for every held document and nothing else");
+        for (&id, doc) in &self.docs {
+            let entry = self.index.get(id).expect("checked above");
+            let rebuilt = Entry::of(doc, entry.version);
+            assert!(entry.derives_the_same(&rebuilt), "the entry of {id} is stale:\n  held:    {entry:?}\n  rebuilt: {rebuilt:?}");
+        }
     }
 
     // ── Reading ──────────────────────────────────────────────────────────
 
     /// Held, initialised and not deleted.
     pub fn has_node(&self, id: NodeId) -> bool {
-        self.docs.get(&id).is_some_and(NodeDoc::is_live)
+        self.index.get(id).is_some_and(Entry::is_live)
     }
 
     /// Every undeleted node.
     pub fn list_node_ids(&self) -> Vec<NodeId> {
-        self.docs.keys().copied().filter(|&id| self.has_node(id)).collect()
+        self.index.iter().filter(|(_, e)| e.is_live()).map(|(&id, _)| id).collect()
     }
 
     pub fn get_node_info(&self, id: NodeId) -> Result<NodeInfo> {
@@ -310,15 +400,13 @@ impl Tree {
         })
     }
 
-    /// The stored fields of a live node (what [`Tree::get_node_info`] is
-    /// built from), for [`NodeFields::into_node`]: an error for an id that is
-    /// not held, not initialised or deleted.
-    /// The text tags are read here (docs/HASHTAGS_CONTRACT.md): the rest of
-    /// the tree's reads leave them out.
+    /// The fields of a live node (what [`Tree::get_node_info`] is built
+    /// from), for [`NodeFields::into_node`]: an error for an id that is not
+    /// held, not initialised or deleted. The text tags are the index's
+    /// (docs/HASHTAGS_CONTRACT.md): derived from the text when it changed,
+    /// never stored, and not walked for again here.
     pub fn live_fields(&self, id: NodeId) -> Result<NodeFields> {
-        let mut fields = self.require_node(id)?;
-        fields.text_tags = self.docs[&id].text_tags();
-        Ok(fields)
+        self.require_node(id)
     }
 
     /// The undeleted, held children of `id` in stored order, each once: the
@@ -330,12 +418,8 @@ impl Tree {
     /// none (docs/NODE_DOCUMENT_CONTRACT.md section 2).
     pub fn get_children(&self, id: NodeId) -> Result<Vec<NodeId>> {
         self.require_node(id)?;
-        let mut seen = HashSet::new();
-        Ok(self.docs[&id]
-            .children()
-            .into_iter()
-            .filter(|&child| child != id && self.has_node(child) && seen.insert(child))
-            .collect())
+        let entry = self.index.get(id).expect("a node has an entry");
+        Ok(entry.stored_children(id).into_iter().filter(|&child| self.has_node(child)).collect())
     }
 
     /// `root` and everything under it, preorder, undeleted; a node counts as

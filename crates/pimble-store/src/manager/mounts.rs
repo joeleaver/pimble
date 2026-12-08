@@ -6,6 +6,16 @@ use super::*;
 impl StoreManager {
     // ── Mount resolution ────────────────────────────────────────────
 
+    /// The `MountRef` of `node_id` when it is a mount, read from its entry
+    /// (no document encoded); `None` for any other node, or a mount whose
+    /// ref does not read as one. `NodeNotFound` when it is not a live node,
+    /// as [`StoreManager::get_node`] answers.
+    pub fn mount_of(&self, store_id: StoreId, node_id: NodeId) -> Result<Option<MountRef>> {
+        let entry = self.local(store_id)?.tree().entry(node_id).filter(|e| e.is_live()).ok_or(StoreError::NodeNotFound(node_id))?;
+        let is_mount = entry.fields.as_ref().is_some_and(|f| f.node_type == pimble_core::node_types::MOUNT);
+        Ok(entry.mount_ref().filter(|_| is_mount))
+    }
+
     /// Ensure a mount's source store is open, returning its `StoreId`
     /// (always `mount_ref.source_store` on success). Resolution order:
     /// already open; a registry entry (works for a store opened earlier in

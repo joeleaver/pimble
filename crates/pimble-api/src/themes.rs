@@ -5,7 +5,7 @@
 //! backend: nothing is kept beside them.
 
 use pimble_core::{node_types, NodeId, StoreId};
-use pimble_crdt::{DataEdit, DataStep, NodeDoc};
+use pimble_crdt::{DataEdit, DataStep, HeldDoc};
 
 use crate::{Addr, ApiError, Pimble};
 
@@ -27,14 +27,16 @@ pub const DATA_KEY: &str = "theme";
 pub const UNTITLED: &str = "Untitled theme";
 
 /// `data.theme` of a document, as stored.
-pub fn stored_theme(doc: &NodeDoc) -> serde_json::Map<String, serde_json::Value> {
+pub fn stored_theme(doc: &(impl AsRef<HeldDoc> + ?Sized)) -> serde_json::Map<String, serde_json::Value> {
+    let doc = doc.as_ref();
     match doc.data_json().get(DATA_KEY) {
         Some(serde_json::Value::Object(map)) => map.clone(),
         _ => serde_json::Map::new(),
     }
 }
 
-fn theme_of(node: NodeId, doc: &NodeDoc) -> Option<StoreTheme> {
+fn theme_of(node: NodeId, doc: &(impl AsRef<HeldDoc> + ?Sized)) -> Option<StoreTheme> {
+    let doc = doc.as_ref();
     let fields = doc.fields().ok()?;
     if fields.node_type != node_types::THEME || fields.deleted_at.is_some() {
         return None;

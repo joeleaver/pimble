@@ -204,10 +204,22 @@ pub const LABEL_CHARS: usize = 25;
 /// (cut at [`LABEL_CHARS`] with an ellipsis); otherwise `title`; otherwise
 /// [`UNTITLED`].
 pub fn label_from_title_and_content(has_explicit_title: bool, title: &str, content_text: &str) -> String {
+    label_from_first_line(has_explicit_title, title, &first_line(content_text))
+}
+
+/// The first non-empty line of `text`, trimmed, cut at [`LABEL_CHARS`] + 1
+/// characters: all a label reads of a node's text, so a structure index can
+/// keep it in place of the text (`NodeEntry::first_line`).
+pub fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    line.chars().take(LABEL_CHARS + 1).collect()
+}
+
+/// [`label_from_title_and_content`] from the text's [`first_line`] alone.
+fn label_from_first_line(has_explicit_title: bool, title: &str, first_line: &str) -> String {
     if has_explicit_title && !title.is_empty() {
         return title.to_string();
     }
-    let first_line = content_text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
     if !first_line.is_empty() {
         return if first_line.chars().count() > LABEL_CHARS {
             format!("{}…", first_line.chars().take(LABEL_CHARS).collect::<String>())
@@ -227,26 +239,50 @@ pub fn label_from_title_and_content(has_explicit_title: bool, title: &str, conte
 /// is called only when the label needs the text, since that decode walks the
 /// whole document (an explicitly titled node's label is its title).
 pub fn display_label(node: &Node, text_of: impl FnOnce(&[u8]) -> String) -> String {
-    if !label_follows_text(node) {
-        // A discussion's title is its topic; it has no text to take one from
-        // (docs/DISCUSSIONS_CONTRACT.md section 2).
-        if node.node_type == crate::node_types::DISCUSSION && node.metadata.title.trim().is_empty() {
-            return "Discussion".to_string();
-        }
-        return node.metadata.title.clone();
+    let explicit = has_explicit_title(node);
+    if !follows_text(explicit, &node.metadata.title, &node.node_type) {
+        return title_label(&node.metadata.title, &node.node_type);
     }
-    label_from_title_and_content(has_explicit_title(node), &node.metadata.title, &text_of(&node.content))
+    label_from_title_and_content(explicit, &node.metadata.title, &text_of(&node.content))
+}
+
+/// [`display_label`] of an entry: the same rule, reading the entry's
+/// `first_line` where `display_label` reads the text.
+pub fn entry_label(entry: &crate::NodeEntry) -> String {
+    let explicit = explicit_title_in(&entry.metadata);
+    if !follows_text(explicit, &entry.metadata.title, &entry.node_type) {
+        return title_label(&entry.metadata.title, &entry.node_type);
+    }
+    label_from_first_line(explicit, &entry.metadata.title, &entry.first_line)
+}
+
+/// The label of a node whose label does not follow its text: its title. A
+/// discussion's title is its topic; it has no text to take one from
+/// (docs/DISCUSSIONS_CONTRACT.md section 2).
+fn title_label(title: &str, node_type: &str) -> String {
+    if node_type == crate::node_types::DISCUSSION && title.trim().is_empty() {
+        return "Discussion".to_string();
+    }
+    title.to_string()
 }
 
 /// Whether the node is titled explicitly (`custom_keys::EXPLICIT_TITLE`).
 fn has_explicit_title(node: &Node) -> bool {
-    node.metadata.custom.get(crate::custom_keys::EXPLICIT_TITLE).and_then(|v| v.as_bool()).unwrap_or(false)
+    explicit_title_in(&node.metadata)
+}
+
+fn explicit_title_in(metadata: &crate::NodeMetadata) -> bool {
+    metadata.custom.get(crate::custom_keys::EXPLICIT_TITLE).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 /// Whether [`display_label`] reads the node's text: false for an explicit,
 /// non-empty title and for a discussion (its topic), so an edit of the text
 /// alone cannot rename such a node.
 pub fn label_follows_text(node: &Node) -> bool {
-    let explicit = has_explicit_title(node) && !node.metadata.title.is_empty();
-    !explicit && node.node_type != crate::node_types::DISCUSSION
+    follows_text(has_explicit_title(node), &node.metadata.title, &node.node_type)
+}
+
+fn follows_text(has_explicit_title: bool, title: &str, node_type: &str) -> bool {
+    let explicit = has_explicit_title && !title.is_empty();
+    !explicit && node_type != crate::node_types::DISCUSSION
 }

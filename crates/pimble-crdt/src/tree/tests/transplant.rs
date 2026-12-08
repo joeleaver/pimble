@@ -152,7 +152,10 @@ fn transplant_keeps_the_shapes_of_data() {
     use yrs::{Any, Array, ArrayPrelim, ArrayRef, Map, MapPrelim, MapRef, Out, TextPrelim, Transact};
     let mut s = shared();
     {
-        let doc = s.tree.doc_mut(s.x).unwrap();
+        // Written past the tree's own edits as a plugin writes: on a copy,
+        // merged as an update.
+        let doc = s.tree.doc(s.x).unwrap().to_doc().unwrap();
+        let since = doc.state_vector();
         let data = doc.data_root();
         let mut txn = doc.ydoc().transact_mut();
         let board: MapRef = data.insert(&mut txn, "board:b1", MapPrelim::default());
@@ -162,11 +165,14 @@ fn transplant_keeps_the_shapes_of_data() {
         let points: ArrayRef = board.insert(&mut txn, "points", ArrayPrelim::default());
         points.push_back(&mut txn, Any::Buffer(vec![1u8, 2, 3].into()));
         board.insert(&mut txn, "text", TextPrelim::new("note"));
+        drop(txn);
+        let update = doc.diff_since(&since).unwrap();
+        s.tree.apply_update(s.x, &update).unwrap();
     }
     let mut made = Vec::new();
     let (new_a, _) = s.tree.transplant(HERE, s.a, s.private, Place::Last, T3, &mut fresh_ids(&mut made)).unwrap();
     let new_x = s.tree.subtree_ids(new_a).unwrap()[1];
-    let doc = s.tree.doc(new_x).unwrap();
+    let doc = s.tree.doc(new_x).unwrap().to_doc().unwrap();
     let txn = doc.ydoc().transact();
     let Some(Out::YMap(board)) = doc.data_root().get(&txn, "board:b1") else { panic!("no board") };
     assert!(matches!(board.get(&txn, "geom"), Some(Out::Any(Any::Map(_)))), "a value written whole stays one");
@@ -181,7 +187,7 @@ fn transplant_keeps_the_shapes_of_data() {
 fn transplant_keeps_a_metanode_and_its_fields() {
     let mut s = shared();
     {
-        let doc = s.tree.doc_mut(s.a).unwrap();
+        let mut doc = s.tree.doc_mut(s.a).unwrap();
         doc.set_metanode_viewer(Some("kanban"), T3).unwrap();
         doc.set_metanode_source(Some(&pimble_core::metanode::Source::subtree(2)), T3).unwrap();
         doc.set_field("Due", Some("Friday"), T3).unwrap();
@@ -343,7 +349,7 @@ fn a_transplanted_document_has_its_own_history_and_nothing_that_was_deleted() {
     // document wrote any of it.
     let update = yrs::Update::decode_v1(&bytes).unwrap();
     assert!(update.delete_set().iter().all(|(_, ranges)| ranges.is_empty()), "a new document has no deletions");
-    assert!(clients_of(new_doc).is_disjoint(&clients_of(s.tree.doc(s.r2).unwrap())));
+    assert!(clients_of(&new_doc.to_doc().unwrap()).is_disjoint(&clients_of(&s.tree.doc(s.r2).unwrap().to_doc().unwrap())));
 
     // So an edit of the one, misdirected at the other, merges into
     // nothing: it continues a history the other does not have.

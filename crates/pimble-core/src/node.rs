@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{StoreAccess, StoreId};
 
 /// Unique identifier for a node
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub Uuid);
 
 /// Where among a parent's children a node goes (docs/TREE_CONTRACT.md "Places

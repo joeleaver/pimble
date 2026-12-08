@@ -26,7 +26,8 @@ use std::collections::{HashMap, HashSet};
 
 use pimble_core::{LinkResolution, Node, NodeId, Place, StoreId, MAX_LINK_HOPS};
 
-use crate::node_doc::{NodeDoc, NodeFields, NodeUpdateEffect};
+use crate::index::{Entry, HeldDoc};
+use crate::node_doc::{NodeFields, NodeUpdateEffect};
 use crate::tree::{Tree, TreeEdit};
 use crate::{CrdtError, Result};
 
@@ -52,23 +53,6 @@ pub enum NodeChange {
     AttachmentChanged { node_id: NodeId, host_id: NodeId, live: bool },
 }
 
-/// What a node document says about the node before or after a merge: the
-/// `node` root as fields (`None` while the document is not initialised) and
-/// the children list as stored.
-#[derive(Debug, Clone)]
-pub struct DocShape {
-    pub fields: Option<NodeFields>,
-    pub children: Vec<NodeId>,
-}
-
-impl Tree {
-    /// The shape of `id`'s document, `None` when the tree holds none: read
-    /// before and after a merge for [`derive_changes`].
-    pub fn shape(&self, id: NodeId) -> Option<DocShape> {
-        self.doc(id).map(|doc| DocShape { fields: doc.stored_fields().ok(), children: doc.children() })
-    }
-}
-
 /// The notifications a merged update earns, from what it changed in the
 /// document (docs/NODE_DOCUMENT_CONTRACT.md section 2): the `node` root
 /// newly written is `NodeCreated` (or `NodeDeleted` when it arrived as a
@@ -82,13 +66,22 @@ impl Tree {
 /// values) still earns `TreeStructure`, so that its bytes travel down a
 /// chain of links. `root` stands in for a parent no document names.
 ///
+/// `before` and `after` are the node's index entries read around the merge
+/// (`Tree::entry`, `None` when no document was held). The `node` root is
+/// compared as stored ([`Entry::stored_eq`]): an entry's text tags are
+/// content, and a hashtag typed earns `ContentUpdated` from `effect.content`.
+///
 /// The server broadcasts these; the browser's vault client, holding the
 /// documents itself, tells its UI exactly what the server would.
-pub fn derive_changes(node_id: NodeId, root: NodeId, before: Option<&DocShape>, after: Option<&DocShape>, effect: NodeUpdateEffect) -> Vec<NodeChange> {
+pub fn derive_changes(node_id: NodeId, root: NodeId, before: Option<&Entry>, after: Option<&Entry>, effect: NodeUpdateEffect) -> Vec<NodeChange> {
     let mut kinds = Vec::new();
     if effect.structure {
         let before_fields = before.and_then(|s| s.fields.as_ref());
         let after_fields = after.and_then(|s| s.fields.as_ref());
+        let stored_differ = match (before, after) {
+            (Some(b), Some(a)) => !Entry::stored_eq(b, a),
+            (b, a) => b.and_then(|e| e.fields.as_ref()).is_some() != a.and_then(|e| e.fields.as_ref()).is_some(),
+        };
         // An attachment (docs/DISCUSSIONS_CONTRACT.md section 1) is in no
         // list: its arrival, deletion and return are news for its host.
         if let Some(host_id) = after_fields.and_then(|a| a.attached_to) {
@@ -96,7 +89,7 @@ pub fn derive_changes(node_id: NodeId, root: NodeId, before: Option<&DocShape>, 
             let live = after_fields.is_some_and(|a| a.deleted_at.is_none());
             if was_live != live {
                 kinds.push(NodeChange::AttachmentChanged { node_id, host_id, live });
-            } else if before_fields != after_fields {
+            } else if stored_differ {
                 kinds.push(NodeChange::MetadataUpdated { node_id });
             }
             if effect.content || effect.data {
@@ -124,7 +117,7 @@ pub fn derive_changes(node_id: NodeId, root: NodeId, before: Option<&DocShape>, 
                         old_parent_id: b.parent_id.unwrap_or(root),
                         new_parent_id: a.parent_id.unwrap_or(root),
                     })
-                } else if b != a {
+                } else if stored_differ {
                     Some(NodeChange::MetadataUpdated { node_id })
                 } else {
                     None
@@ -136,8 +129,8 @@ pub fn derive_changes(node_id: NodeId, root: NodeId, before: Option<&DocShape>, 
         };
         let named_the_list = matches!(node_kind, Some(NodeChange::TreeStructure { .. }));
         kinds.extend(node_kind);
-        let before_children = before.map(|s| s.children.as_slice()).unwrap_or(&[]);
-        let after_children = after.map(|s| s.children.as_slice()).unwrap_or(&[]);
+        let before_children = before.map(Entry::children).unwrap_or_default();
+        let after_children = after.map(Entry::children).unwrap_or_default();
         if (before_children != after_children || kinds.is_empty()) && !named_the_list {
             kinds.push(NodeChange::TreeStructure { node_ids: vec![node_id] });
         }
@@ -171,8 +164,8 @@ impl Tree {
             if roots.contains(&cur) && !reached.contains(&cur) {
                 reached.push(cur);
             }
-            match self.doc(cur).and_then(|d| d.stored_fields().ok()).and_then(|f| f.parent_id.or(f.attached_to)) {
-                Some(parent) if self.doc(parent).is_some() => cur = parent,
+            match self.entry(cur).and_then(|e| e.stored_parent().or(e.attached_to())) {
+                Some(parent) if self.entry(parent).is_some() => cur = parent,
                 _ => break,
             }
         }
@@ -260,19 +253,22 @@ impl Tree {
                 continue;
             }
 
-            let mut docs = HashMap::with_capacity(group.len());
+            // The scope's documents move with their entries into a tree of
+            // the same history and back, so nothing is derived again and
+            // what its repair changed is stamped on this store's counter.
+            let mut scope_tree = Tree::continuing(self, top);
             for id in group {
-                if let Some(doc) = self.take_doc(*id) {
-                    docs.insert(*id, doc);
+                if let Some((doc, entry)) = self.take_held(*id) {
+                    scope_tree.hold_taken(*id, doc, entry);
                 }
             }
-            let mut scope_tree = Tree::from_docs(top, docs);
             let repaired = scope_tree.repair(now);
             for id in group {
-                if let Some(doc) = scope_tree.take_doc(*id) {
-                    self.insert_doc(*id, doc);
+                if let Some((doc, entry)) = scope_tree.take_held(*id) {
+                    self.hold_taken(*id, doc, entry);
                 }
             }
+            self.catch_up(&scope_tree);
             if let Some(scope_edit) = repaired? {
                 edit.touched.extend(scope_edit.touched);
             }
@@ -308,19 +304,12 @@ impl Tree {
         }
     }
 
-    /// Start the tree from another root, over the same documents. `Tree`
-    /// fixes its root at construction, so re-rooting is rebuilding it.
+    /// Start the tree from another root, over the same documents and the
+    /// same index (the store's history goes on: its epoch and counter stay).
     /// Nothing is repaired here; the caller's next repair settles what the
     /// new root changes.
     pub fn reroot(&mut self, root: NodeId) {
-        let ids = self.ids();
-        let mut docs: HashMap<NodeId, NodeDoc> = HashMap::with_capacity(ids.len());
-        for id in ids {
-            if let Some(doc) = self.take_doc(id) {
-                docs.insert(id, doc);
-            }
-        }
-        *self = Tree::from_docs(root, docs);
+        self.set_root(root);
     }
 }
 
@@ -340,7 +329,7 @@ impl Tree {
     pub fn node(&self, id: NodeId) -> Result<Node> {
         let fields = self.live_fields(id)?;
         let children = self.get_children(id)?;
-        let content = self.doc(id).map(NodeDoc::save).unwrap_or_default();
+        let content = self.doc(id).map(HeldDoc::save).unwrap_or_default();
         let mut node = fields.into_node(id);
         node.content = content;
         node.children = children;
@@ -358,7 +347,7 @@ impl Tree {
     /// that wants the note back reads it with [`Tree::node`] after an
     /// undelete.
     pub fn node_any(&self, id: NodeId) -> Option<Node> {
-        Some(self.doc(id)?.fields().ok()?.into_node(id))
+        Some(self.entry(id)?.fields.clone()?.into_node(id))
     }
 }
 
@@ -404,7 +393,7 @@ impl Tree {
         let mut live: Vec<NodeId> = Vec::new();
         let mut tombstones: Vec<(NodeId, NodeFields)> = Vec::new();
         for id in self.ids() {
-            let Some(fields) = self.doc(id).and_then(|doc| doc.stored_fields().ok()) else { continue };
+            let Some(fields) = self.entry(id).and_then(|entry| entry.fields.clone()) else { continue };
             if fields.deleted_at.is_some() {
                 tombstones.push((id, fields));
             } else if fields.attached_to.is_none() {
@@ -414,8 +403,8 @@ impl Tree {
 
         let mut listed: HashSet<NodeId> = HashSet::new();
         for owner in live.iter().copied().chain(tombstones.iter().map(|(id, _)| *id)) {
-            if let Some(doc) = self.doc(owner) {
-                listed.extend(doc.children());
+            if let Some(entry) = self.entry(owner) {
+                listed.extend(entry.children());
             }
         }
 
@@ -428,7 +417,7 @@ impl Tree {
         // Most recent first.
         top.sort_by(|(_, a), (_, b)| b.deleted_at.cmp(&a.deleted_at));
 
-        let title_of = |id: NodeId| self.doc(id).and_then(|d| d.stored_fields().ok()).map(|f| f.title);
+        let title_of = |id: NodeId| self.entry(id).and_then(|e| e.fields.as_ref()).map(|f| f.title.clone());
         let mut out: Vec<DeletedEntry> = top
             .into_iter()
             .map(|(id, fields)| DeletedEntry {
@@ -474,11 +463,11 @@ impl Tree {
     /// document whose `node` root has not arrived is not a node yet. What
     /// the caller may reach is its own to judge first.
     pub fn link_hop(&self, store_id: StoreId, node_id: NodeId, partial: bool) -> LinkHop {
-        match self.doc(node_id).map(|doc| doc.stored_fields()) {
+        match self.entry(node_id).map(|entry| entry.fields.clone()) {
             None if !partial => LinkHop::Done(LinkResolution::Missing),
             None => LinkHop::Done(LinkResolution::NoAccess),
-            Some(Err(_)) => LinkHop::Done(LinkResolution::Missing),
-            Some(Ok(fields)) => match (fields.deleted_at, fields.became) {
+            Some(None) => LinkHop::Done(LinkResolution::Missing),
+            Some(Some(fields)) => match (fields.deleted_at, fields.became) {
                 (Some(_), Some(became)) => LinkHop::Became((became.store, became.node)),
                 (Some(_), None) => LinkHop::Done(LinkResolution::Deleted { store_id, node_id }),
                 (None, _) => LinkHop::Done(LinkResolution::Live { store_id, node_id }),
@@ -618,150 +607,4 @@ pub fn move_order(node_ids: &[NodeId], place: Place) -> (Vec<NodeId>, Vec<NodeId
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const T: &str = "2026-11-02T00:00:00Z";
-
-    fn tree() -> (Tree, NodeId) {
-        let root = NodeId::new();
-        (Tree::new(root, "Store", T).unwrap(), root)
-    }
-
-    fn add(tree: &mut Tree, parent: NodeId, title: &str) -> NodeId {
-        let id = NodeId::new();
-        tree.add_node(id, Some(parent), Place::Last, pimble_core::node_types::FOLDER, title, T).unwrap();
-        id
-    }
-
-    const T1: &str = "2026-11-02T00:00:01Z";
-
-    fn replica_of(tree: &Tree) -> Tree {
-        let docs = tree.ids().into_iter().map(|id| (id, NodeDoc::load(&tree.doc(id).unwrap().save()).unwrap())).collect();
-        Tree::from_docs(tree.root(), docs)
-    }
-
-    fn shapes(before: &Tree, after: &Tree, id: NodeId) -> (Option<DocShape>, Option<DocShape>) {
-        (before.shape(id), after.shape(id))
-    }
-
-    fn structural() -> NodeUpdateEffect {
-        NodeUpdateEffect { changed: true, structure: true, content: false, data: false }
-    }
-
-    #[test]
-    fn derive_changes_names_what_a_merge_changed() {
-        let (mut tree, root) = tree();
-        let (p, q) = (add(&mut tree, root, "P"), add(&mut tree, root, "Q"));
-        let x = NodeId::new();
-
-        // Created: the node is new, the parent's list changed.
-        let before = replica_of(&tree);
-        tree.add_node(x, Some(p), Place::Last, "document", "X", T).unwrap();
-        let (b, a) = shapes(&before, &tree, x);
-        assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), structural()), vec![NodeChange::NodeCreated { node_id: x, parent_id: p }]);
-        let (b, a) = shapes(&before, &tree, p);
-        assert_eq!(derive_changes(p, root, b.as_ref(), a.as_ref(), structural()), vec![NodeChange::TreeStructure { node_ids: vec![p] }]);
-
-        // Moved.
-        let before = replica_of(&tree);
-        tree.move_node(x, q, Place::Last, T1).unwrap();
-        let (b, a) = shapes(&before, &tree, x);
-        assert_eq!(
-            derive_changes(x, root, b.as_ref(), a.as_ref(), structural()),
-            vec![NodeChange::NodeMoved { node_id: x, old_parent_id: p, new_parent_id: q }]
-        );
-
-        // Renamed.
-        let before = replica_of(&tree);
-        tree.set_title(x, "Y", T1).unwrap();
-        let (b, a) = shapes(&before, &tree, x);
-        assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), structural()), vec![NodeChange::MetadataUpdated { node_id: x }]);
-
-        // Content, on top of nothing structural.
-        let content = NodeUpdateEffect { changed: true, structure: false, content: true, data: false };
-        let (b, a) = shapes(&tree, &tree, x);
-        assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), content), vec![NodeChange::ContentUpdated { node_id: x }]);
-
-        // Deleted, and back.
-        let before = replica_of(&tree);
-        tree.remove_node(x, T1).unwrap();
-        let (b, a) = shapes(&before, &tree, x);
-        assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), structural()), vec![NodeChange::NodeDeleted { node_id: x, parent_id: q }]);
-        let before = replica_of(&tree);
-        tree.undelete_node(x, T1).unwrap();
-        let (b, a) = shapes(&before, &tree, x);
-        assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), structural()), vec![NodeChange::NodeCreated { node_id: x, parent_id: q }]);
-
-        // A tombstone arriving whole on a replica that never had the node.
-        let mut fresh = Tree::from_docs(root, HashMap::new());
-        tree.remove_node(x, T1).unwrap();
-        fresh.apply_update(x, &tree.doc(x).unwrap().save()).unwrap();
-        let a = fresh.shape(x);
-        assert_eq!(derive_changes(x, root, None, a.as_ref(), structural()), vec![NodeChange::NodeDeleted { node_id: x, parent_id: q }]);
-
-        // The root arriving on an empty replica: no parent to name.
-        fresh.apply_update(root, &tree.doc(root).unwrap().save()).unwrap();
-        let a = fresh.shape(root);
-        assert_eq!(derive_changes(root, root, None, a.as_ref(), structural()), vec![NodeChange::TreeStructure { node_ids: vec![root] }]);
-
-        // A structural change that reads the same still earns bytes to forward.
-        let (b, a) = shapes(&tree, &tree, root);
-        assert!(matches!(derive_changes(root, root, b.as_ref(), a.as_ref(), structural())[..], [NodeChange::TreeStructure { .. }]));
-    }
-
-    #[test]
-    fn a_move_is_checked_before_anything_is_touched() {
-        let (mut tree, root) = tree();
-        let a = add(&mut tree, root, "a");
-        let b = add(&mut tree, a, "b");
-        assert_eq!(tree.check_move(root, a), Err(MoveRefused::Root));
-        assert_eq!(tree.check_move(a, a), Err(MoveRefused::IntoItself));
-        assert_eq!(tree.check_move(a, b), Err(MoveRefused::IntoDescendant));
-        let gone = NodeId::new();
-        assert_eq!(tree.check_move(gone, a), Err(MoveRefused::NotFound(gone)));
-        assert_eq!(tree.check_move(b, root), Ok(()));
-    }
-
-    #[test]
-    fn several_nodes_move_once_each_the_last_first_unless_at_the_end() {
-        let (a, b, c) = (NodeId::new(), NodeId::new(), NodeId::new());
-        assert_eq!(move_order(&[a, b, a, c], Place::Last), (vec![a, b, c], vec![a, b, c]));
-        assert_eq!(move_order(&[a, b, a, c], Place::First), (vec![a, b, c], vec![c, b, a]));
-    }
-
-    #[test]
-    fn a_link_walk_follows_became_and_gives_up_on_a_loop() {
-        let (s, x, y) = (StoreId::new(), NodeId::new(), NodeId::new());
-        let mut walk = LinkWalk::new(s, x);
-        assert_eq!(walk.next(), Some((s, x)));
-        assert_eq!(walk.took(LinkHop::Became((s, y))), None);
-        assert_eq!(walk.next(), Some((s, y)));
-        assert_eq!(walk.took(LinkHop::Became((s, x))), None);
-        assert_eq!(walk.next(), None, "back where it started");
-        assert_eq!(walk.nowhere(), LinkResolution::Missing);
-    }
-
-    #[test]
-    fn the_documents_root_is_the_one_node_with_no_parent() {
-        let (tree, root) = tree();
-        assert_eq!(tree.document_root(root), Some(root));
-        assert_eq!(tree.document_root(NodeId::new()), Some(root), "a placeholder gives way to the documents' root");
-        let empty = Tree::from_docs(NodeId::new(), HashMap::new());
-        assert_eq!(empty.document_root(empty.root()), None);
-    }
-
-    #[test]
-    fn deleted_lists_top_tombstones_then_nodes_no_list_names() {
-        let (mut tree, root) = tree();
-        let a = add(&mut tree, root, "a");
-        let b = add(&mut tree, a, "b");
-        tree.remove_node(a, T).unwrap();
-        let entries = tree.deleted(root, &[], |_| true, |_| false);
-        assert_eq!(entries.len(), 1, "b went with a: only the top-most tombstone is listed");
-        assert_eq!(entries[0].id, a);
-        assert_eq!(entries[0].parent_title.as_deref(), Some("Store"));
-        assert!(entries[0].deleted_at.is_some());
-        let _ = b;
-    }
-}
+mod tests;
