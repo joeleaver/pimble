@@ -37,7 +37,7 @@ fn structural() -> NodeUpdateEffect {
 }
 
 #[test]
-fn derive_changes_from_entries_matches_shapes() {
+fn derive_changes_from_entries_names_each_kind() {
     let (mut tree, root) = tree();
     let (p, q) = (add(&mut tree, root, "P"), add(&mut tree, root, "Q"));
     let x = NodeId::new();

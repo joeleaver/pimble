@@ -294,10 +294,14 @@ impl Tree {
 
     /// Stop holding a document, handing back its entry with it, so that a
     /// tree of the same history ([`Tree::hold_taken`]) holds both without
-    /// deriving anything again.
+    /// deriving anything again. Every held document has an entry, so a
+    /// missing one is a broken index: debug builds stop there, and release
+    /// builds derive the entry rather than hand on a tree without it.
     pub(crate) fn take_held(&mut self, id: NodeId) -> Option<(NodeDoc, Entry)> {
         let doc = self.docs.remove(&id)?;
-        let entry = self.index.remove(id).unwrap_or_else(|| Entry::of(&doc, self.index.as_of()));
+        let held = self.index.remove(id);
+        debug_assert!(held.is_some(), "document {id} is held without an index entry");
+        let entry = held.unwrap_or_else(|| Entry::of(&doc, self.index.as_of()));
         Some((doc, entry))
     }
 
