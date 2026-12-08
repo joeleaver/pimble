@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pimble_client::message_port::{post_text, PortText};
+use pimble_client::message_port::{post_frame, PortFrames};
 use pimble_host::{Disk, MemoryKeyRest, OpfsDisk, SealedDisk};
 use pimble_server::{service_extensions, InheritedDevice, PimbleServer, ServerConfig};
 use wasm_bindgen::prelude::*;
@@ -128,13 +128,14 @@ pub async fn forget_browser() -> Result<(), String> {
 impl WorkerServer {
     /// Serve one connection on `port`, the worker's end of a
     /// `MessageChannel` whose other end is a page's `PimbleClient`: JSON-RPC
-    /// text, one string per message, every call as the `Service` principal
+    /// text, one string per message, and pictures' blob frames, one
+    /// `ArrayBuffer` each (docs/IMAGES_CONTRACT.md), every call as the `Service` principal
     /// (the page is this browser's own app, as the desktop app is its
     /// embedded server's). Served until the port can no longer be written,
     /// or the other side says it has gone.
     pub fn connect(&self, port: MessagePort) -> Result<(), JsValue> {
-        let incoming = PortText::listen(&port).into_stream();
-        let send = move |text: String| post_text(&port, &text).is_ok();
+        let incoming = PortFrames::listen(&port).into_stream();
+        let send = move |frame: pimble_rpc::Frame| post_frame(&port, &frame).is_ok();
         if self.server.serve_connection(service_extensions(), incoming, send) {
             Ok(())
         } else {

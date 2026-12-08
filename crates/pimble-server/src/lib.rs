@@ -56,6 +56,8 @@ pub mod share;
 pub mod sync_link;
 pub mod vault_link;
 pub mod writes;
+#[cfg(not(target_arch = "wasm32"))]
+mod ws_session;
 
 /// What the core asks of the native-only `local` module, answered in a
 /// browser's worker: its host kind, and no hand-over (a worker has no port to

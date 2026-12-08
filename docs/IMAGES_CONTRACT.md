@@ -66,9 +66,61 @@ atom in the `content` root.
 | `getBlob { store_id, blob_id }` → `{ mime, bytes }` | read one (authorized as a read of any node that may reach it; below) |
 | `haveBlobs { store_id, ids }` → `{ missing }` | which of these this server lacks |
 
-`bytes` travel base64 in JSON-RPC, under the 16 MiB message limit after encoding for
-anything up to the 20 MiB image cap by chunking: `putBlob`/`getBlob` take and return
-`offset`/`total` and a blob is assembled server-side before it is renamed into place.
+`putBlob`/`getBlob` take and return `offset`/`total`, and a blob is assembled
+server-side before it is renamed into place. A current client sends the bytes as binary
+frames on its connection ("The binary blob path", below); the JSON methods, with `bytes`
+base64, are answered for clients and servers from before it.
+
+## The binary blob path (designed 2026-12-07)
+
+Why: base64 inside JSON-RPC cost a third more bytes, an encode and a decode on each side,
+and a JSON string the size of the chunk, even between the desktop app and its own server.
+The server read the whole blob (up to 20 MiB) and hashed it for every 3 MiB chunk it
+served. On the 1,000-note SyntheticRich store (309 pictures) that queued 1.8 GB of base64
+in the server's writer before PR #10 (docs/EFFICIENCY_STUDY.md, "binary blob path").
+
+- **Frames, not a second endpoint.** Every connection carries `Frame::Text` (JSON-RPC, as
+  before) and `Frame::Binary` (a blob frame). The three transports are thin adapters onto
+  the one session (`pimble_rpc::dispatch::session`): the desktop's WebSocket (binary
+  WebSocket messages), the in-process channel (a `Vec<u8>`), and the browser's
+  `MessagePort` (an `ArrayBuffer`, transferred, not copied). Nothing new is reachable and
+  nothing about auth changes: a frame arrives on a connection the HTTP edge already
+  admitted, carries that connection's principal, and is judged exactly as `getBlob` /
+  `putBlob` are (`blobs_for_read`, `blob_target_for_write`).
+- **The native WebSocket is served by the session.** The server's HTTP-edge layer stack
+  (auth first) ends in one (`pimble-server/src/ws_session.rs`) that takes the WebSocket
+  upgrades offering `pimble.frames.1` and runs the session over them
+  (`tokio-tungstenite`); every other request, plain HTTP POST and an older client's
+  WebSocket included, goes on to jsonrpsee unchanged. Those sockets are limited to 100 at
+  once (jsonrpsee's own limit on connections, which stops counting one once its upgrade
+  is handed over), and end when the server stops or hands over, as jsonrpsee's do. The client's WebSocket is
+  `tokio-tungstenite` natively and the browser's `WebSocket` in wasm, both demultiplexed
+  by one shared module in `pimble-client`: text to jsonrpsee's client, binary to the blob
+  calls waiting on it.
+- **Negotiated.** A client offers the WebSocket subprotocol `pimble.frames.1`; a server
+  that serves frames accepts it. A server from before (or anything between, such as the
+  relay, which carries only text) does not, and the client then connects again without
+  it and uses the JSON methods on that connection. The in-process channel and the
+  `MessagePort` always carry frames (both ends are one build). A local server is never
+  older than its clients (`local.rs` hands an older one over), so between the app, the
+  MCP, the CLI and their server the JSON methods are never used.
+- **A blob frame** is the payload first, then a small JSON header, then the header's
+  length (`u32` LE) and the magic `PBF1`, so decoding truncates the frame to the payload
+  and copies nothing. Requests: `get { id, store_id, blob_id, offset }` and `put { id,
+  store_id, node_id, mime, offset, total, blob_id?, copy_of? }` with the chunk as payload.
+  Answers name the request's `id`: `read { mime, offset, total }` with the bytes,
+  `stored { url, received, complete }`, or `error { code, message }`, the same codes and
+  sentences the JSON methods answer.
+- **Chunks of 1 MiB** (`BINARY_BLOB_CHUNK_BYTES`), so a 20 MiB picture never holds the
+  connection for longer than one of them while edits wait behind it. The client knows
+  the length from the first answer and assembles into one buffer of that size.
+- **Ranged reads.** `BlobStore::read_chunk` reads the header and only the bytes asked
+  for. The hash is still checked on every fetch: the read at offset 0 hashes the file
+  in 1 MiB pieces before answering (never holding it whole), and a file that fails is an
+  absent blob, as before. A later chunk reads only its range.
+- **Old clients notice nothing.** `getBlob`/`putBlob` keep their shape and are answered
+  through the same ranged read. Retiring them, and the client's fallback for servers
+  from before frames, is Joe's decision (it would break older desktops and servers).
 
 ## Who may read a blob
 

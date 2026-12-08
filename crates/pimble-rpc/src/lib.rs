@@ -8,6 +8,7 @@
 pub mod account;
 pub mod agent_key;
 pub mod app_links;
+pub mod blob_frame;
 pub mod diagnostics;
 pub mod dispatch;
 pub mod error;
@@ -21,6 +22,7 @@ pub mod vault_cursor;
 pub use account::*;
 pub use agent_key::{agent_id_of_key, agent_key, AGENT_KEY_PREFIX};
 pub use app_links::*;
+pub use blob_frame::{Frame, BINARY_BLOB_CHUNK_BYTES, FRAMES_SUBPROTOCOL};
 pub use diagnostics::*;
 pub use error::*;
 pub use methods::*;

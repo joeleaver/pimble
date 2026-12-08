@@ -12,6 +12,8 @@
 //!   the [`PendingSubscriptionSink`] it is handed (accept or reject); the
 //!   transport sees the decision on [`Opening::decision`] and the
 //!   notifications on [`Opening::messages`].
+//! - [`blobs`]: blob frames, the binary blob path (docs/IMAGES_CONTRACT.md),
+//!   answered by a server's [`blobs::BlobApi`].
 //! - [`native::into_rpc`]: jsonrpsee's HTTP/WebSocket server fed from this
 //!   dispatch (native only).
 //! - [`session::serve`]: a whole JSON-RPC connection over a pair of string
@@ -40,6 +42,7 @@ pub use crate::methods::METHODS;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+pub mod blobs;
 pub mod session;
 
 /// One wire name of the API (`METHODS`).

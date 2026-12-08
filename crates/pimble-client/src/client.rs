@@ -3,15 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use jsonrpsee::core::client::SubscriptionClientT;
-// The transport differs per target but the client type does not:
-// `jsonrpsee::ws_client::WsClient` and what `WasmClientBuilder` builds are both
-// `jsonrpsee_core::client::Client`, so every RPC method below is written once.
+// The transport differs (a WebSocket per target, the in-process channel, a
+// worker's port) but the client type does not: every one is a
+// `jsonrpsee_core::client::Client` built over `crate::frames`, so every RPC
+// method below is written once.
 use jsonrpsee::core::client::Client as RpcClient;
-#[cfg(target_arch = "wasm32")]
-use jsonrpsee::wasm_client::WasmClientBuilder;
+use std::sync::Arc;
+
 #[cfg(not(target_arch = "wasm32"))]
-use jsonrpsee::ws_client::{HeaderMap, HeaderValue, WsClientBuilder};
-use pimble_core::{AuthMethod, BlobId, BlobUrl, Node, NodeId, Place, RemoteEndpoint, Store, StoreAccess, StoreId, StoreKind, SyncState};
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+use pimble_core::{AuthMethod, BlobId, Node, NodeId, Place, RemoteEndpoint, Store, StoreAccess, StoreId, StoreKind, SyncState};
 use pimble_core::MountRef;
 use pimble_rpc::{
     DiagnosticsLog, SendDiagnosticsRequest, SetDiagnosticsRequest,
@@ -29,7 +30,7 @@ use pimble_rpc::{
     VaultAppendRequest, VaultAppendResponse, VaultDocId,
     VaultDocInfo, VaultFetchRequest, VaultFetchResponse, VaultListDocsRequest, VaultListDocsResponse,
     VaultSnapshotRequest, MAX_SYNC_NODE_CONTENTS, VaultReport, VaultReportRequest, VaultReportsRequest,
-    GetBlobRequest, HaveBlobsRequest, PutBlobRequest, BLOB_CHUNK_BYTES,
+    HaveBlobsRequest,
 };
 use tracing::debug;
 use url::Url;
@@ -37,16 +38,20 @@ use url::Url;
 use crate::error::{ClientError, Result};
 
 mod account;
+mod blobs;
 
 /// Client for connecting to a Pimble server via WebSocket.
 ///
 /// Uses WebSocket transport to support both RPC calls and subscriptions.
 ///
-/// The same API on both targets. Natively the transport is jsonrpsee's
-/// `ws-client` (tokio and tungstenite) and a credential travels in a request
-/// header; on `wasm32` it is jsonrpsee's `wasm-client` (the browser's own
-/// `WebSocket` through web-sys), where no header can be set and the credential
-/// travels as an `access_token` query parameter instead.
+/// The same API on both targets. Natively the WebSocket is tokio-tungstenite
+/// (`crate::websocket`) and a credential travels in a request header; on
+/// `wasm32` it is the browser's own `WebSocket` through web-sys
+/// (`crate::websocket_web`), where no header can be set and the credential
+/// travels as an `access_token` query parameter instead. Either way, and over
+/// the in-process channel and a worker's port, jsonrpsee's client speaks the
+/// JSON-RPC and pictures go as blob frames where the server reads them
+/// (`crate::frames`).
 pub struct PimbleClient {
     client: RpcClient,
     base_url: Url,
@@ -54,6 +59,10 @@ pub struct PimbleClient {
     /// (`pimble_rpc::VAULT_FETCH_PAGE_BYTES`; a fault test makes it small so
     /// a read spans many pages).
     vault_page_bytes: u64,
+    /// The connection's blob calls, when the server reads blob frames
+    /// (docs/IMAGES_CONTRACT.md, "The binary blob path"); `None` when it
+    /// does not, and pictures travel as the JSON `getBlob`/`putBlob`.
+    blobs: Option<Arc<crate::frames::BlobLink>>,
 }
 
 /// `url` with `access_token=<token>` added to its query, which is how a
@@ -167,19 +176,26 @@ impl PimbleClient {
             other => return Err(ClientError::Connection(format!("Unsupported scheme: {}", other))),
         };
 
-        let client = Self::build_transport(&ws_url, auth).await?;
+        let client = Self::open_socket(&ws_url, auth, base_url.clone()).await?;
 
         // `ws_url` may carry the credential on wasm32, so only the base URL is
         // ever logged.
-        debug!("Connected to Pimble server at {}", base_url);
+        debug!("Connected to Pimble server at {} (blob frames: {})", base_url, client.blobs.is_some());
 
-        Ok(Self { client, base_url, vault_page_bytes: pimble_rpc::VAULT_FETCH_PAGE_BYTES })
+        Ok(client)
     }
 
-    /// A client over an already-built jsonrpsee client (another transport:
-    /// [`PimbleClient::in_process`]).
-    pub(crate) fn from_rpc_client(client: RpcClient, base_url: Url) -> Self {
-        Self { client, base_url, vault_page_bytes: pimble_rpc::VAULT_FETCH_PAGE_BYTES }
+    /// A client over an already-built jsonrpsee client and, when the other
+    /// side reads blob frames, the connection's blob calls
+    /// (`crate::frames::client_over`, which every transport goes through).
+    pub(crate) fn from_parts(client: RpcClient, base_url: Url, blobs: Option<Arc<crate::frames::BlobLink>>) -> Self {
+        Self { client, base_url, vault_page_bytes: pimble_rpc::VAULT_FETCH_PAGE_BYTES, blobs }
+    }
+
+    /// Whether pictures cross this connection as blob frames, bytes rather
+    /// than base64 in JSON (docs/IMAGES_CONTRACT.md, "The binary blob path").
+    pub fn carries_blob_frames(&self) -> bool {
+        self.blobs.is_some()
     }
 
     /// Read vault logs in pages of at most `bytes` from now on (at least one
@@ -189,27 +205,22 @@ impl PimbleClient {
         self.vault_page_bytes = bytes.max(1);
     }
 
-    /// Open the WebSocket to `ws_url`, carrying `auth` in a request header.
+    /// Open the WebSocket to `ws_url`, carrying `auth` in a request header
+    /// (`crate::websocket`).
     #[cfg(not(target_arch = "wasm32"))]
-    async fn build_transport(ws_url: &Url, auth: &AuthMethod) -> Result<RpcClient> {
-        let mut builder = WsClientBuilder::default()
-            .max_request_size(pimble_rpc::MAX_MESSAGE_BYTES)
-            .max_response_size(pimble_rpc::MAX_MESSAGE_BYTES);
+    async fn open_socket(ws_url: &Url, auth: &AuthMethod, base_url: Url) -> Result<Self> {
+        let mut headers: Vec<(HeaderName, HeaderValue)> = Vec::new();
         match auth {
             AuthMethod::None => {}
             AuthMethod::Bearer { token } => {
-                let mut headers = HeaderMap::new();
                 let value = HeaderValue::from_str(&format!("Bearer {}", token))
                     .map_err(|e| ClientError::Connection(format!("Invalid bearer token: {}", e)))?;
-                headers.insert("authorization", value);
-                builder = builder.set_headers(headers);
+                headers.push((HeaderName::from_static("authorization"), value));
             }
             AuthMethod::ApiKey { key } => {
-                let mut headers = HeaderMap::new();
                 let value = HeaderValue::from_str(key)
                     .map_err(|e| ClientError::Connection(format!("Invalid API key: {}", e)))?;
-                headers.insert("x-api-key", value);
-                builder = builder.set_headers(headers);
+                headers.push((HeaderName::from_static("x-api-key"), value));
             }
             AuthMethod::OAuth2 { .. } => {
                 return Err(ClientError::Connection(
@@ -229,10 +240,8 @@ impl PimbleClient {
             }
         }
 
-        builder
-            .build(ws_url)
-            .await
-            .map_err(|e| ClientError::Connection(e.to_string()))
+        let opened = crate::websocket::open(ws_url, &headers).await?;
+        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, opened.frames))
     }
 
     /// Open the browser's `WebSocket` to `ws_url`, carrying `auth` as an
@@ -241,7 +250,7 @@ impl PimbleClient {
     /// `Bearer` and `ApiKey` both put their secret there and the server tries
     /// each of its verifiers against it.
     #[cfg(target_arch = "wasm32")]
-    async fn build_transport(ws_url: &Url, auth: &AuthMethod) -> Result<RpcClient> {
+    async fn open_socket(ws_url: &Url, auth: &AuthMethod, base_url: Url) -> Result<Self> {
         let ws_url = match auth {
             AuthMethod::None => ws_url.clone(),
             AuthMethod::Bearer { token } => url_with_access_token(ws_url, token),
@@ -258,10 +267,8 @@ impl PimbleClient {
             }
         };
 
-        WasmClientBuilder::default()
-            .build(ws_url.as_str())
-            .await
-            .map_err(|e| ClientError::Connection(e.to_string()))
+        let opened = crate::websocket_web::open(&ws_url).await?;
+        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, opened.frames))
     }
 
     /// Whether the WebSocket connection is still up. False once the server
@@ -854,88 +861,9 @@ impl PimbleClient {
     }
 
     // ========================================================================
-    // Pictures (docs/IMAGES_CONTRACT.md)
+    // Pictures (docs/IMAGES_CONTRACT.md): `put_blob`, `put_blob_copy` and
+    // `get_blob` are in client/blobs.rs.
     // ========================================================================
-
-    /// Store `bytes` as a picture about to be inserted in `node_id`'s text
-    /// and return the `src` to give the image. `mime` is one of
-    /// `pimble_core::ImageMime::ALL` and must be what the bytes are. A
-    /// picture too large for one message goes in chunks of
-    /// [`BLOB_CHUNK_BYTES`]; the caller sees one call either way. The server
-    /// refuses a picture over `pimble_core::MAX_IMAGE_BYTES` with a sentence.
-    pub async fn put_blob(&self, store_id: StoreId, node_id: NodeId, mime: &str, bytes: &[u8]) -> Result<BlobUrl> {
-        self.put_blob_as(store_id, node_id, None, mime, bytes).await
-    }
-
-    /// Copy a picture minted elsewhere into `store_id` under its own id
-    /// (`blob_id`), judged as a write of `node_id`, a node whose document
-    /// names it (docs/IMAGES_CONTRACT.md "Replication"). Nothing is sent
-    /// twice: a server that holds the picture answers the first chunk as
-    /// complete.
-    pub async fn put_blob_copy(&self, store_id: StoreId, node_id: NodeId, blob_id: BlobId, mime: &str, bytes: &[u8]) -> Result<BlobUrl> {
-        self.put_blob_as(store_id, node_id, Some(blob_id), mime, bytes).await
-    }
-
-    async fn put_blob_as(&self, store_id: StoreId, node_id: NodeId, copy_of: Option<BlobId>, mime: &str, bytes: &[u8]) -> Result<BlobUrl> {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let whole = bytes.len() <= BLOB_CHUNK_BYTES;
-        let total = bytes.len() as u64;
-
-        let mut url: Option<BlobUrl> = None;
-        let mut offset = 0usize;
-        loop {
-            let end = bytes.len().min(offset + BLOB_CHUNK_BYTES);
-            let request = PutBlobRequest {
-                store_id,
-                node_id,
-                mime: mime.to_string(),
-                bytes: b64.encode(&bytes[offset..end]),
-                offset: offset as u64,
-                total: (!whole).then_some(total),
-                blob_id: url.map(|url| url.blob),
-                copy_of: if url.is_none() { copy_of } else { None },
-            };
-            let response = self.client.put_blob(request).await.map_err(rpc_error)?;
-            if response.complete {
-                return Ok(response.url);
-            }
-            if response.received != end as u64 || end == bytes.len() {
-                return Err(ClientError::Rpc("The server lost track of this picture's upload.".to_string()));
-            }
-            url = Some(response.url);
-            offset = end;
-        }
-    }
-
-    /// Read a picture: its MIME type and its bytes, fetched in as many
-    /// messages as its size needs.
-    pub async fn get_blob(&self, store_id: StoreId, blob_id: BlobId) -> Result<(String, Vec<u8>)> {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD;
-
-        let mut bytes: Vec<u8> = Vec::new();
-        loop {
-            let request = GetBlobRequest { store_id, blob_id, offset: bytes.len() as u64 };
-            let response = self.client.get_blob(request).await.map_err(rpc_error)?;
-            let chunk = b64.decode(&response.bytes).map_err(|e| ClientError::Rpc(format!("Invalid base64: {}", e)))?;
-            // A blob never changes, so the chunks of one are always chunks
-            // of the same bytes; an answer that does not continue where the
-            // last one stopped is a broken server, not a new version.
-            if response.offset != bytes.len() as u64 || chunk.is_empty() || bytes.len() + chunk.len() > response.total as usize {
-                return Err(ClientError::Rpc("The server sent this picture out of order.".to_string()));
-            }
-            // Room for the whole picture at once, rather than the doubling
-            // that would leave up to twice its size allocated.
-            if bytes.is_empty() {
-                bytes.reserve_exact(response.total as usize);
-            }
-            bytes.extend_from_slice(&chunk);
-            if bytes.len() as u64 == response.total {
-                return Ok((response.mime, bytes));
-            }
-        }
-    }
 
     /// Which of `ids` the server does not hold in `store_id`, in the order
     /// given.

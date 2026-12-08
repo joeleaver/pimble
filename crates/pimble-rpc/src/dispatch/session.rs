@@ -1,18 +1,21 @@
 //! A whole JSON-RPC connection with no transport and no runtime.
 //!
-//! [`serve`] reads JSON-RPC text from a stream, answers through the
-//! dispatch and writes JSON-RPC text back: method calls (one at a time or
-//! in a batch), subscriptions with their notifications and unsubscribes,
-//! what jsonrpsee's client sends and expects. It runs every call of the
+//! [`serve`] reads frames from a stream, answers through the dispatch and
+//! writes frames back. Text frames are JSON-RPC: method calls (one at a
+//! time or in a batch), subscriptions with their notifications and
+//! unsubscribes, what jsonrpsee's client sends and expects. Binary frames
+//! are blob frames, answered through [`super::blobs::answer`]
+//! (docs/IMAGES_CONTRACT.md "The binary blob path"). It runs every call of the
 //! connection inside its own future (no `spawn`), so it needs nothing of
 //! the host but something to poll it: a tokio task natively, a
 //! `spawn_local` in a browser's worker.
 //!
 //! [`channel`] makes an in-process connection (`PimbleClient::in_process`
-//! is its client half); docs/ONE_CODEBASE_CONTRACT.md wave 3 puts a
-//! `MessagePort` where the channel is.
+//! is its client half); a browser's worker serves a `MessagePort` and the
+//! desktop's server a WebSocket the same way, with [`serve_with`].
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use futures::stream::{FuturesUnordered, SelectAll};
@@ -23,22 +26,24 @@ use jsonrpsee::types::{ErrorObject, ErrorObjectOwned, Id, Notification, Params, 
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot};
 
+use super::blobs::BlobApi;
 use super::{BoxFuture, Decision, Extensions, MethodKind, SubscriptionMessage, SubscriptionResult};
+use crate::blob_frame::Frame;
 use crate::PimbleApiServer;
 
 /// The client's half of an in-process connection: what it writes to the
-/// server and what it reads back, JSON-RPC text both ways.
+/// server and what it reads back, frames both ways.
 #[derive(Debug)]
 pub struct ClientEnd {
-    pub to_server: mpsc::UnboundedSender<String>,
-    pub from_server: mpsc::UnboundedReceiver<String>,
+    pub to_server: mpsc::UnboundedSender<Frame>,
+    pub from_server: mpsc::UnboundedReceiver<Frame>,
 }
 
 /// The server's half: hand it to [`serve`].
 #[derive(Debug)]
 pub struct ServerEnd {
-    pub from_client: mpsc::UnboundedReceiver<String>,
-    pub to_client: mpsc::UnboundedSender<String>,
+    pub from_client: mpsc::UnboundedReceiver<Frame>,
+    pub to_client: mpsc::UnboundedSender<Frame>,
 }
 
 /// An in-process connection's two ends.
@@ -50,33 +55,39 @@ pub fn channel() -> (ClientEnd, ServerEnd) {
 
 /// Serve one connection on `end` until the client drops its end. Every call
 /// carries `ext` (the connection's principal, attached by the caller).
-pub async fn serve<S: PimbleApiServer>(server: Arc<S>, ext: Extensions, end: ServerEnd) {
+pub async fn serve<S: PimbleApiServer + BlobApi>(server: Arc<S>, ext: Extensions, end: ServerEnd) {
     let ServerEnd { from_client, to_client } = end;
-    let incoming = futures::stream::unfold(from_client, |mut rx| async move { rx.recv().await.map(|text| (text, rx)) });
-    serve_with(server, ext, Box::pin(incoming), move |text| to_client.send(text).is_ok()).await
+    let incoming = futures::stream::unfold(from_client, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
+    serve_with(server, ext, Box::pin(incoming), move |frame| std::future::ready(to_client.send(frame).is_ok())).await
 }
 
-/// Serve one connection: JSON-RPC text from `incoming`, answers to `send`
-/// (which says `false` once the client has gone). Ends when either does.
-pub async fn serve_with<S: PimbleApiServer>(
+/// Serve one connection: frames from `incoming`, answers to `send` (which
+/// resolves to `false` once the client has gone). Ends when either does.
+/// Nothing more is read while a send waits, so a transport that applies
+/// backpressure (a socket) slows the connection down rather than queueing.
+pub async fn serve_with<S, Fut>(
     server: Arc<S>,
     ext: Extensions,
-    incoming: impl Stream<Item = String> + Unpin,
-    mut send: impl FnMut(String) -> bool,
-) {
+    incoming: impl Stream<Item = Frame> + Unpin,
+    mut send: impl FnMut(Frame) -> Fut,
+) where
+    S: PimbleApiServer + BlobApi,
+    Fut: Future<Output = bool>,
+{
     let mut incoming = incoming.fuse();
     let mut connection = Connection { server, ext, tasks: FuturesUnordered::new(), streams: SelectAll::new(), subscriptions: HashMap::new(), next_key: 0 };
     loop {
         let out = futures::select! {
-            text = incoming.next() => match text {
-                Some(text) => connection.received(&text),
+            frame = incoming.next() => match frame {
+                Some(Frame::Text(text)) => connection.received(&text),
+                Some(Frame::Binary(bytes)) => connection.blob(bytes),
                 None => break,
             },
             done = connection.tasks.select_next_some() => connection.finished(done),
             item = connection.streams.select_next_some() => connection.notify(item),
         };
-        for text in out {
-            if !send(text) {
+        for frame in out {
+            if !send(frame).await {
                 return;
             }
         }
@@ -92,6 +103,8 @@ type BoxStream<T> = futures::stream::LocalBoxStream<'static, T>;
 enum Done {
     /// Text to send (a call's or a batch's answer).
     Text(Option<String>),
+    /// A blob frame's answer.
+    Binary(Option<Vec<u8>>),
     /// A subscribe method's decision.
     Decided { key: u64, id: Id<'static>, decision: Option<Decision>, messages: mpsc::Receiver<SubscriptionMessage> },
     /// A subscribe method finished.
@@ -134,19 +147,26 @@ fn error_response(id: Id<'_>, code: ErrorCode) -> Option<String> {
     response(id, Err(ErrorObject::from(code)))
 }
 
-impl<S: PimbleApiServer> Connection<S> {
-    fn received(&mut self, text: &str) -> Vec<String> {
+impl<S: PimbleApiServer + BlobApi> Connection<S> {
+    /// A blob frame, answered by one of `tasks`.
+    fn blob(&mut self, bytes: Vec<u8>) -> Vec<Frame> {
+        let (server, ext) = (Arc::clone(&self.server), self.ext.clone());
+        self.tasks.push(Box::pin(async move { Done::Binary(super::blobs::answer(&*server, &ext, bytes).await) }));
+        Vec::new()
+    }
+
+    fn received(&mut self, text: &str) -> Vec<Frame> {
         if text.trim_start().starts_with('[') {
             self.batch(text);
             return Vec::new();
         }
         match serde_json::from_str::<Request>(text) {
-            Ok(request) => self.request(request).into_iter().collect(),
+            Ok(request) => self.request(request).into_iter().map(Frame::Text).collect(),
             // A notification asks for no answer, and the API has none.
             Err(_) if serde_json::from_str::<Notification<Option<&RawValue>>>(text).is_ok() => Vec::new(),
             Err(e) => {
                 let code = if e.is_syntax() || e.is_eof() { ErrorCode::ParseError } else { ErrorCode::InvalidRequest };
-                error_response(Id::Null, code).into_iter().collect()
+                error_response(Id::Null, code).into_iter().map(Frame::Text).collect()
             }
         }
     }
@@ -212,9 +232,10 @@ impl<S: PimbleApiServer> Connection<S> {
         response(id, super::answer(Ok(found)))
     }
 
-    fn finished(&mut self, done: Done) -> Vec<String> {
+    fn finished(&mut self, done: Done) -> Vec<Frame> {
         match done {
-            Done::Text(text) => text.into_iter().collect(),
+            Done::Text(text) => text.into_iter().map(Frame::Text).collect(),
+            Done::Binary(frame) => frame.into_iter().map(Frame::Binary).collect(),
             Done::Decided { key, id, decision, messages } => match decision {
                 Some(Decision::Accept(reply)) => {
                     let Some(live) = self.subscriptions.get_mut(&key) else {
@@ -232,16 +253,16 @@ impl<S: PimbleApiServer> Connection<S> {
                     // The answer is written before the server hears it went,
                     // so no notification can come ahead of it.
                     let _ = reply.send(true);
-                    answer.into_iter().collect()
+                    answer.into_iter().map(Frame::Text).collect()
                 }
                 Some(Decision::Reject(err)) => {
                     self.subscriptions.remove(&key);
-                    response(id, Err(err)).into_iter().collect()
+                    response(id, Err(err)).into_iter().map(Frame::Text).collect()
                 }
                 // Dropped undecided: jsonrpsee answers so.
                 None => {
                     self.subscriptions.remove(&key);
-                    error_response(id, ErrorCode::InternalError).into_iter().collect()
+                    error_response(id, ErrorCode::InternalError).into_iter().map(Frame::Text).collect()
                 }
             },
             // A subscription that ends with an error says so in a last
@@ -250,7 +271,7 @@ impl<S: PimbleApiServer> Connection<S> {
             Done::Ran { key, result: Err(e) } => match self.subscriptions.get(&key) {
                 Some(live) if live.cancel.is_some() => {
                     let payload = SubscriptionPayloadError { subscription: live.id.clone(), error: e.0 };
-                    text_of(&Notification::new(live.notification.into(), payload)).into_iter().collect()
+                    text_of(&Notification::new(live.notification.into(), payload)).into_iter().map(Frame::Text).collect()
                 }
                 _ => Vec::new(),
             },
@@ -258,7 +279,7 @@ impl<S: PimbleApiServer> Connection<S> {
         }
     }
 
-    fn notify(&mut self, (key, msg): (u64, Option<SubscriptionMessage>)) -> Vec<String> {
+    fn notify(&mut self, (key, msg): (u64, Option<SubscriptionMessage>)) -> Vec<Frame> {
         let Some(msg) = msg else {
             // The server dropped every sink, or the client unsubscribed.
             self.subscriptions.remove(&key);
@@ -266,7 +287,7 @@ impl<S: PimbleApiServer> Connection<S> {
         };
         let Some(live) = self.subscriptions.get(&key) else { return Vec::new() };
         let payload = SubscriptionPayload { subscription: live.id.clone(), result: msg.into_raw() };
-        text_of(&SubscriptionResponse::new(live.notification.into(), payload)).into_iter().collect()
+        text_of(&SubscriptionResponse::new(live.notification.into(), payload)).into_iter().map(Frame::Text).collect()
     }
 
     /// A batch of calls, answered together. Subscriptions are not taken in a
