@@ -85,16 +85,27 @@ pub fn helper_port() -> u16 {
 
 /// What a helper printed, as it prints it.
 #[derive(Clone, Default)]
-struct Output(Arc<Mutex<String>>);
+struct Output {
+    text: Arc<Mutex<String>>,
+    /// Pipes not yet read to their end.
+    open: Arc<AtomicU32>,
+}
 
 impl Output {
     fn text(&self) -> String {
-        self.0.lock().unwrap().clone()
+        self.text.lock().unwrap().clone()
+    }
+
+    /// Whether every pipe has been read to its end: after the helper exits,
+    /// then its last words are in `text`.
+    fn all_read(&self) -> bool {
+        self.open.load(Ordering::Acquire) == 0
     }
 
     /// Appends everything `pipe` yields, on a thread of its own.
     fn drain(&self, mut pipe: impl std::io::Read + Send + 'static) {
-        let into = self.0.clone();
+        let (into, open) = (self.text.clone(), self.open.clone());
+        open.fetch_add(1, Ordering::AcqRel);
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             while let Ok(n) = pipe.read(&mut buf) {
@@ -103,8 +114,18 @@ impl Output {
                 }
                 into.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
             }
+            open.fetch_sub(1, Ordering::AcqRel);
         });
     }
+}
+
+/// How a helper is watched while it starts: what it has printed so far,
+/// whether all of it has been read (asked once it has exited), and whether
+/// it says it is listening.
+struct Watch {
+    printed: Box<dyn Fn() -> String>,
+    all_read: Box<dyn Fn() -> bool>,
+    ready: Box<dyn Fn(&str) -> bool>,
 }
 
 /// Why a helper never said it was listening.
@@ -114,25 +135,30 @@ enum NotReady {
     Exited(ExitStatus, String),
 }
 
-/// Waits until `printed` (what the helper printed so far) shows it is
-/// listening, or the helper exits.
-async fn wait_ready(child: &mut Child, name: &str, printed: impl Fn() -> String, ready: impl Fn(&str) -> bool) -> Result<(), NotReady> {
+/// Waits until what the helper printed shows it is listening, or it exits.
+/// A helper that hangs is killed by its guard when the assertion unwinds.
+async fn wait_ready(child: &mut ChildGuard, name: &str, watch: &Watch) -> Result<(), NotReady> {
     let deadline = tokio::time::Instant::now() + STARTUP_LIMIT;
     loop {
-        if ready(&printed()) {
+        if (watch.ready)(&(watch.printed)()) {
             return Ok(());
         }
-        if let Some(status) = child.try_wait().expect("the helper's status can be read") {
-            // Its last words may still be in the pipe.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let text = printed();
-            let taken = text.contains("Address already in use") || text.contains("os error 10048");
+        if let Some(status) = child.0.try_wait().expect("the helper's status can be read") {
+            // Its pipes close with it; their last words are read to the end.
+            while !(watch.all_read)() {
+                assert!(tokio::time::Instant::now() < deadline, "{name} exited but its output never ended");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let text = (watch.printed)();
+            // Linux and macOS say "Address already in use"; Windows' error
+            // code is 10048 (WSAEADDRINUSE), however it is printed.
+            let taken = text.contains("Address already in use") || text.contains("10048");
             return Err(if taken { NotReady::PortTaken(text) } else { NotReady::Exited(status, text) });
         }
         assert!(
             tokio::time::Instant::now() < deadline,
             "{name} did not say it was listening within {STARTUP_LIMIT:?}; it printed:\n{}",
-            printed()
+            (watch.printed)()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -140,20 +166,15 @@ async fn wait_ready(child: &mut Child, name: &str, printed: impl Fn() -> String,
 
 /// Starts a helper until it is listening, on fresh ports after each port
 /// conflict. `start` spawns it on the ports it picks and answers the child,
-/// a reader of what it has printed, and its readiness test.
-async fn start_helper<T>(
-    name: &str,
-    mut start: impl FnMut() -> (Child, Box<dyn Fn() -> String>, Box<dyn Fn(&str) -> bool>, T),
-) -> (ChildGuard, T) {
+/// how to watch it, and what the caller keeps.
+async fn start_helper<T>(name: &str, mut start: impl FnMut() -> (Child, Watch, T)) -> (ChildGuard, T) {
     let mut conflicts = Vec::new();
     while conflicts.len() <= MAX_PORT_CONFLICTS as usize {
-        let (mut child, printed, ready, started) = start();
-        match wait_ready(&mut child, name, printed, ready).await {
-            Ok(()) => return (ChildGuard(child), started),
-            Err(NotReady::PortTaken(text)) => {
-                let _ = child.wait();
-                conflicts.push(text);
-            }
+        let (child, watch, started) = start();
+        let mut child = ChildGuard(child);
+        match wait_ready(&mut child, name, &watch).await {
+            Ok(()) => return (child, started),
+            Err(NotReady::PortTaken(text)) => conflicts.push(text),
             Err(NotReady::Exited(status, text)) => panic!("{name} exited with {status} before it was listening; it printed:\n{text}"),
         }
     }
@@ -191,7 +212,15 @@ impl RhypeDb {
             output.drain(child.stderr.take().unwrap());
             // Printed after both listeners are bound (rhypedb-server's `run`).
             let ready = format!("rhypedb binary TCP listening on 127.0.0.1:{tcp_port}");
-            (child, Box::new(move || output.text()), Box::new(move |text: &str| text.contains(&ready)), (tcp_port, data_dir))
+            let watch = Watch {
+                printed: Box::new({
+                    let output = output.clone();
+                    move || output.text()
+                }),
+                all_read: Box::new(move || output.all_read()),
+                ready: Box::new(move |text: &str| text.contains(&ready)),
+            };
+            (child, watch, (tcp_port, data_dir))
         })
         .await;
         RhypeDb { tcp_port, _child: child, _data_dir: data_dir }
@@ -223,12 +252,13 @@ impl Cloud {
             let log = log.to_path_buf();
             // Logged after it has bound the port (`pimble-cloud`'s `main`).
             let ready = format!("pimble-cloud listening on 0.0.0.0:{port}");
-            (
-                child,
-                Box::new(move || std::fs::read_to_string(&log).unwrap_or_default()),
-                Box::new(move |text: &str| text.contains(&ready)),
-                port,
-            )
+            let watch = Watch {
+                printed: Box::new(move || std::fs::read_to_string(&log).unwrap_or_default()),
+                // It writes straight to the file: all of it is there once it exits.
+                all_read: Box::new(|| true),
+                ready: Box::new(move |text: &str| text.contains(&ready)),
+            };
+            (child, watch, port)
         })
         .await;
         Cloud { port, _child: child }

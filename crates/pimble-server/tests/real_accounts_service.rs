@@ -114,7 +114,6 @@ async fn wait_children_nonempty(client: &PimbleClient, store_id: StoreId, node_i
     }
 }
 
-
 #[tokio::test]
 async fn sharing_against_the_real_accounts_service() {
     let Some(rhypedb_bin) = rhypedb_bin::find() else {
