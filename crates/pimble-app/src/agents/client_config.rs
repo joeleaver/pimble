@@ -1,10 +1,6 @@
 //! An MCP app's config file, as Pimble reads and changes it: the `mcpServers`
 //! object of a JSON file (Claude, Cursor) or the `[mcp_servers]` table of
-//! ChatGPT / Codex's `config.toml`. An entry reaches Pimble one of two ways
-//! (docs/MCP_CONTRACT.md, "One MCP for every agent", item 8): it runs
-//! `pimble-mcp` with the key in its environment (the bridge, which works
-//! whether or not Pimble runs), or it names the server's `/mcp` URL with the
-//! key as a bearer header. Pimble changes only the entries it is
+//! ChatGPT / Codex's `config.toml`. Pimble changes only the entries it is
 //! asked to, keeps the rest of the file as written, keeps the old file beside
 //! it as `.pimble-backup`, and writes the new one in one rename. A file that
 //! does not parse is left alone.
@@ -23,26 +19,22 @@ pub enum Format {
     Toml,
 }
 
-/// What Pimble reads of an entry: the command it runs or the URL it names,
-/// and the agent key in its environment or its bearer header, each missing
-/// when the entry has none.
+/// What Pimble reads of an entry: the command it runs and the agent key in
+/// its environment, either missing when the entry has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub command: Option<String>,
-    pub url: Option<String>,
     pub key: Option<String>,
 }
 
 impl Entry {
-    /// Whether the entry reaches Pimble's MCP: its command is a file named
-    /// `pimble-mcp` (or `pimble-mcp.exe`), wherever it is installed, or its
-    /// URL is `/mcp` on this computer's loopback, at any port.
+    /// Whether the entry runs Pimble's MCP server: its command is a file
+    /// named `pimble-mcp` (or `pimble-mcp.exe`), wherever it is installed.
     pub fn runs_pimble(&self) -> bool {
-        let runs = self.command.as_deref().is_some_and(|c| {
+        self.command.as_deref().is_some_and(|c| {
             let name = c.rsplit(['/', '\\']).next().unwrap_or(c);
             name == "pimble-mcp" || name.eq_ignore_ascii_case("pimble-mcp.exe")
-        });
-        runs || self.url.as_deref().is_some_and(is_pimble_url)
+        })
     }
 
     /// The agent the entry's key names, if it carries an agent key.
@@ -51,36 +43,14 @@ impl Entry {
     }
 }
 
-/// Whether `url` is Pimble's `/mcp` on loopback (`127.0.0.1`, `localhost`,
-/// `[::1]`), any port.
-fn is_pimble_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else { return false };
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split_once(']').map(|(h, _)| h).unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1") && path.trim_end_matches('/') == "mcp"
-}
-
-/// How a new entry reaches Pimble.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Via<'a> {
-    /// `pimble-mcp` at this path, the key in its environment.
-    Bridge(&'a str),
-    /// The server's `/mcp` at this URL, the key as `Authorization: Bearer`.
-    Http(&'a str),
-}
-
-/// An entry to write: how it reaches Pimble, its key, and whether it names
-/// its transport (`"type": "stdio"` or `"http"`, as the app's own tools
-/// write it in `~/.claude.json`).
+/// An entry to write: `command` with the key in its environment, and
+/// `"type": "stdio"` where the app's own tools write one (`~/.claude.json`).
 #[derive(Clone, Copy, Debug)]
 pub struct NewEntry<'a> {
     pub name: &'a str,
-    pub via: Via<'a>,
+    pub command: &'a str,
     pub key: &'a str,
-    pub typed: bool,
+    pub stdio_type: bool,
 }
 
 /// A change to one file: the entries `drop` says yes to come out, then `add`
@@ -112,24 +82,11 @@ pub fn entry_name(agent_name: &str) -> String {
 
 /// The JSON of an entry.
 pub fn entry_json(entry: &NewEntry) -> serde_json::Value {
-    let (mut json, kind) = match entry.via {
-        Via::Bridge(command) => (serde_json::json!({ "command": command, "env": { KEY_VAR: entry.key } }), "stdio"),
-        Via::Http(url) => (serde_json::json!({ "url": url, "headers": { "Authorization": bearer(entry.key) } }), "http"),
-    };
-    if entry.typed {
-        json["type"] = serde_json::json!(kind);
+    let mut json = serde_json::json!({ "command": entry.command, "env": { KEY_VAR: entry.key } });
+    if entry.stdio_type {
+        json["type"] = serde_json::json!("stdio");
     }
     json
-}
-
-/// The `Authorization` header that carries `key`.
-fn bearer(key: &str) -> String {
-    format!("Bearer {key}")
-}
-
-/// The key a bearer header carries.
-fn key_of_bearer(header: &str) -> Option<String> {
-    header.strip_prefix("Bearer ").map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
 /// The whole snippet to paste, in the file's format.
@@ -234,22 +191,16 @@ fn change_toml(path: &Path, text: Option<&str>, change: &Change) -> Result<(Stri
 }
 
 fn json_entry(value: &serde_json::Value) -> Entry {
-    let env_key = value.get("env").and_then(|e| e.get(KEY_VAR)).and_then(|k| k.as_str()).map(str::to_string);
-    let header_key = value.get("headers").and_then(|h| h.get("Authorization")).and_then(|a| a.as_str()).and_then(key_of_bearer);
     Entry {
         command: value.get("command").and_then(|c| c.as_str()).map(str::to_string),
-        url: value.get("url").and_then(|u| u.as_str()).map(str::to_string),
-        key: env_key.or(header_key),
+        key: value.get("env").and_then(|e| e.get(KEY_VAR)).and_then(|k| k.as_str()).map(str::to_string),
     }
 }
 
 fn toml_entry_of(item: &toml_edit::Item) -> Entry {
-    let env_key = item.get("env").and_then(|e| e.get(KEY_VAR)).and_then(|k| k.as_str()).map(str::to_string);
-    let header_key = item.get("http_headers").and_then(|h| h.get("Authorization")).and_then(|a| a.as_str()).and_then(key_of_bearer);
     Entry {
         command: item.get("command").and_then(|c| c.as_str()).map(str::to_string),
-        url: item.get("url").and_then(|u| u.as_str()).map(str::to_string),
-        key: env_key.or(header_key),
+        key: item.get("env").and_then(|e| e.get(KEY_VAR)).and_then(|k| k.as_str()).map(str::to_string),
     }
 }
 
@@ -260,24 +211,13 @@ fn toml_servers(doc: &mut toml_edit::Document) -> Option<&mut toml_edit::Table> 
     Some(servers)
 }
 
-/// `[mcp_servers.<name>]`: the command with the key in its `env`, or the URL
-/// with the key in `http_headers` (Codex's names, checked 2026-12-07).
+/// `[mcp_servers.<name>]` with the command and the key in its `env`.
 fn toml_entry(entry: &NewEntry) -> toml_edit::Item {
     let mut table = toml_edit::Table::new();
-    match entry.via {
-        Via::Bridge(command) => {
-            table.insert("command", toml_edit::value(command));
-            let mut env = toml_edit::Table::new();
-            env.insert(KEY_VAR, toml_edit::value(entry.key));
-            table.insert("env", toml_edit::Item::Table(env));
-        }
-        Via::Http(url) => {
-            table.insert("url", toml_edit::value(url));
-            let mut headers = toml_edit::Table::new();
-            headers.insert("Authorization", toml_edit::value(bearer(entry.key)));
-            table.insert("http_headers", toml_edit::Item::Table(headers));
-        }
-    }
+    table.insert("command", toml_edit::value(entry.command));
+    let mut env = toml_edit::Table::new();
+    env.insert(KEY_VAR, toml_edit::value(entry.key));
+    table.insert("env", toml_edit::Item::Table(env));
     toml_edit::Item::Table(table)
 }
 
@@ -354,8 +294,8 @@ pub fn backup_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn new<'a>(name: &'a str, key: &'a str, typed: bool) -> NewEntry<'a> {
-        NewEntry { name, via: Via::Bridge("/opt/pimble-mcp"), key, typed }
+    fn new<'a>(name: &'a str, key: &'a str, stdio_type: bool) -> NewEntry<'a> {
+        NewEntry { name, command: "/opt/pimble-mcp", key, stdio_type }
     }
 
     fn by_name(name: &str) -> impl Fn(&str, &Entry) -> bool + '_ {
@@ -471,59 +411,13 @@ mod tests {
 
     #[test]
     fn pimbles_own_server_is_recognised_wherever_it_is_installed() {
-        let e = |c: &str| Entry { command: Some(c.into()), ..Entry::default() };
+        let e = |c: &str| Entry { command: Some(c.into()), key: None };
         assert!(e("/home/j/.local/share/pimble/pimble-mcp").runs_pimble());
         assert!(e(r"C:\Program Files\Pimble\pimble-mcp.exe").runs_pimble());
         assert!(e("pimble-mcp").runs_pimble());
         assert!(!e("/usr/bin/pimble-mcp-proxy").runs_pimble());
         assert!(!e("npx").runs_pimble());
         assert!(!Entry::default().runs_pimble());
-
-        let u = |url: &str| Entry { url: Some(url.into()), ..Entry::default() };
-        assert!(u("http://127.0.0.1:7462/mcp").runs_pimble());
-        assert!(u("http://localhost:7473/mcp/").runs_pimble());
-        assert!(u("http://[::1]:7462/mcp").runs_pimble());
-        assert!(!u("https://127.0.0.1:7462/mcp").runs_pimble(), "Pimble's /mcp is plain http on loopback");
-        assert!(!u("http://example.com/mcp").runs_pimble());
-        assert!(!u("http://127.0.0.1.evil.example/mcp").runs_pimble());
-        assert!(!u("http://127.0.0.1:7462/other").runs_pimble());
-    }
-
-    #[test]
-    fn an_http_entry_is_written_and_read_back_in_each_format() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = |typed| NewEntry { name: "pimble-claude", via: Via::Http("http://127.0.0.1:7462/mcp"), key: "pmbl_agent_k", typed };
-        let drop = by_name("pimble-claude");
-
-        // Claude Code's `~/.claude.json`: typed.
-        let json = dir.path().join(".claude.json");
-        apply(&json, Format::Json, &Change { drop: &drop, add: Some(entry(true)) }).unwrap();
-        let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
-        let written = &config["mcpServers"]["pimble-claude"];
-        assert_eq!(written["type"], "http");
-        assert_eq!(written["url"], "http://127.0.0.1:7462/mcp");
-        assert_eq!(written["headers"]["Authorization"], "Bearer pmbl_agent_k");
-        assert!(written.get("command").is_none() && written.get("env").is_none());
-
-        // Codex's `config.toml`.
-        let toml = dir.path().join("config.toml");
-        apply(&toml, Format::Toml, &Change { drop: &drop, add: Some(entry(false)) }).unwrap();
-        let text = std::fs::read_to_string(&toml).unwrap();
-        assert!(text.contains("url = \"http://127.0.0.1:7462/mcp\""), "{text}");
-        assert!(text.contains("Authorization = \"Bearer pmbl_agent_k\""), "{text}");
-
-        for (path, format) in [(&json, Format::Json), (&toml, Format::Toml)] {
-            let read = read_entries(path, format).unwrap();
-            let (_, e) = read.iter().find(|(n, _)| n == "pimble-claude").expect("the entry reads back");
-            assert!(e.runs_pimble(), "{path:?}");
-            assert_eq!(e.key.as_deref(), Some("pmbl_agent_k"), "the key is found in the header");
-        }
-
-        // Adding the bridge in its place takes the URL out.
-        apply(&json, Format::Json, &Change { drop: &drop, add: Some(new("pimble-claude", "pmbl_agent_k", true)) }).unwrap();
-        let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
-        assert!(config["mcpServers"]["pimble-claude"].get("url").is_none());
-        assert_eq!(config["mcpServers"]["pimble-claude"]["type"], "stdio");
     }
 
     #[test]

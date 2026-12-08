@@ -20,28 +20,10 @@ PIMBLE_APP_ADDR=127.0.0.1:7474 XDG_CONFIG_HOME=$M/env/config XDG_DATA_HOME=$M/en
   python3 scripts/mcp/drive.py target/release/pimble-mcp scripts/mcp/tools.json
 ```
 
-Since agents (docs/AGENTS_CONTRACT.md) `pimble-mcp` needs `PIMBLE_AGENT_KEY`. With a key
-it is a bridge to the server's `/mcp` (docs/MCP_CONTRACT.md, "One MCP for every agent"),
-which only a server the app or `pimble-mcp` runs serves (a `pimble-cli server` answers
-404, and the bridge says so). So start the scratch app first with the same environment
-(`PIMBLE_APP_ADDR=127.0.0.1:7474 ... target/release/pimble`), make a scratch agent with
-`PIMBLE_SERVER=ws://127.0.0.1:7474 pimble-cli create-agent "Walk Agent" <store id>=editor`,
-and pass its key in the environment. `PIMBLE_SERVER` set for `pimble-mcp` itself skips the
-bridge and serves the tools from the process, against that server (`pimble-cli server`
-included), as before.
-
-Over HTTP without the bridge, with the scratch app running:
-
-```bash
-claude mcp add --transport http --scope user pimble-walk http://127.0.0.1:7474/mcp \
-  --header "Authorization: Bearer <the agent's key>"
-```
-
-or by hand, `curl -s http://127.0.0.1:7474/mcp -H "Authorization: Bearer <key>" -H
-'content-type: application/json' -H 'accept: application/json, text/event-stream' -d
-'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'`.
-The edge answers 401 without an agent's key, 403 with any `Origin`, 421 for a `Host`
-that is not loopback. Images a
+Since agents (docs/AGENTS_CONTRACT.md) `pimble-mcp` needs `PIMBLE_AGENT_KEY`: start a
+`pimble-cli server --addr 127.0.0.1:7474 --open $M/env/family.pimble` with the same
+environment, make a scratch agent with `PIMBLE_SERVER=ws://127.0.0.1:7474 pimble-cli
+create-agent "Walk Agent" <store id>=editor`, and pass its key in the environment. Images a
 tool answers (`render_canvas`) are saved beside the steps file as `<steps>.image-<n>.png`.
 
 `tools.json` walks every tool on the family store copy (stderr lands in

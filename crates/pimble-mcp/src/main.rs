@@ -1,10 +1,5 @@
-//! `pimble-mcp`: Pimble's MCP over stdio (docs/MCP_CONTRACT.md).
-//!
-//! With an agent's key it is a pipe to the `/mcp` endpoint of the Pimble
-//! server on this computer, joining that server or starting it (and serving
-//! every agent's HTTP sessions from this process while it runs it). Without a
-//! key, or with `PIMBLE_SERVER` naming another server, it serves the tools
-//! itself over a connection to that server.
+//! `pimble-mcp`: an MCP server over stdio through which an LLM reads, searches
+//! and writes the stores open on this computer (docs/MCP_CONTRACT.md).
 //!
 //! stdout carries the protocol and nothing else: every log line goes to stderr.
 
@@ -12,9 +7,12 @@
 // pipes it hands over still carry the protocol.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod connection;
+mod sheets;
+mod tools;
+
 use std::sync::Arc;
 
-use pimble_mcp::{bridge, connection, http, tools};
 use rmcp::ServiceExt;
 
 #[tokio::main]
@@ -33,26 +31,13 @@ async fn main() {
     // Large canvases are decoded and copied per call; hand freed room back.
     pimble_server::memory::spawn_memory_trimmer(std::time::Duration::from_secs(5));
 
-    match connection::agent_key().filter(|_| std::env::var_os("PIMBLE_SERVER").is_none()) {
-        Some(key) => {
-            // A server this process starts serves every agent's `/mcp`.
-            pimble_server::local::set_mcp_endpoint(http::endpoint());
-            bridge::run(key).await;
-        }
-        None => serve_directly().await,
-    }
-    pimble_server::diagnostics::quit();
-}
-
-/// The tools served from this process over its own connection: to the server
-/// `PIMBLE_SERVER` names, or, with no agent key, answering every call with
-/// how to set one up.
-async fn serve_directly() {
     let conn = Arc::new(connection::Connection::new());
-    // Connect at once, so the first tool call does not wait.
+    // Connect (or start the server) at once, so the first tool call does not wait
+    // for the search model to warm up.
     if let Err(e) = conn.client().await {
         tracing::warn!("{e}");
     }
+
     let served = tools::Pimble::new(conn.clone()).serve(rmcp::transport::stdio()).await;
     match served {
         Ok(service) => {
@@ -63,4 +48,5 @@ async fn serve_directly() {
         Err(e) => tracing::error!("the MCP session could not start: {e}"),
     }
     conn.shut_down().await;
+    pimble_server::diagnostics::quit();
 }

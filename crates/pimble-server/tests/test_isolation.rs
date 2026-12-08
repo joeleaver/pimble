@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 /// and the definitions themselves.
 const PRODUCTION: &[&str] = &[
     "pimble-server/src/server.rs",
-    "pimble-server/src/server_config.rs",
     "pimble-server/src/handler.rs",
     "pimble-server/src/local.rs",
     "pimble-server/src/relay_face.rs",
@@ -84,19 +83,6 @@ fn config_literals(source: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// Whether `code` calls `call` itself, not a longer name ending in it
-/// (`StreamableHttpServerConfig::default()` is rmcp's, not `ServerConfig`'s).
-fn calls(code: &str, call: &str) -> bool {
-    code.match_indices(call).any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-}
-
-#[test]
-fn a_longer_name_is_not_the_call() {
-    assert!(calls("let c = ServerConfig::default();", "ServerConfig::default()"));
-    assert!(calls("x(pimble_server::ServerConfig::default())", "ServerConfig::default()"));
-    assert!(!calls("let c = StreamableHttpServerConfig::default();", "ServerConfig::default()"));
-}
-
 #[test]
 fn no_test_server_uses_the_real_config_or_data_directories() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the crates directory").to_path_buf();
@@ -126,7 +112,7 @@ fn no_test_server_uses_the_real_config_or_data_directories() {
         for (n, text) in source.lines().enumerate() {
             let code = text.split("//").next().unwrap_or("");
             for call in REFUSED_CALLS {
-                if calls(code, call) {
+                if code.contains(call) {
                     offences.push(format!("{rel}:{}: `{call}` uses the real config and data directories; use the `in_dir` constructors", n + 1));
                 }
             }
