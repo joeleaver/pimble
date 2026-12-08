@@ -228,7 +228,9 @@ pub struct AgentRegistry {
     disk: pimble_host::Disk,
     path: PathBuf,
     agents: RwLock<Vec<AgentRecord>>,
-    /// Ticks when an agent is removed (`AgentConnection::until_not_current`).
+    /// Ticks on every change to which keys open which agent (today only a
+    /// removal; anything that replaces a key must tick too), so a held
+    /// connection hears it at once (`AgentConnection::until_not_current`).
     changed: tokio::sync::watch::Sender<()>,
 }
 

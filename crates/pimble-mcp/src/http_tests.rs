@@ -213,18 +213,15 @@ async fn agents_never_share_an_api_and_sessions_of_one_do() {
 }
 
 #[tokio::test]
-async fn removing_an_agent_ends_its_sessions_and_drops_its_documents() {
+async fn a_removed_agents_next_call_is_refused() {
     let f = fixture().await;
     let (id, key) = f.agent("Claude", f.project, AgentRole::Editor).await;
     let mcp = client(&f.url(), &key, true).await.unwrap();
     call(&mcp, "get_node", serde_json::json!({ "node": f.project.to_string() })).await.unwrap();
-    let api = f.hosts.api_of(id).expect("the agent is held");
 
     f.service.remove_agent(&id.to_string()).await.unwrap();
     let after = call(&mcp, "get_node", serde_json::json!({ "node": f.project.to_string() })).await;
     assert!(after.is_err(), "a removed agent's next call is refused: {after:?}");
-    wait_until(|| f.hosts.agent_ids().is_empty()).await;
-    wait_until(|| api.upgrade().is_none()).await;
     mcp.cancel().await.ok();
 }
 
@@ -302,7 +299,7 @@ async fn a_server_handing_over_ends_every_agents_sessions() {
 }
 
 #[tokio::test]
-async fn a_removed_agent_is_dropped_without_waiting_for_a_sweep() {
+async fn removing_an_agent_ends_its_sessions_and_drops_its_documents() {
     let f = fixture().await;
     let (id, key) = f.agent("Claude", f.project, AgentRole::Editor).await;
     let mcp = client(&f.url(), &key, true).await.unwrap();
