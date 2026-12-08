@@ -74,6 +74,18 @@ impl AgentConnection {
     pub fn is_current(&self, key: &str) -> bool {
         self.registry.connect(key).is_some_and(|c| c.id == self.id)
     }
+
+    /// Resolves once `key` no longer opens this agent: at once when it does
+    /// not now, else when the registry changes so that it does not.
+    pub async fn until_not_current(&self, key: &str) {
+        let mut changes = self.registry.changed.subscribe();
+        while self.is_current(key) {
+            // The registry, and so its sender, lives as long as `self` does.
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 /// One agent as saved.
@@ -216,6 +228,10 @@ pub struct AgentRegistry {
     disk: pimble_host::Disk,
     path: PathBuf,
     agents: RwLock<Vec<AgentRecord>>,
+    /// Ticks on every change to which keys open which agent (today only a
+    /// removal; anything that replaces a key must tick too), so a held
+    /// connection hears it at once (`AgentConnection::until_not_current`).
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 impl AgentRegistry {
@@ -234,7 +250,7 @@ impl AgentRegistry {
                 Vec::new()
             }
         };
-        Self { disk: disk.clone(), path, agents: RwLock::new(agents) }
+        Self { disk: disk.clone(), path, agents: RwLock::new(agents), changed: tokio::sync::watch::Sender::new(()) }
     }
 
     /// The connection `key` opens, when it is a current agent's key.
@@ -333,6 +349,8 @@ impl AgentRegistry {
             agents.len() != before
         };
         if removed {
+            // Whoever holds its connection hears at once, before the save.
+            self.changed.send_replace(());
             self.save().await?;
         }
         Ok(removed)
@@ -353,6 +371,27 @@ mod tests {
 
     fn store() -> StoreId {
         StoreId::new()
+    }
+
+    #[tokio::test]
+    async fn a_connection_hears_its_agent_removed_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = std::sync::Arc::new(AgentRegistry::load(&pimble_host::Disk::default(), dir.path().join("agents.json")).await);
+        let (info, key) = reg.create("Claude", vec![]).await.unwrap();
+        let (other, _) = reg.create("Other", vec![]).await.unwrap();
+        let connection = reg.connect(&key).expect("the key opens its agent");
+        let waiting = tokio::spawn({
+            let (connection, key) = (connection.clone(), key.clone());
+            async move { connection.until_not_current(&key).await }
+        });
+        // Another agent's removal is not this one's.
+        reg.remove(&other.id).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "still current");
+        reg.remove(&info.id).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.expect("heard at once").unwrap();
+        // Asked after the fact, it answers at once.
+        tokio::time::timeout(std::time::Duration::from_secs(5), connection.until_not_current(&key)).await.expect("not current");
     }
 
     #[tokio::test]

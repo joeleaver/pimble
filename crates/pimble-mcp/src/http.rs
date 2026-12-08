@@ -11,6 +11,7 @@
 //! grants reached). Each MCP session is its own handler over that.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use pimble_api::{ApiError, Pimble as Api};
 use pimble_client::PimbleClient;
 use pimble_core::AuthMethod;
 use pimble_server::agents::AgentConnection;
-use pimble_server::mcp_http::McpEndpoint;
+use pimble_server::mcp_http::{McpEndpoint, ServerAddr};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio_util::sync::CancellationToken;
@@ -38,7 +39,7 @@ pub const SESSIONS_PER_AGENT: usize = 64;
 const SESSION_IDLE: Duration = Duration::from_secs(60 * 60);
 /// An agent's API (its documents) is dropped this long after its last session.
 const AGENT_IDLE: Duration = Duration::from_secs(10 * 60);
-/// How often idle and removed agents are looked for.
+/// How often idle agents are looked for.
 const REAP_EVERY: Duration = Duration::from_secs(60);
 /// The largest request body a tool call may carry (a whole note's Markdown, an
 /// SVG to import).
@@ -50,9 +51,12 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 pub struct Lease(Arc<AtomicUsize>);
 
 impl Lease {
-    fn take(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::SeqCst);
-        Self(count.clone())
+    /// A lease when the agent holds fewer than [`SESSIONS_PER_AGENT`]: the
+    /// check and the count are one step, so sessions opening together never
+    /// pass the limit.
+    fn admit(count: &Arc<AtomicUsize>) -> Option<Self> {
+        count.try_update(Ordering::SeqCst, Ordering::SeqCst, |held| (held < SESSIONS_PER_AGENT).then_some(held + 1)).ok()?;
+        Some(Self(count.clone()))
     }
 }
 
@@ -66,7 +70,6 @@ impl Drop for Lease {
 /// that makes a handler per session over them.
 struct AgentHost {
     key: String,
-    connection: AgentConnection,
     shared: AgentShared,
     service: StreamableHttpService<Pimble, LocalSessionManager>,
     /// The sessions themselves, closed when the agent is dropped.
@@ -111,12 +114,15 @@ impl Hosts {
         });
         let connection = request.extensions().get::<AgentConnection>().cloned();
         let key = pimble_server::auth::extract_credential(&request);
-        let authority = request.headers().get(http::header::HOST).and_then(|h| h.to_str().ok()).map(str::to_string);
-        let (Some(connection), Some(key), Some(authority)) = (connection, key, authority) else {
+        // Where this server is bound, never the request's `Host`: that names
+        // loopback but any port, and would choose where every later call of
+        // this agent, its key with it, goes.
+        let server = request.extensions().get::<ServerAddr>().copied();
+        let (Some(connection), Some(key), Some(ServerAddr(server))) = (connection, key, server) else {
             // The edge sends nothing else here; say so rather than guess.
             return text(http::StatusCode::UNAUTHORIZED, pimble_server::mcp_http::NEEDS_AGENT_KEY);
         };
-        let host = self.host_for(connection, key, &authority);
+        let host = self.host_for(connection, key, server);
         *host.idle_since.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut service = host.service.clone();
         match service.call(request).await {
@@ -127,7 +133,7 @@ impl Hosts {
 
     /// The host of the agent `connection` names, made when it has none or its
     /// key changed (a replaced key starts afresh).
-    fn host_for(&self, connection: AgentConnection, key: String, authority: &str) -> Arc<AgentHost> {
+    fn host_for(self: &Arc<Self>, connection: AgentConnection, key: String, server: SocketAddr) -> Arc<AgentHost> {
         let mut agents = self.agents.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(host) = agents.get(&connection.id()) {
             if host.key == key {
@@ -135,9 +141,33 @@ impl Hosts {
             }
             host.end();
         }
-        let host = Arc::new(AgentHost::new(connection.clone(), key, format!("ws://{authority}")));
+        let host = Arc::new(AgentHost::new(connection.clone(), key.clone(), format!("ws://{server}")));
         agents.insert(connection.id(), host.clone());
+        // Dropped the moment its key stops working (the agent removed or its
+        // key replaced), not at the next sweep.
+        let (hosts, stop) = (Arc::downgrade(self), host.stop.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                () = connection.until_not_current(&key) => {
+                    if let Some(hosts) = hosts.upgrade() {
+                        hosts.drop_agent(connection.id(), &key);
+                    }
+                }
+                () = stop.cancelled() => {}
+            }
+        });
         host
+    }
+
+    /// Drop agent `id`'s host, when it is still the one `key` opened.
+    fn drop_agent(&self, id: Uuid, key: &str) {
+        let mut agents = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+        if agents.get(&id).is_some_and(|host| host.key == key) {
+            tracing::info!("agent {id} was removed or its key replaced; its MCP sessions end");
+            if let Some(host) = agents.remove(&id) {
+                host.end();
+            }
+        }
     }
 
     /// The server stopped: end every agent's sessions and drop its documents.
@@ -158,15 +188,13 @@ impl Hosts {
         self.agents.lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|h| Arc::downgrade(&h.shared.api))
     }
 
-    /// Drop agents whose key stopped working at once, and agents with no
-    /// session after `idle` (`now` is when the sweep runs).
+    /// Drop agents with no session after `idle` (`now` is when the sweep
+    /// runs). An agent whose key stopped working is dropped already
+    /// (`host_for`).
     fn sweep(&self, now: Instant, idle: Duration) {
         let mut agents = self.agents.lock().unwrap_or_else(|e| e.into_inner());
-        agents.retain(|id, host| {
-            let keep = if !host.connection.is_current(&host.key) {
-                tracing::info!("agent {id} was removed or its key replaced; its MCP sessions end");
-                false
-            } else if host.sessions.load(Ordering::SeqCst) > 0 {
+        agents.retain(|_, host| {
+            let keep = if host.sessions.load(Ordering::SeqCst) > 0 {
                 *host.idle_since.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 true
             } else {
@@ -205,12 +233,12 @@ impl AgentHost {
         let factory = {
             let (shared, sessions) = (shared.clone(), sessions.clone());
             move || {
-                if sessions.load(Ordering::SeqCst) >= SESSIONS_PER_AGENT {
+                let Some(lease) = Lease::admit(&sessions) else {
                     return Err(std::io::Error::other(format!(
                         "This agent has {SESSIONS_PER_AGENT} MCP sessions open already; close a chat and try again."
                     )));
-                }
-                Ok(Pimble::serving(shared.clone(), Some(Lease::take(&sessions))))
+                };
+                Ok(Pimble::serving(shared.clone(), Some(lease)))
             }
         };
         let mut sessions_manager = LocalSessionManager::default();
@@ -221,7 +249,7 @@ impl AgentHost {
             .enforce_origin_validation();
         let session_manager = Arc::new(sessions_manager);
         let service = StreamableHttpService::new(factory, session_manager.clone(), config);
-        Self { key, connection, shared, service, session_manager, sessions, idle_since: Mutex::new(None), stop }
+        Self { key, shared, service, session_manager, sessions, idle_since: Mutex::new(None), stop }
     }
 
     /// End every session of this agent: each handler, and the API it holds,

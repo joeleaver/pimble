@@ -161,13 +161,14 @@ impl PimbleServer {
         // (docs/IMAGES_CONTRACT.md, "The binary blob path"): a request
         // reaches it only once the edge has let it through.
         let serving = crate::ws_session::Serving::new();
+        let bound = Arc::new(std::sync::OnceLock::new());
         let http_middleware = tower::ServiceBuilder::new()
             .layer(crate::mcp_http::LoopbackHostLayer::new(app_own))
             .layer(
                 crate::auth::AuthLayer::new(self.config.auth_token.clone(), jwt, self.config.allowed_origins.clone())
                     .with_agents(agents.clone()),
             )
-            .layer(crate::mcp_http::McpRouteLayer::new(self.config.mcp.clone().filter(|_| app_own)))
+            .layer(crate::mcp_http::McpRouteLayer::new(self.config.mcp.clone().filter(|_| app_own), bound.clone()))
             .layer(crate::ws_session::FramesLayer::new(Arc::clone(&serving)));
 
         let server = Server::builder()
@@ -185,6 +186,8 @@ impl PimbleServer {
         // port, used by tests) resolve to something `addr()` can report.
         let local_addr = server.local_addr().map_err(|e| crate::ServerError::Server(e.to_string()))?;
         self.local_addr = Some(local_addr);
+        // What `/mcp` dials to reach this server (`mcp_http::ServerAddr`).
+        let _ = bound.set(local_addr);
 
         let handler = self.make_handler(agents, jwt_configured, true);
         // The keystore is read before the first call, as it always was.
