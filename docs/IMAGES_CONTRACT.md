@@ -51,8 +51,9 @@ co-editable.
 
 `<store>/blobs/<blob id>`: a header (magic `PIMG`, version, MIME type, byte length,
 SHA-256 of the image) followed by the image bytes. Written to a temp name and renamed, so a
-blob is either whole or absent. The header's hash is checked on every read; a mismatch is
-an absent blob plus a log line.
+blob is either whole or absent. Every read checks the header and the file's length; the
+hash is checked by every read of a whole blob and once per chunked fetch (the read at
+offset 0, "Ranged reads" below). A mismatch is an absent blob plus a log line.
 
 What a node references is derived from its content, like its links:
 `NodeDoc::blob_refs() -> Vec<BlobRef>` (and `blob_refs_of(bytes)`), reading every `image`
@@ -128,9 +129,25 @@ in the server's writer before PR #10 (docs/EFFICIENCY_STUDY.md, "binary blob pat
   connection for longer than one of them while edits wait behind it. The client knows
   the length from the first answer and assembles into one buffer of that size.
 - **Ranged reads.** `BlobStore::read_chunk` reads the header and only the bytes asked
-  for. The hash is still checked on every fetch: the read at offset 0 hashes the file
-  in 1 MiB pieces before answering (never holding it whole), and a file that fails is an
-  absent blob, as before. A later chunk reads only its range.
+  for. The hash is checked once per fetch: the read at offset 0 hashes the file in 1 MiB
+  pieces before answering (never holding it whole), and a file that fails is an absent
+  blob, as before. A later chunk reads only its range and checks only the header and the
+  file's length, since hashing again would hash a 20 MiB picture once per chunk; its
+  bytes are the ones that hashed, because a fetch starts at offset 0 and continues where
+  the last chunk stopped, and a named blob's file never changes. A caller that starts
+  past 0 gets bytes checked for their length alone.
+- **The limit on a message.** A WebSocket connection is held to `MAX_MESSAGE_BYTES` a
+  JSON-RPC message by the session (`pimble_rpc::message_limit`), as jsonrpsee held it: a
+  request over it is answered "Request is too big" (`-32007`) and an answer over it is
+  replaced with "Response is too big" (`-32008`), each naming the call's own id, so the
+  call fails and the connection stays (docs/DRAWING_CONTRACT.md "Large canvases"). The
+  client refuses to send a request over it with the same answer, and the socket itself
+  reads up to 64 MiB more, so a message just over the limit reaches the session to be
+  answered. A notification over it ends its subscription with `-32008`. Each connection
+  has at most 256 calls and blob frames in flight; past that the session stops reading
+  it until one is answered. A blob frame whose header names no request is answered with
+  "Invalid request" and a null id, never left waiting. The in-process channel and a
+  worker's port have no limit on a message, as before the session.
 - **The JSON methods stay.** `getBlob`/`putBlob` keep their shape and are answered
   through the same ranged read, so older clients notice nothing; a current client uses
   them only towards a peer that does not read frames (an older server or worker, the

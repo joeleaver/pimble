@@ -326,8 +326,9 @@ impl PimbleServer {
     /// whose answers and notifications go to `send` (which says `false` once
     /// the other side has gone), every call carrying `ext`: what a transport
     /// other than the in-process channel feeds, such as a browser worker's
-    /// `MessagePort` (crates/pimble-worker). Served on a task of the server's
-    /// runtime until either side ends; `false` before the server has started.
+    /// `MessagePort` (crates/pimble-worker), with the session's
+    /// `Limits::LOCAL`. Served on a task of the server's runtime until
+    /// either side ends; `false` before the server has started.
     pub fn serve_connection<I, F>(&self, ext: http::Extensions, incoming: I, send: F) -> bool
     where
         I: futures::Stream<Item = pimble_rpc::Frame> + Unpin + pimble_host::runtime::MaybeSend + 'static,
@@ -336,7 +337,7 @@ impl PimbleServer {
         let Some(handler) = self.handler.clone() else { return false };
         let mut send = send;
         let send = move |frame| std::future::ready(send(frame));
-        self.config.runtime.spawn(pimble_rpc::dispatch::session::serve_with(Arc::new(handler), ext, incoming, send));
+        self.config.runtime.spawn(pimble_rpc::dispatch::session::serve_with(Arc::new(handler), ext, incoming, send, pimble_rpc::dispatch::session::Limits::LOCAL));
         true
     }
 

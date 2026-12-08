@@ -15,12 +15,20 @@
 //! [`channel`] makes an in-process connection (`PimbleClient::in_process`
 //! is its client half); a browser's worker serves a `MessagePort` and the
 //! desktop's server a WebSocket the same way, with [`serve_with`].
+//!
+//! [`Limits`] bound what one connection may ask of the server: a WebSocket
+//! (any client on the network) is held to [`crate::MAX_MESSAGE_BYTES`] a
+//! message, answered as jsonrpsee answered it
+//! ([`crate::message_limit`]), and every connection to a number of calls
+//! and blob frames in flight, past which the session stops reading until
+//! one is answered.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
 use futures::stream::{FuturesUnordered, SelectAll};
+use futures::future::Either;
 use futures::{FutureExt, Stream, StreamExt};
 use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::response::{SubscriptionPayload, SubscriptionPayloadError, SubscriptionResponse};
@@ -31,7 +39,38 @@ use tokio::sync::{mpsc, oneshot};
 use super::blobs::BlobApi;
 use super::{BoxFuture, Decision, Extensions, MethodKind, SubscriptionMessage, SubscriptionResult};
 use crate::blob_frame::Frame;
+use crate::message_limit::{answer_to_too_big, too_big_response_error};
 use crate::PimbleApiServer;
+
+/// How many calls (a batch counts as one) and blob frames one connection may
+/// have in flight before the session stops reading it: jsonrpsee's client
+/// keeps at most this many requests open (its `max_concurrent_requests`),
+/// so a Pimble client is never held back by it.
+pub const MAX_IN_FLIGHT: usize = 256;
+
+/// What one connection may ask of the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The largest text message taken or sent; `None` for no limit.
+    pub max_message_bytes: Option<usize>,
+    /// How many calls and blob frames may be in flight at once; past it the
+    /// session reads nothing more from the connection until one is
+    /// answered, so a transport that applies backpressure (a socket) slows
+    /// the client down.
+    pub max_in_flight: usize,
+}
+
+impl Limits {
+    /// A connection within the process or the browser (the in-process
+    /// channel, a worker's port): no limit on a message, as before there
+    /// was a session.
+    pub const LOCAL: Limits = Limits { max_message_bytes: None, max_in_flight: MAX_IN_FLIGHT };
+
+    /// A connection over the network (a WebSocket), from any client the
+    /// HTTP edge admitted: [`crate::MAX_MESSAGE_BYTES`] a message, as
+    /// jsonrpsee's server held it to.
+    pub const NETWORK: Limits = Limits { max_message_bytes: Some(crate::MAX_MESSAGE_BYTES as usize), max_in_flight: MAX_IN_FLIGHT };
+}
 
 /// The client's half of an in-process connection: what it writes to the
 /// server and what it reads back, frames both ways.
@@ -55,32 +94,55 @@ pub fn channel() -> (ClientEnd, ServerEnd) {
     (ClientEnd { to_server, from_server }, ServerEnd { from_client, to_client })
 }
 
-/// Serve one connection on `end` until the client drops its end. Every call
-/// carries `ext` (the connection's principal, attached by the caller).
+/// Serve one connection on `end` until the client drops its end, with
+/// [`Limits::LOCAL`]. Every call carries `ext` (the connection's principal,
+/// attached by the caller).
 pub async fn serve<S: PimbleApiServer + BlobApi>(server: Arc<S>, ext: Extensions, end: ServerEnd) {
+    serve_limited(server, ext, end, Limits::LOCAL).await
+}
+
+/// [`serve`] with `limits`.
+pub async fn serve_limited<S: PimbleApiServer + BlobApi>(server: Arc<S>, ext: Extensions, end: ServerEnd, limits: Limits) {
     let ServerEnd { from_client, to_client } = end;
     let incoming = futures::stream::unfold(from_client, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
-    serve_with(server, ext, Box::pin(incoming), move |frame| std::future::ready(to_client.send(frame).is_ok())).await
+    serve_with(server, ext, Box::pin(incoming), move |frame| std::future::ready(to_client.send(frame).is_ok()), limits).await
 }
 
 /// Serve one connection: frames from `incoming`, answers to `send` (which
 /// resolves to `false` once the client has gone). Ends when either does.
-/// Nothing more is read while a send waits, so a transport that applies
-/// backpressure (a socket) slows the connection down rather than queueing.
+/// Nothing more is read while a send waits, or while `limits.max_in_flight`
+/// calls are, so a transport that applies backpressure (a socket) slows the
+/// connection down rather than queueing.
 pub async fn serve_with<S, Fut>(
     server: Arc<S>,
     ext: Extensions,
     incoming: impl Stream<Item = Frame> + Unpin,
     mut send: impl FnMut(Frame) -> Fut,
+    limits: Limits,
 ) where
     S: PimbleApiServer + BlobApi,
     Fut: Future<Output = bool>,
 {
     let mut incoming = incoming.fuse();
-    let mut connection = Connection { server, ext, tasks: FuturesUnordered::new(), streams: SelectAll::new(), subscriptions: HashMap::new(), next_key: 0 };
+    let mut connection = Connection {
+        server,
+        ext,
+        limits,
+        in_flight: 0,
+        tasks: FuturesUnordered::new(),
+        streams: SelectAll::new(),
+        subscriptions: HashMap::new(),
+        next_key: 0,
+    };
     loop {
+        let mut next = if connection.in_flight < limits.max_in_flight.max(1) {
+            Either::Left(incoming.next())
+        } else {
+            // Read again once a call in flight has been answered.
+            Either::Right(futures::future::pending().fuse())
+        };
         let out = futures::select! {
-            frame = incoming.next() => match frame {
+            frame = next => match frame {
                 Some(Frame::Text(text)) => connection.received(&text),
                 Some(Frame::Binary(bytes)) => connection.blob(bytes),
                 None => break,
@@ -96,6 +158,24 @@ pub async fn serve_with<S, Fut>(
     }
 }
 
+/// A batch's answers as one message. Answers over `limit` together are each
+/// replaced with jsonrpsee's "The batch response was too large", naming
+/// its own id, so every call of the batch fails rather than the connection.
+fn batch_answer(answers: Vec<(Id<'static>, String)>, limit: Option<usize>) -> Option<String> {
+    if answers.is_empty() {
+        return None;
+    }
+    let joined = |texts: Vec<String>| format!("[{}]", texts.join(","));
+    let len: usize = answers.iter().map(|(_, text)| text.len() + 1).sum::<usize>() + 1;
+    match limit {
+        Some(limit) if len > limit => {
+            let error = jsonrpsee::types::error::reject_too_big_batch_response(limit);
+            Some(joined(answers.into_iter().filter_map(|(id, _)| response(id, Err(error.clone()))).collect()))
+        }
+        _ => Some(joined(answers.into_iter().map(|(_, text)| text).collect())),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 type BoxStream<T> = futures::stream::BoxStream<'static, T>;
 #[cfg(target_arch = "wasm32")]
@@ -103,10 +183,10 @@ type BoxStream<T> = futures::stream::LocalBoxStream<'static, T>;
 
 /// What one of a connection's futures finished with.
 enum Done {
-    /// Text to send (a call's or a batch's answer).
+    /// Text to send (a call's or a batch's answer); counted in flight.
     Text(Option<String>),
-    /// A blob frame's answer.
-    Binary(Option<Vec<u8>>),
+    /// A blob frame's answer; counted in flight.
+    Answer(Frame),
     /// A subscribe method's decision.
     Decided { key: u64, id: Id<'static>, decision: Option<Decision>, messages: mpsc::Receiver<SubscriptionMessage> },
     /// A subscribe method finished.
@@ -125,6 +205,9 @@ struct Live {
 struct Connection<S> {
     server: Arc<S>,
     ext: Extensions,
+    limits: Limits,
+    /// Calls and blob frames pushed to `tasks` and not answered yet.
+    in_flight: usize,
     tasks: FuturesUnordered<BoxFuture<'static, Done>>,
     streams: SelectAll<BoxStream<(u64, Option<SubscriptionMessage>)>>,
     /// Subscriptions by key (from the subscribe call; accepted once `cancel`
@@ -145,19 +228,39 @@ fn response(id: Id<'_>, answer: Result<Box<RawValue>, ErrorObjectOwned>) -> Opti
     text_of(&Response::new(payload, id))
 }
 
+/// [`response`], replaced with "Response is too big" naming the same id
+/// when it is over `limit`, as jsonrpsee's server replaced it.
+fn limited_response(id: Id<'_>, answer: Result<Box<RawValue>, ErrorObjectOwned>, limit: Option<usize>) -> Option<String> {
+    let text = response(id.clone(), answer)?;
+    match limit {
+        Some(limit) if text.len() > limit => response(id, Err(too_big_response_error(limit))),
+        _ => Some(text),
+    }
+}
+
 fn error_response(id: Id<'_>, code: ErrorCode) -> Option<String> {
     response(id, Err(ErrorObject::from(code)))
 }
 
 impl<S: PimbleApiServer + BlobApi> Connection<S> {
+    /// Push a future that answers a call or a blob frame, counted in
+    /// flight until it finishes.
+    fn answering(&mut self, answer: BoxFuture<'static, Done>) {
+        self.in_flight += 1;
+        self.tasks.push(answer);
+    }
+
     /// A blob frame, answered by one of `tasks`.
     fn blob(&mut self, bytes: Vec<u8>) -> Vec<Frame> {
         let (server, ext) = (Arc::clone(&self.server), self.ext.clone());
-        self.tasks.push(Box::pin(async move { Done::Binary(super::blobs::answer(&*server, &ext, bytes).await) }));
+        self.answering(Box::pin(async move { Done::Answer(super::blobs::answer(&*server, &ext, bytes).await) }));
         Vec::new()
     }
 
     fn received(&mut self, text: &str) -> Vec<Frame> {
+        if let Some(limit) = self.limits.max_message_bytes.filter(|limit| text.len() > *limit) {
+            return answer_to_too_big(text, limit).into_iter().map(Frame::Text).collect();
+        }
         if text.trim_start().starts_with('[') {
             self.batch(text);
             return Vec::new();
@@ -186,10 +289,10 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
         if let Some(api) = super::method(&method) {
             match api.kind {
                 MethodKind::Call => {
-                    let (server, ext) = (Arc::clone(&self.server), self.ext.clone());
-                    self.tasks.push(Box::pin(async move {
+                    let (server, ext, limit) = (Arc::clone(&self.server), self.ext.clone(), self.limits.max_message_bytes);
+                    self.answering(Box::pin(async move {
                         let answer = super::call(&*server, &ext, &method, params.as_deref()).await;
-                        Done::Text(response(id, answer))
+                        Done::Text(limited_response(id, answer, limit))
                     }));
                 }
                 MethodKind::Subscription { .. } => self.subscribe(id, &method, params),
@@ -240,8 +343,14 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
 
     fn finished(&mut self, done: Done) -> Vec<Frame> {
         match done {
-            Done::Text(text) => text.into_iter().map(Frame::Text).collect(),
-            Done::Binary(frame) => frame.into_iter().map(Frame::Binary).collect(),
+            Done::Text(text) => {
+                self.in_flight -= 1;
+                text.into_iter().map(Frame::Text).collect()
+            }
+            Done::Answer(frame) => {
+                self.in_flight -= 1;
+                vec![frame]
+            }
             Done::Decided { key, id, decision, messages } => match decision {
                 Some(Decision::Accept(reply)) => {
                     let Some(live) = self.subscriptions.get_mut(&key) else {
@@ -293,7 +402,20 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
         };
         let Some(live) = self.subscriptions.get(&key) else { return Vec::new() };
         let payload = SubscriptionPayload { subscription: live.id.clone(), result: msg.into_raw() };
-        text_of(&SubscriptionResponse::new(live.notification.into(), payload)).into_iter().map(Frame::Text).collect()
+        let Some(text) = text_of(&SubscriptionResponse::new(live.notification.into(), payload)) else { return Vec::new() };
+        match self.limits.max_message_bytes {
+            // A notification over the limit cannot be sent, and one left out
+            // would leave the client believing it has everything: the
+            // subscription ends with "Response is too big", as one that
+            // fails ends, and the client subscribes again or says so.
+            Some(limit) if text.len() > limit => {
+                let Some(live) = self.subscriptions.remove(&key) else { return Vec::new() };
+                tracing::warn!(notification = live.notification, bytes = text.len(), "a notification over the message limit ends its subscription");
+                let payload = SubscriptionPayloadError { subscription: live.id, error: too_big_response_error(limit) };
+                text_of(&Notification::new(live.notification.into(), payload)).into_iter().map(Frame::Text).collect()
+            }
+            _ => vec![Frame::Text(text)],
+        }
     }
 
     /// A batch of calls, answered together. Subscriptions are not taken in a
@@ -303,21 +425,24 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
             Ok(items) => items,
             Err(_) => {
                 let answer = error_response(Id::Null, ErrorCode::ParseError);
-                self.tasks.push(Box::pin(async move { Done::Text(answer) }));
+                self.answering(Box::pin(async move { Done::Text(answer) }));
                 return;
             }
         };
         if items.is_empty() {
             let answer = error_response(Id::Null, ErrorCode::InvalidRequest);
-            self.tasks.push(Box::pin(async move { Done::Text(answer) }));
+            self.answering(Box::pin(async move { Done::Text(answer) }));
             return;
         }
-        let mut answers: Vec<BoxFuture<'static, Option<String>>> = Vec::new();
+        let limit = self.limits.max_message_bytes;
+        // Each answer with the id it answers, so a batch whose answers
+        // together are over the limit can still answer each of them.
+        let mut answers: Vec<BoxFuture<'static, (Id<'static>, Option<String>)>> = Vec::new();
         for item in items {
             let Ok(request) = serde_json::from_str::<Request>(item.get()) else {
                 if serde_json::from_str::<Notification<Option<&RawValue>>>(item.get()).is_err() {
                     let answer = error_response(Id::Null, ErrorCode::InvalidRequest);
-                    answers.push(Box::pin(async move { answer }));
+                    answers.push(Box::pin(async move { (Id::Null, answer) }));
                 }
                 continue;
             };
@@ -329,25 +454,25 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
                     let (server, ext) = (Arc::clone(&self.server), self.ext.clone());
                     answers.push(Box::pin(async move {
                         let answer = super::call(&*server, &ext, &method, params.as_deref()).await;
-                        response(id, answer)
+                        (id.clone(), limited_response(id, answer, limit))
                     }));
                 }
                 Some(MethodKind::Subscription { .. }) => {
-                    let answer = error_response(id, ErrorCode::InvalidRequest);
-                    answers.push(Box::pin(async move { answer }));
+                    let answer = error_response(id.clone(), ErrorCode::InvalidRequest);
+                    answers.push(Box::pin(async move { (id, answer) }));
                 }
                 None => {
                     let answer = match super::unsubscribe_of(&method) {
-                        Some(api) => self.unsubscribe(id, api.name, params.as_deref()),
-                        None => error_response(id, ErrorCode::MethodNotFound),
+                        Some(api) => self.unsubscribe(id.clone(), api.name, params.as_deref()),
+                        None => error_response(id.clone(), ErrorCode::MethodNotFound),
                     };
-                    answers.push(Box::pin(async move { answer }));
+                    answers.push(Box::pin(async move { (id, answer) }));
                 }
             }
         }
-        self.tasks.push(Box::pin(async move {
-            let answers: Vec<String> = futures::future::join_all(answers).await.into_iter().flatten().collect();
-            Done::Text((!answers.is_empty()).then(|| format!("[{}]", answers.join(","))))
+        self.answering(Box::pin(async move {
+            let answers: Vec<(Id<'static>, String)> = futures::future::join_all(answers).await.into_iter().filter_map(|(id, answer)| Some((id, answer?))).collect();
+            Done::Text(batch_answer(answers, limit))
         }));
     }
 }

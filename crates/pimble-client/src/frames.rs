@@ -195,12 +195,36 @@ async fn timeout<T>(fut: impl std::future::Future<Output = T>) -> Option<T> {
     }
 }
 
-struct Sender(FrameTx);
+/// What jsonrpsee's client sends goes out as text, unless it is over the
+/// connection's limit on a message: then it never leaves, and the client
+/// hears the answer a server gives a request over it ("Request is too big",
+/// naming the request's id), so that call fails and the connection stays
+/// (`pimble_rpc::message_limit`).
+struct Sender {
+    out: FrameTx,
+    max_message_bytes: Option<usize>,
+    /// Where the answers to requests refused here go: to [`Receiver`].
+    refused: UnboundedSender<String>,
+}
 
 /// Text for jsonrpsee's client; blob frames go to the link on the way past.
 struct Receiver {
-    incoming: FrameStream,
+    incoming: ArrivalStream,
     link: Arc<BlobLink>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type ArrivalStream = Pin<Box<dyn Stream<Item = Arrival> + Send>>;
+#[cfg(target_arch = "wasm32")]
+type ArrivalStream = Pin<Box<dyn Stream<Item = Arrival>>>;
+
+/// What reaches the receiver.
+enum Arrival {
+    Frame(Frame),
+    /// The answer to a request refused before it was sent.
+    Refused(String),
+    /// The connection has ended.
+    End,
 }
 
 impl Drop for Receiver {
@@ -215,7 +239,16 @@ impl TransportSenderT for Sender {
     type Error = ConnectionGone;
 
     async fn send(&mut self, msg: String) -> std::result::Result<(), ConnectionGone> {
-        self.0.send(Frame::Text(msg)).map_err(|_| ConnectionGone)
+        if let Some(limit) = self.max_message_bytes.filter(|limit| msg.len() > *limit) {
+            tracing::warn!(bytes = msg.len(), limit, "a request over the message limit was not sent");
+            // A notification is never answered; a refused request is, as
+            // the server would have answered it.
+            if let Some(answer) = pimble_rpc::message_limit::answer_to_too_big(&msg, limit) {
+                self.refused.send(answer).map_err(|_| ConnectionGone)?;
+            }
+            return Ok(());
+        }
+        self.out.send(Frame::Text(msg)).map_err(|_| ConnectionGone)
     }
 }
 
@@ -227,9 +260,9 @@ impl TransportReceiverT for Receiver {
     async fn receive(&mut self) -> std::result::Result<ReceivedMessage, ConnectionGone> {
         loop {
             match self.incoming.next().await {
-                Some(Frame::Text(text)) => return Ok(ReceivedMessage::Text(text)),
-                Some(Frame::Binary(bytes)) => self.link.deliver(bytes),
-                None => {
+                Some(Arrival::Frame(Frame::Text(text)) | Arrival::Refused(text)) => return Ok(ReceivedMessage::Text(text)),
+                Some(Arrival::Frame(Frame::Binary(bytes))) => self.link.deliver(bytes),
+                Some(Arrival::End) | None => {
                     self.link.close();
                     return Err(ConnectionGone);
                 }
@@ -241,21 +274,29 @@ impl TransportReceiverT for Receiver {
 /// A client over a transport's two halves. `frames` says whether the other
 /// side reads blob frames, or that the client must ask ([`PeerFrames`]);
 /// when it does not, pictures travel as the JSON `getBlob`/`putBlob` calls.
-/// Natively it needs a tokio runtime, as every `PimbleClient` does; in a
-/// browser it runs on `spawn_local`.
-pub(crate) fn client_over(out: FrameTx, incoming: FrameStream, url: Url, frames: PeerFrames) -> PimbleClient {
+/// `max_message_bytes` is the largest request it sends (the server's limit
+/// on a WebSocket, `pimble_rpc::MAX_MESSAGE_BYTES`; none on a connection
+/// within the process or the browser). Natively it needs a tokio runtime,
+/// as every `PimbleClient` does; in a browser it runs on `spawn_local`.
+pub(crate) fn client_over(out: FrameTx, incoming: FrameStream, url: Url, frames: PeerFrames, max_message_bytes: Option<usize>) -> PimbleClient {
     let peer_reads = match frames {
         PeerFrames::Read => OnceCell::new_with(Some(true)),
         PeerFrames::Unread => OnceCell::new_with(Some(false)),
         PeerFrames::Ask => OnceCell::new(),
     };
     let link = Arc::new(BlobLink::new(out.clone(), peer_reads));
-    let receiver = Receiver { incoming, link: Arc::clone(&link) };
+    let (refused, refusals) = tokio::sync::mpsc::unbounded_channel();
+    // The connection's end ends the receiver, though the sender (which
+    // keeps `refused` open) lives on.
+    let arrivals = incoming.map(Arrival::Frame).chain(futures::stream::once(async { Arrival::End }));
+    let refusals = futures::stream::unfold(refusals, |mut rx| async move { rx.recv().await.map(|text| (Arrival::Refused(text), rx)) });
+    let receiver = Receiver { incoming: Box::pin(futures::stream::select(arrivals, refusals)), link: Arc::clone(&link) };
+    let sender = Sender { out: out.clone(), max_message_bytes, refused };
     let builder = ClientBuilder::default();
     #[cfg(not(target_arch = "wasm32"))]
-    let client = builder.build_with_tokio(Sender(out), receiver);
+    let client = builder.build_with_tokio(sender, receiver);
     #[cfg(target_arch = "wasm32")]
-    let client = builder.build_with_wasm(Sender(out), receiver);
+    let client = builder.build_with_wasm(sender, receiver);
     PimbleClient::from_parts(client, url, (frames != PeerFrames::Unread).then_some(link))
 }
 

@@ -8,10 +8,10 @@
 //! on that connection would.
 
 use jsonrpsee::types::error::ErrorCode;
-use jsonrpsee::types::ErrorObjectOwned;
+use jsonrpsee::types::{ErrorObject, ErrorObjectOwned, Id, Response, ResponsePayload};
 
 use super::Extensions;
-use crate::blob_frame::{BlobAnswer, BlobCall, BlobReply, BlobRequest, PutBlobChunk, BINARY_BLOB_CHUNK_BYTES};
+use crate::blob_frame::{BlobAnswer, BlobCall, BlobReply, BlobRequest, Frame, PutBlobChunk, BINARY_BLOB_CHUNK_BYTES};
 use crate::{GetBlobRequest, PutBlobResponse};
 
 /// Part of a picture as a server read it.
@@ -39,13 +39,22 @@ pub trait BlobApi {
     async fn write_blob(&self, ext: &Extensions, chunk: PutBlobChunk, bytes: Vec<u8>) -> Result<PutBlobResponse, ErrorObjectOwned>;
 }
 
-/// The answer to the blob frame `frame`, encoded. `None` for a frame whose
-/// header does not even name a request to answer.
-pub async fn answer<S: BlobApi + ?Sized>(server: &S, ext: &Extensions, frame: Vec<u8>) -> Option<Vec<u8>> {
-    let id = BlobRequest::id_of(&frame)?;
+/// The answer to the blob frame `frame`: a blob frame naming the request's
+/// id, or, for a frame whose header does not even name a request, JSON-RPC
+/// "Invalid request" with a null id, the answer the session gives text it
+/// cannot read. Neither is ever left unanswered. A client cannot tell whose
+/// call a null id answers (jsonrpsee's ends the connection on one, failing
+/// its calls at once rather than after their timeout); only a client that
+/// does not encode its frames as [`BlobRequest::encode`] does sends one.
+pub async fn answer<S: BlobApi + ?Sized>(server: &S, ext: &Extensions, frame: Vec<u8>) -> Frame {
+    let Some(id) = BlobRequest::id_of(&frame) else {
+        let refusal = ErrorObject::owned(ErrorCode::InvalidRequest.code(), ErrorCode::InvalidRequest.message(), Some("a blob frame that names no request"));
+        let text = serde_json::to_string(&Response::new(ResponsePayload::<()>::error(refusal), Id::Null)).expect("an error answer serializes");
+        return Frame::Text(text);
+    };
     let request = match BlobRequest::decode(frame) {
         Ok(request) => request,
-        Err(e) => return Some(BlobAnswer::error(id, ErrorCode::InvalidRequest.code(), e.to_string()).encode()),
+        Err(e) => return Frame::Binary(BlobAnswer::error(id, ErrorCode::InvalidRequest.code(), e.to_string()).encode()),
     };
     let answer = match request.call {
         BlobCall::Get(get) => match server.read_blob(ext, get, BINARY_BLOB_CHUNK_BYTES).await {
@@ -57,5 +66,5 @@ pub async fn answer<S: BlobApi + ?Sized>(server: &S, ext: &Extensions, frame: Ve
             Err(e) => BlobAnswer::error(id, e.code(), e.message()),
         },
     };
-    Some(answer.encode())
+    Frame::Binary(answer.encode())
 }

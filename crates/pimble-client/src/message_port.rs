@@ -137,6 +137,8 @@ impl PimbleClient {
             post_gone(&port);
             port.close();
         });
-        client_over(out, Box::pin(incoming), Url::parse(MESSAGE_PORT_URL).expect("a valid URL"), PeerFrames::Ask)
+        // The worker serves the port with `Limits::LOCAL`: no limit on a
+        // message.
+        client_over(out, Box::pin(incoming), Url::parse(MESSAGE_PORT_URL).expect("a valid URL"), PeerFrames::Ask, None)
     }
 }

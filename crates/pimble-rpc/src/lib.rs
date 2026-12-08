@@ -12,6 +12,7 @@ pub mod blob_frame;
 pub mod diagnostics;
 pub mod dispatch;
 pub mod error;
+pub mod message_limit;
 pub mod methods;
 pub mod notices;
 pub mod openers;

@@ -3,12 +3,14 @@
 //! subprotocol (docs/IMAGES_CONTRACT.md, "The binary blob path"); a server
 //! that takes it reads blob frames, and pictures cross as bytes. A server
 //! that does not (an older one, the relay, a proxy that drops the header)
-//! answers without a subprotocol, which tungstenite refuses, so the client
-//! connects once more without offering it and sends pictures as JSON.
+//! answers without a subprotocol, and a proxy that rewrites it answers with
+//! another; tungstenite refuses both, so the client connects once more
+//! without offering it and sends pictures as JSON.
 //!
 //! This replaces jsonrpsee's own `ws-client`, which sends and receives text
 //! only, and keeps what it did: the credential in a request header, a 10 s
-//! connect timeout, `MAX_MESSAGE_BYTES` for a message, and a refused
+//! connect timeout, a limit on a message above `MAX_MESSAGE_BYTES` (the
+//! limit itself is the session's and the client's, `pimble_rpc::message_limit`), and a refused
 //! handshake's status in the error ("status code: 401"), which
 //! `describe_connect_error` reads.
 
@@ -41,7 +43,8 @@ pub(crate) struct Opened {
 
 /// Why one attempt failed.
 enum Failed {
-    /// The server took none of the offered subprotocols.
+    /// The server took none of the offered subprotocols, or answered with
+    /// one not offered.
     NoSubprotocol,
     Other(ClientError),
 }
@@ -59,16 +62,20 @@ pub(crate) async fn open(url: &Url, headers: &[(HeaderName, HeaderValue)]) -> Re
     }
 }
 
+/// The socket reads up to the transport's limit, above any message a
+/// server sends (at most `MAX_MESSAGE_BYTES`, the session's limit).
 fn config() -> WebSocketConfig {
     let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(pimble_rpc::MAX_MESSAGE_BYTES as usize);
-    config.max_frame_size = Some(pimble_rpc::MAX_MESSAGE_BYTES as usize);
+    config.max_message_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
+    config.max_frame_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
     config
 }
 
 fn connection_error(e: WsError) -> Failed {
     match e {
-        WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(SubProtocolError::NoSubProtocol)) => Failed::NoSubprotocol,
+        WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(SubProtocolError::NoSubProtocol | SubProtocolError::InvalidSubProtocol)) => {
+            Failed::NoSubprotocol
+        }
         // jsonrpsee's wording, which `describe_connect_error` and the app's
         // messages match on.
         WsError::Http(response) => Failed::Other(ClientError::Connection(format!("Connection rejected with status code: {}", response.status().as_u16()))),
@@ -122,4 +129,20 @@ async fn attempt(url: &Url, headers: &[(HeaderName, HeaderValue)], offer: bool) 
         }
     });
     Ok(Opened { out, incoming: Box::pin(incoming), frames })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that answers without the subprotocol, or (a proxy that
+    /// rewrites it) with another, is connected to again without the offer,
+    /// and pictures go as JSON; any other failure is the connection's.
+    #[test]
+    fn a_missing_or_different_subprotocol_falls_back_to_json() {
+        let subprotocol = |e| WsError::Protocol(ProtocolError::SecWebSocketSubProtocolError(e));
+        assert!(matches!(connection_error(subprotocol(SubProtocolError::NoSubProtocol)), Failed::NoSubprotocol));
+        assert!(matches!(connection_error(subprotocol(SubProtocolError::InvalidSubProtocol)), Failed::NoSubprotocol));
+        assert!(matches!(connection_error(WsError::ConnectionClosed), Failed::Other(_)));
+    }
 }

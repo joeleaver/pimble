@@ -8,7 +8,7 @@
 //! older worker), the first picture asks with `BLOB_FRAMES_METHOD`, and an
 //! older server's "method not found" keeps this connection on JSON.
 
-use pimble_core::{BlobId, BlobUrl, NodeId, StoreId};
+use pimble_core::{BlobId, BlobUrl, NodeId, StoreId, IMAGE_TOO_LARGE, MAX_IMAGE_BYTES};
 use pimble_rpc::blob_frame::{BlobCall, BlobReply, PutBlobChunk};
 use jsonrpsee::core::client::ClientT;
 use pimble_rpc::{
@@ -144,18 +144,24 @@ impl PimbleClient {
                 Some(link) => get_frame(link, request).await?,
                 None => self.get_json(request).await?,
             };
+            // No picture is larger than a store keeps, so a larger total is
+            // a broken server, and room is never made for it.
+            if read.total > MAX_IMAGE_BYTES {
+                return Err(ClientError::Rpc(format!("The server sent a picture of {} bytes; {IMAGE_TOO_LARGE}", read.total)));
+            }
             // A blob never changes, so the chunks of one are always chunks
             // of the same bytes; an answer that does not continue where the
             // last one stopped is a broken server, not a new version.
-            if read.offset != bytes.len() as u64 || read.bytes.is_empty() || bytes.len() + read.bytes.len() > read.total as usize {
+            if read.offset != bytes.len() as u64 || read.bytes.is_empty() || (bytes.len() + read.bytes.len()) as u64 > read.total {
                 return Err(ClientError::Rpc("The server sent this picture out of order.".to_string()));
             }
             if bytes.is_empty() && read.bytes.len() as u64 == read.total {
                 // The whole picture in one answer: its buffer is the result.
                 return Ok((read.mime, read.bytes));
             }
-            // Room for the whole picture at once, rather than the doubling
-            // that would leave up to twice its size allocated.
+            // Room for the whole picture at once (at most `MAX_IMAGE_BYTES`,
+            // checked above), rather than the doubling that would leave up
+            // to twice its size allocated.
             if bytes.is_empty() {
                 bytes.reserve_exact(read.total as usize);
             }

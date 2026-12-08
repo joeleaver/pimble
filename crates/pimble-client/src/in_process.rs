@@ -23,7 +23,7 @@ impl PimbleClient {
     pub fn in_process(end: ClientEnd) -> Self {
         let ClientEnd { to_server, from_server } = end;
         let incoming = futures::stream::unfold(from_server, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
-        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Read)
+        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Read, None)
     }
 
     /// A client over the same channels to a session that may be of another
@@ -35,6 +35,18 @@ impl PimbleClient {
     pub fn over_bridge(end: ClientEnd) -> Self {
         let ClientEnd { to_server, from_server } = end;
         let incoming = futures::stream::unfold(from_server, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
-        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Ask)
+        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Ask, None)
+    }
+
+    /// [`PimbleClient::in_process`] holding itself to `max_message_bytes` a
+    /// request, as a client of a server on the network holds itself to
+    /// `pimble_rpc::MAX_MESSAGE_BYTES`: a request over it is not sent, and
+    /// its call fails with "Request is too big" (`-32007`) while the
+    /// connection stays. For a session served with the same limit
+    /// (`session::serve_limited`), such as a test of the limit's answers.
+    pub fn in_process_limited(end: ClientEnd, max_message_bytes: usize) -> Self {
+        let ClientEnd { to_server, from_server } = end;
+        let incoming = futures::stream::unfold(from_server, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
+        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Read, Some(max_message_bytes))
     }
 }

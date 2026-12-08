@@ -12,10 +12,13 @@ use std::time::Duration;
 
 use common::start_local_server;
 use pimble_client::PimbleClient;
-use pimble_core::{NodeId, StoreId};
+use std::collections::HashMap;
+
+use pimble_core::{BlobId, NodeId, StoreAccess, StoreId, StoreKind, IMAGE_TOO_LARGE, MAX_IMAGE_BYTES};
+use pimble_rpc::blob_frame::{BlobAnswer, BlobReply, BlobRequest};
 use pimble_rpc::dispatch::session::{self, ClientEnd, ServerEnd};
 use pimble_rpc::{Frame, BINARY_BLOB_CHUNK_BYTES, BLOB_FRAMES_METHOD};
-use pimble_server::{service_extensions, RpcHandler};
+use pimble_server::{service_extensions, Grant, Principal, Role, RpcHandler};
 use pimble_store::StoreManager;
 use tokio::sync::RwLock;
 
@@ -100,9 +103,14 @@ fn method_not_found(text: &str) -> Option<String> {
 /// A client whose every frame to the server is recorded on the way, made by
 /// `connect` over the channels to a `session`.
 fn watched_client(handler: RpcHandler, seen: Arc<Mutex<Seen>>, session: Session, connect: fn(ClientEnd) -> PimbleClient) -> PimbleClient {
+    watched_client_as(Arc::new(handler), service_extensions(), seen, session, connect)
+}
+
+/// [`watched_client`] whose every call carries `ext` (its principal).
+fn watched_client_as(handler: Arc<RpcHandler>, ext: jsonrpsee::Extensions, seen: Arc<Mutex<Seen>>, session: Session, connect: fn(ClientEnd) -> PimbleClient) -> PimbleClient {
     let (client_end, ServerEnd { mut from_client, to_client }) = session::channel();
     let (ClientEnd { to_server, mut from_server }, server_end) = session::channel();
-    tokio::spawn(session::serve(Arc::new(handler), service_extensions(), server_end));
+    tokio::spawn(session::serve(handler, ext, server_end));
     let answer = to_client.clone();
     tokio::spawn(async move {
         while let Some(frame) = from_client.recv().await {
@@ -221,4 +229,73 @@ async fn a_server_without_frames_still_gets_pictures_as_json() {
     let (store_id, node) = album(&client, dir.path()).await;
     round_trip(&client, store_id, node).await;
     handle.stop().unwrap();
+}
+
+/// A vault store keeps no pictures in the clear: a blob frame for one is
+/// refused with the code every plain call on it answers (`-32005`), as the
+/// JSON methods are.
+#[tokio::test]
+async fn a_vault_store_refuses_blob_frames_as_it_refuses_the_json_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let handler = Arc::new(RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new())), dir.path()));
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let client = watched_client_as(handler, service_extensions(), Arc::clone(&seen), Session::Current, PimbleClient::in_process);
+    let (vault, root) = client.create_store_with(dir.path().join("v.pimble"), "V", StoreKind::Vault, None).await.unwrap();
+
+    let put = client.put_blob(vault, root, "image/png", &png(5_000, 1)).await.expect_err("a vault store keeps no pictures");
+    let get = client.get_blob(vault, BlobId::new()).await.expect_err("nor reads one");
+    for err in [put, get] {
+        assert_eq!(err.code(), Some(-32005), "{err}");
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.blob_frames, 2, "both went as blob frames");
+    assert_eq!(seen.pictures_as_json(), 0);
+}
+
+/// A reader reads a picture as blob frames and is refused a write with the
+/// reader's sentence, as `putBlob` refuses it.
+#[tokio::test]
+async fn a_reader_reads_pictures_as_frames_and_is_refused_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let handler = Arc::new(RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new())), dir.path()));
+    let (owner_end, server_end) = session::channel();
+    tokio::spawn(session::serve(Arc::clone(&handler), service_extensions(), server_end));
+    let owner = PimbleClient::in_process(owner_end);
+    let (store_id, node) = album(&owner, dir.path()).await;
+    let picture = png(BINARY_BLOB_CHUNK_BYTES + 99, 5);
+    let url = owner.put_blob(store_id, node, "image/png", &picture).await.unwrap();
+
+    let mut ext = jsonrpsee::Extensions::new();
+    let grants = HashMap::from([(store_id, Grant::whole(Role::Reader))]);
+    ext.insert(Principal::User { sub: "reader".into(), email: "reader@example.com".into(), grants });
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let reader = watched_client_as(handler, ext, Arc::clone(&seen), Session::Current, PimbleClient::in_process);
+
+    let (_, bytes) = reader.get_blob(store_id, url.blob).await.expect("a reader reads the picture");
+    assert!(bytes == picture);
+    let refused = reader.put_blob(store_id, node, "image/png", &png(5_000, 6)).await.expect_err("a reader writes nothing");
+    assert!(refused.is_forbidden(), "{refused}");
+    assert_eq!(refused.to_string(), StoreAccess::READ_ONLY_REFUSAL);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.blob_frames, 3, "two chunks read and one put, all as blob frames");
+    assert_eq!(seen.pictures_as_json(), 0);
+}
+
+/// A server that says a picture is larger than any picture may be is
+/// refused at once: the client makes no room for it.
+#[tokio::test]
+async fn a_picture_larger_than_any_picture_is_refused_before_room_is_made() {
+    let (client_end, ServerEnd { mut from_client, to_client }) = session::channel();
+    tokio::spawn(async move {
+        while let Some(frame) = from_client.recv().await {
+            let Frame::Binary(bytes) = frame else { continue };
+            let request = BlobRequest::decode(bytes).unwrap();
+            let reply = BlobReply::Read { mime: "image/png".into(), offset: 0, total: MAX_IMAGE_BYTES * 1000 };
+            let _ = to_client.send(Frame::Binary(BlobAnswer { id: request.id, reply, payload: vec![1; 16] }.encode()));
+        }
+    });
+    let client = PimbleClient::in_process(client_end);
+    let err = tokio::time::timeout(Duration::from_secs(5), client.get_blob(StoreId::new(), BlobId::new())).await.expect("refused at once").expect_err("too large");
+    assert!(err.to_string().contains(IMAGE_TOO_LARGE), "{err}");
 }

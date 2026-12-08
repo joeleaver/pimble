@@ -24,6 +24,7 @@ use http::header::{CONNECTION, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBS
 use http::{HeaderMap, Method, StatusCode};
 use jsonrpsee::core::BoxError;
 use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse, ServerHandle};
+use pimble_rpc::dispatch::session::Limits;
 use pimble_rpc::{Frame, FRAMES_SUBPROTOCOL};
 use tokio::sync::{watch, Semaphore};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -69,10 +70,15 @@ impl Serving {
     }
 }
 
-/// How many frames sockets may be open at once: jsonrpsee's own limit on
-/// connections, which this server keeps at its default. jsonrpsee counts a
-/// connection only until its upgrade is handed over, so the sockets served
-/// here are counted here.
+/// How many frames sockets may be open at once: the same number as
+/// jsonrpsee's own limit on connections, which this server keeps at its
+/// default. jsonrpsee cannot count them with its own: it counts a TCP
+/// connection until its HTTP service is done with it, which for a socket
+/// served here is the moment the upgrade is handed over, and its count is
+/// not shared with a middleware. So they are counted here, against a limit
+/// of the same size, and each socket is held to `Limits::NETWORK` (a
+/// message's size, calls and blob frames in flight) as each of jsonrpsee's
+/// connections is to its own limits.
 const MAX_SOCKETS: usize = 100;
 
 /// Serves WebSocket upgrades that offer `pimble.frames.1`.
@@ -120,10 +126,15 @@ fn plain(status: StatusCode, body: &'static str) -> HttpResponse {
     HttpResponse::builder().status(status).body(HttpBody::from(body)).expect("a status and a static body always build")
 }
 
+/// The socket reads more than a message may be
+/// (`pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES`), so a request just
+/// over `MAX_MESSAGE_BYTES` reaches the session, which answers it with
+/// "Request is too big" ([`Limits::NETWORK`]); only a message over the
+/// transport's own limit ends the connection.
 fn config() -> WebSocketConfig {
     let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(pimble_rpc::MAX_MESSAGE_BYTES as usize);
-    config.max_frame_size = Some(pimble_rpc::MAX_MESSAGE_BYTES as usize);
+    config.max_message_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
+    config.max_frame_size = Some(pimble_rpc::message_limit::TRANSPORT_MESSAGE_BYTES);
     config
 }
 
@@ -213,14 +224,15 @@ where
                     Frame::Text(text) => Message::Text(text),
                     Frame::Binary(bytes) => Message::Binary(bytes),
                 };
-                // Calls answer one at a time, so the lock is never contended:
-                // it only lets each send own the sink while it waits.
+                // The session sends one frame at a time, so the lock is never
+                // contended: it only lets each send own the sink while it
+                // waits.
                 sink.lock().await.send(message).await.is_ok()
             }
         }
     };
     tokio::select! {
-        () = pimble_rpc::dispatch::session::serve_with(handler, ext, Box::pin(incoming), send) => {}
+        () = pimble_rpc::dispatch::session::serve_with(handler, ext, Box::pin(incoming), send, Limits::NETWORK) => {}
         () = serving.stopped() => {}
     }
     let _ = sink.lock().await.close().await;

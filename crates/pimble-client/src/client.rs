@@ -245,7 +245,11 @@ impl PimbleClient {
         }
 
         let opened = crate::websocket::open(ws_url, &headers).await?;
-        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, crate::frames::PeerFrames::known(opened.frames)))
+        // A server on the network holds every connection to its limit on a
+        // message, and so does the client, refusing a request over it as
+        // the server would (`pimble_rpc::message_limit`).
+        let limit = pimble_rpc::dispatch::session::Limits::NETWORK.max_message_bytes;
+        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, crate::frames::PeerFrames::known(opened.frames), limit))
     }
 
     /// Open the browser's `WebSocket` to `ws_url`, carrying `auth` as an
@@ -272,7 +276,11 @@ impl PimbleClient {
         };
 
         let opened = crate::websocket_web::open(&ws_url).await?;
-        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, crate::frames::PeerFrames::known(opened.frames)))
+        // A server on the network holds every connection to its limit on a
+        // message, and so does the client, refusing a request over it as
+        // the server would (`pimble_rpc::message_limit`).
+        let limit = pimble_rpc::dispatch::session::Limits::NETWORK.max_message_bytes;
+        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, crate::frames::PeerFrames::known(opened.frames), limit))
     }
 
     /// Whether the WebSocket connection is still up. False once the server

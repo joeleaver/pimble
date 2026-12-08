@@ -9,8 +9,12 @@
 //! The header is the magic `PIMG`, a version byte, the MIME type (a length
 //! byte and that many bytes), the image's length (`u64`, little-endian) and
 //! its SHA-256. A blob is written under its `.part` name and renamed, so a
-//! file named by an id is whole or absent; the hash is checked on every read,
-//! and a file that fails it is an absent blob and a line in the log.
+//! file named by an id is whole or absent. Every read checks the header and
+//! that the file is as long as the header says; the hash is checked by every
+//! read of the whole blob ([`BlobStore::get`]) and, for a picture fetched in
+//! chunks ([`BlobStore::read_chunk`]), once per fetch, by the read at offset
+//! 0, which hashes the whole file before it answers. A file that fails is an
+//! absent blob and a line in the log.
 //!
 //! A blob is never changed and never deleted while its store exists: undo,
 //! history and "Put Back" can bring a reference back. What a store's text
@@ -240,10 +244,18 @@ impl BlobStore {
     /// At most `max` bytes of the blob `id` from `offset`, reading only those
     /// bytes and the header (docs/IMAGES_CONTRACT.md "The binary blob path").
     /// `None` when the store does not hold it whole, as [`BlobStore::get`].
-    /// The hash is checked once per fetch: the read at offset 0 hashes the
-    /// file in pieces before it answers, and a file that fails is absent (and
-    /// a line in the log). An offset at or past the end is refused with a
-    /// sentence.
+    /// An offset at or past the end is refused with a sentence.
+    ///
+    /// What is checked: every read, the header and that the file is as long
+    /// as it says; the read at offset 0, also the hash of the whole image,
+    /// hashed in pieces before it answers (a file that fails is absent, and
+    /// a line in the log). A read at a later offset does not hash again,
+    /// which would hash a 20 MiB picture once per chunk. Its bytes are still
+    /// the bytes that hashed: a fetch starts at offset 0 and continues where
+    /// the last chunk stopped (`PimbleClient::get_blob`, and the JSON
+    /// `getBlob` read the same way), and a blob's file never changes once it
+    /// is named (written under `.part` and renamed). Only a caller that
+    /// starts past 0 gets bytes checked for their length alone.
     pub async fn read_chunk(&self, id: BlobId, offset: u64, max: usize) -> Result<Option<BlobChunk>> {
         let Some(header) = self.holds(id).await else { return Ok(None) };
         if offset >= header.len {
