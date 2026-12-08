@@ -12,6 +12,10 @@
 //! one client: the second finds none and writes as a new one. An identity kept
 //! after an edit whose delta did not arrive is refused by the next resume (the
 //! held document lacks what it wrote), and that edit writes as a new client.
+//! The one exception is a lost edit that only deleted: deletes do not move a
+//! client's clock, so the resume goes ahead without it. That is still safe, as
+//! no insertion of that client is missing, and the deletion stays lost as it
+//! would with a fresh client.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

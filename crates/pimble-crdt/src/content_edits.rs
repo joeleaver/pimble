@@ -17,7 +17,9 @@
 //!
 //! Resuming is refused when the bytes do not hold exactly what the parked
 //! client wrote (an edit whose delta never reached them, or a second writer with
-//! the same identity); the edit then runs as a new client, which is always safe,
+//! the same identity; a lost edit that only deleted does not move the clock, so
+//! it is not noticed, which is safe as no insertion is missing); the edit then
+//! runs as a new client, which is always safe,
 //! and parks that one. An edit that fails leaves no identity behind, so the next
 //! one starts fresh too. Nothing else differs: the delta is the one a fresh
 //! session would record, from another client id.
