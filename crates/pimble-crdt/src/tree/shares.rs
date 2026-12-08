@@ -277,7 +277,7 @@ impl Tree {
         let mut edit = TreeEdit::default();
         for (&id, doc) in ids.iter().zip(built) {
             edit.push(id, Some(doc.save()));
-            self.docs.insert(id, doc);
+            self.insert_doc(id, doc);
         }
         edit.push(new_parent, self.list_edit(new_parent, |d, txn| d.list_place(txn, place, ids[0]))?);
         Ok((Planted { root: ids[0], ids: pairs }, edit))

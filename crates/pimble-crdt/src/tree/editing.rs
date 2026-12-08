@@ -29,8 +29,8 @@ impl Tree {
             return Err(CrdtError::Serialization(format!("node {id} already exists")));
         }
         let mut edit = TreeEdit::default();
-        let doc = self.docs.entry(id).or_default();
-        let (_, update) = doc.edit(|d, txn| d.write_init(txn, node_type, title, Some(parent), now))?;
+        self.docs.entry(id).or_default();
+        let (_, update) = self.doc_edit(id, |d, txn| d.write_init(txn, node_type, title, Some(parent), now))?;
         edit.push(id, update);
         edit.push(parent, self.list_edit(parent, |d, txn| d.list_place(txn, place, id))?);
         Ok(edit)
@@ -58,7 +58,7 @@ impl Tree {
         doc.init(node_type, title, Some(parent), now)?;
         let mut edit = TreeEdit::default();
         edit.push(id, Some(doc.save()));
-        self.docs.insert(id, doc);
+        self.insert_doc(id, doc);
         edit.push(parent, self.list_edit(parent, |d, txn| d.list_place(txn, place, id))?);
         Ok(edit)
     }
@@ -78,14 +78,14 @@ impl Tree {
             return Err(CrdtError::Serialization(format!("node {id} already exists")));
         }
         let mut edit = TreeEdit::default();
-        let doc = self.docs.entry(id).or_default();
+        self.docs.entry(id).or_default();
         if let Some(bytes) = content {
-            doc.apply_update(bytes)?;
+            self.apply_update(id, bytes)?;
         }
-        let (_, update) = doc.edit(|d, txn| d.write_init_attached(txn, node_type, title, host, now))?;
+        let (_, update) = self.doc_edit(id, |d, txn| d.write_init_attached(txn, node_type, title, host, now))?;
         match content {
             // Nothing else holds any of it: the whole document is the update.
-            Some(_) => edit.push(id, Some(doc.save())),
+            Some(_) => edit.push(id, Some(self.docs[&id].save())),
             None => edit.push(id, update),
         }
         Ok(edit)
@@ -93,7 +93,7 @@ impl Tree {
 
     /// Whether `id` is a held attachment (live or tombstoned).
     pub fn is_attachment(&self, id: NodeId) -> bool {
-        self.docs.get(&id).is_some_and(|doc| doc.attached_to().is_some())
+        self.index.get(id).is_some_and(|entry| entry.attached_to().is_some())
     }
 
     /// The live attachments of `host`, oldest first (then by id): empty when
@@ -103,10 +103,10 @@ impl Tree {
             return Vec::new();
         }
         let mut out: Vec<(String, NodeId)> = self
-            .docs
+            .index
             .iter()
-            .filter(|(_, doc)| doc.attached_to() == Some(host) && doc.is_live())
-            .map(|(&id, doc)| (doc.stored_fields().map(|f| f.created_at).unwrap_or_default(), id))
+            .filter(|(_, entry)| entry.attached_to() == Some(host) && entry.is_live())
+            .map(|(&id, entry)| (entry.fields.as_ref().map(|f| f.created_at.clone()).unwrap_or_default(), id))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_string().cmp(&b.1.to_string())));
         out.into_iter().map(|(_, id)| id).collect()
@@ -116,9 +116,9 @@ impl Tree {
     /// not named).
     pub fn attachment_counts(&self) -> HashMap<NodeId, usize> {
         let mut counts: HashMap<NodeId, usize> = HashMap::new();
-        for doc in self.docs.values() {
-            if let Some(host) = doc.attached_to() {
-                if doc.is_live() && self.has_node(host) {
+        for (_, entry) in self.index.iter() {
+            if let Some(host) = entry.attached_to() {
+                if entry.is_live() && self.has_node(host) {
                     *counts.entry(host).or_default() += 1;
                 }
             }
@@ -173,7 +173,7 @@ impl Tree {
                 d.clear_left(txn, id);
             })?);
         }
-        let (_, update) = self.docs[&id].edit(|d, txn| {
+        let (_, update) = self.doc_edit(id, |d, txn| {
             d.write_parent(txn, Some(new_parent));
             d.stamp_modified(txn, now);
             Ok(())
@@ -211,7 +211,7 @@ impl Tree {
         let fields = self.require_node(id)?;
         let mut edit = TreeEdit::default();
         for member in self.collect_subtree(id, &|f| f.deleted_at.is_none()) {
-            let (_, update) = self.docs[&member].edit(|d, txn| {
+            let (_, update) = self.doc_edit(member, |d, txn| {
                 d.write_deleted(txn, Some(now));
                 if let Some(url) = became.get(&member) {
                     d.write_became(txn, url);
@@ -240,7 +240,7 @@ impl Tree {
         };
         // An attachment has no place in a list: only its tombstone goes.
         if fields.attached_to.is_some() {
-            let (_, update) = self.docs[&id].edit(|d, txn| {
+            let (_, update) = self.doc_edit(id, |d, txn| {
                 d.write_deleted(txn, None);
                 d.stamp_modified(txn, now);
                 Ok(())
@@ -262,7 +262,7 @@ impl Tree {
             })?);
         }
         for member in self.collect_subtree(id, &|f| f.deleted_at.as_deref() == Some(stamp.as_str())) {
-            let (_, update) = self.docs[&member].edit(|d, txn| {
+            let (_, update) = self.doc_edit(member, |d, txn| {
                 d.write_deleted(txn, None);
                 if member == id {
                     d.write_parent(txn, Some(parent));

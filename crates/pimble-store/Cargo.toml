@@ -46,3 +46,5 @@ async-trait = { workspace = true }
 pimble-host = { workspace = true, features = ["test-disk"] }
 # A sealed disk's key in local.rs's test of a file that does not open.
 pimble-crypto = { workspace = true }
+# `Tree::check_index` in the partial-replica tests (repair per scope root).
+pimble-crdt = { workspace = true, features = ["index-check"] }

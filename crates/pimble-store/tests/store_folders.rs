@@ -443,7 +443,7 @@ fn random_edit(store: &mut LocalStore, rng: &mut Rng, step: usize) {
         }
         2 | 3 => {
             let Some(id) = rng.pick(&live) else { return };
-            let _ = store.node_doc(id).and_then(|doc| doc.append_markdown(&format!("w{step}")).map_err(Into::into));
+            let _ = store.node_doc(id).and_then(|mut doc| doc.append_markdown(&format!("w{step}")).map_err(Into::into));
         }
         4 => {
             let (Some(id), Some(parent)) = (rng.pick(&movable), rng.pick(&live)) else { return };

@@ -80,8 +80,8 @@ impl HeldStore {
         if node.content.is_empty() {
             return;
         }
-        let merged = match self.tree.doc_mut(node.id) {
-            Some(doc) => match doc.apply_update(&node.content) {
+        let merged = match self.tree.doc(node.id) {
+            Some(_) => match self.tree.apply_update(node.id, &node.content) {
                 Ok(effect) => {
                     if effect.changed {
                         self.bump();

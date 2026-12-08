@@ -20,7 +20,7 @@ use pimble_core::metanode::{leaves_metanode_warning, parse_node_ref, Condition, 
 use pimble_core::plan::{found_refusal, lives_in, MovePlan};
 use pimble_core::{node_types, Node, NodeId, Place, StoreId};
 use pimble_core::internal::internal_kind;
-use pimble_crdt::{NodeDoc, NodeFields};
+use pimble_crdt::{HeldDoc, NodeDoc, NodeFields};
 use pimble_rpc::StoreChangeKind;
 
 use crate::matching::{compare, Key, Matcher};
@@ -300,7 +300,7 @@ impl Pimble {
                 },
             };
             scanned.push(store);
-            let judge = |addr: Addr, doc: &NodeDoc, fields: &NodeFields, node: Option<Node>, hits: &mut Vec<_>| {
+            let judge = |addr: Addr, doc: &HeldDoc, fields: &NodeFields, node: Option<Node>, hits: &mut Vec<_>| {
                 if !skip.contains(&addr) && fields.deleted_at.is_none() && matcher.matches(doc, fields) {
                     hits.push((addr, matcher.key(order, fields), fields.title.trim().to_lowercase(), node));
                 }
@@ -327,7 +327,7 @@ impl Pimble {
                         if child.node_type != node_types::MOUNT {
                             stack.push(addr);
                         }
-                        judge(addr, &doc, &fields, Some(child), &mut hits);
+                        judge(addr, doc.as_ref(), &fields, Some(child), &mut hits);
                     }
                 }
                 continue;

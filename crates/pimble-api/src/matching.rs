@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use chrono::NaiveDate;
 use pimble_core::metanode::{parse_node_ref, tag_key, Condition, FieldOp, Order, Query};
 use pimble_core::{node_types, NodeId, StoreId};
-use pimble_crdt::{NodeDoc, NodeFields};
+use pimble_crdt::{HeldDoc, NodeFields};
 use pimble_sheet::input::parse_input;
 use pimble_sheet::{ColumnType, Stored};
 
@@ -127,7 +127,8 @@ impl Matcher {
     /// tags are the entered ones in `fields` and the #hashtags in `doc`'s
     /// text (docs/HASHTAGS_CONTRACT.md), read only when a tag condition asks
     /// and the entered tags did not answer it.
-    pub fn matches(&self, doc: &NodeDoc, fields: &NodeFields) -> bool {
+    pub fn matches(&self, doc: &(impl AsRef<HeldDoc> + ?Sized), fields: &NodeFields) -> bool {
+        let doc = doc.as_ref();
         let mut text: Option<String> = None;
         let mut text_tags: Option<Vec<String>> = None;
         let mut tagged = |tag: &str| {
@@ -227,6 +228,7 @@ pub(crate) fn compare(a: (&Key, &str, NodeId), b: (&Key, &str, NodeId), descendi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pimble_crdt::NodeDoc;
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()

@@ -354,7 +354,7 @@ async fn judge_placement_refuses_a_theme_over_a_child_named_only_by_its_parent_i
     let (child, _) = manager.create_node(store_id, Node::document("Child"), Some(folder)).unwrap();
     assert!(manager.node_doc(store_id, folder).unwrap().remove_child(child).unwrap());
 
-    let doc = manager.node_doc(store_id, folder).unwrap();
+    let doc = manager.tree(store_id).unwrap().doc(folder).unwrap();
     let (mut peer, before) = (NodeDoc::load(&doc.save()).unwrap(), doc.state_vector());
     peer.set_node_type(pimble_core::node_types::THEME, T).unwrap();
     let update = peer.diff_since(&before).unwrap();

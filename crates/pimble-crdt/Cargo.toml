@@ -20,6 +20,10 @@ rinch-editor-collab = { workspace = true }
 # The digest of a document's delete set in its state report
 # (`NodeDoc::delete_set_digest`, docs/CONVERGENCE_CONTRACT.md).
 sha2 = "0.10"
-
-[dev-dependencies]
+# The structure index's epoch, drawn at random at every open.
 uuid = { workspace = true }
+
+[features]
+# `Tree::check_index` outside this crate's own tests and debug builds: the
+# index-equals-rebuild check, for other crates' tests built with --release.
+index-check = []

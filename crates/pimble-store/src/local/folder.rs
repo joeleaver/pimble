@@ -18,7 +18,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use pimble_core::{NodeId, StoreId, StoreManifest};
-use pimble_crdt::{DocShape, NodeDoc, NodeUpdateEffect};
+use pimble_crdt::{Entry, NodeDoc, NodeUpdateEffect};
 use pimble_host::Disk;
 use tracing::{info, warn};
 
@@ -105,8 +105,8 @@ pub struct FolderMerge {
     /// stood before, the whole document when it was new here.
     pub update: Vec<u8>,
     pub effect: NodeUpdateEffect,
-    pub before: Option<DocShape>,
-    pub after: Option<DocShape>,
+    pub before: Option<Entry>,
+    pub after: Option<Entry>,
 }
 
 /// Merge `theirs` (the manifest another computer wrote) with `ours` (this
@@ -274,8 +274,8 @@ impl LocalStore {
     /// `node_id`'s document, queueing what it changed as a [`FolderMerge`].
     /// The one way bytes from the folder reach a held document after open.
     fn merge_from_folder(&mut self, node_id: NodeId, bytes: &[u8]) -> Result<NodeUpdateEffect> {
-        let before = self.tree.shape(node_id);
-        let sv_before = self.tree.doc(node_id).map(|d| d.state_vector());
+        let before = self.tree.entry(node_id).cloned();
+        let sv_before = before.as_ref().map(|entry| entry.state_vector.clone());
         let effect = self.tree.apply_update(node_id, bytes).map_err(StoreError::from)?;
         if effect.changed {
             let doc = self.tree.doc(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
@@ -283,7 +283,7 @@ impl LocalStore {
                 Some(sv) => doc.diff_since(sv).map_err(StoreError::from)?,
                 None => doc.save(),
             };
-            let after = self.tree.shape(node_id);
+            let after = self.tree.entry(node_id).cloned();
             self.folder_merges.push(FolderMerge { node_id, update, effect, before, after });
         }
         Ok(effect)

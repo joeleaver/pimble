@@ -56,8 +56,8 @@ fn a_new_node_copies_nothing_from_its_parent() {
     a.add_node(chapter, Some(novel), Place::Last, "document", "Chapter", T2).unwrap();
     a.add_node_with_doc(notes, NodeDoc::new(), Some(novel), Place::Last, "document", "Notes", T2).unwrap();
     for node in [chapter, notes] {
-        assert!(custom(&a, node).get(PARAGRAPHS).is_none());
-        assert!(custom(&a, node).get(THEME).is_none());
+        assert!(!custom(&a, node).contains_key(PARAGRAPHS));
+        assert!(!custom(&a, node).contains_key(THEME));
     }
 }
 
@@ -372,11 +372,13 @@ fn get_children_filters_and_dedups_the_stored_list() {
     let unknown = id();
     let content_only = id();
     a.apply_update(content_only, &NodeDoc::from_plain_text("c").unwrap().save()).unwrap();
-    let root_doc = a.doc_mut(root).unwrap();
-    root_doc.insert_child(0, x).unwrap();
-    root_doc.insert_child(99, unknown).unwrap();
-    root_doc.insert_child(99, content_only).unwrap();
-    root_doc.insert_child(99, root).unwrap();
+    {
+        let mut root_doc = a.doc_mut(root).unwrap();
+        root_doc.insert_child(0, x).unwrap();
+        root_doc.insert_child(99, unknown).unwrap();
+        root_doc.insert_child(99, content_only).unwrap();
+        root_doc.insert_child(99, root).unwrap();
+    }
     a.remove_node(y, T2).unwrap();
     root_doc_insert(&mut a, root, y);
 

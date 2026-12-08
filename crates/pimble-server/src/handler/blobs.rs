@@ -35,8 +35,7 @@ impl RpcHandler {
             self.reject_if_vault(store_id).await?;
             let manager = self.store_manager.read().await;
             require_in_scope(&Reach::of(&manager, principal, store_id), node_id, Access::Write)?;
-            let node = manager.get_node(store_id, node_id).map_err(to_rpc_error)?;
-            if let Some(mount_ref) = node.mount_ref().filter(|_| node.is_mount()) {
+            if let Some(mount_ref) = manager.mount_of(store_id, node_id).map_err(to_rpc_error)? {
                 if !manager.is_open(mount_ref.source_store) {
                     return Err(to_rpc_error("This mount's store is not open here, so a picture cannot be added to it."));
                 }

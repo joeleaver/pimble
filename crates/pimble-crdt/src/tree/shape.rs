@@ -51,7 +51,7 @@ impl Tree {
         }
         let mut edit = TreeEdit::default();
         for (id, parent, removals, appends) in per_doc.into_values() {
-            let (_, update) = self.docs[&id].edit(|d, txn| {
+            let (_, update) = self.doc_edit(id, |d, txn| {
                 if let Some((parent, placed)) = parent {
                     if placed {
                         d.write_parent(txn, Some(parent));

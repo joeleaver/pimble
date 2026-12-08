@@ -139,9 +139,10 @@ impl StoreManager {
     /// returned children is itself a source-store node, resolved the same
     /// way when the caller expands it in turn.
     pub async fn get_children(&mut self, store_id: StoreId, node_id: NodeId) -> Result<(StoreId, Vec<Node>)> {
-        let node = self.get_node(store_id, node_id)?;
-        if node.is_mount() {
-            let mount_ref = node.mount_ref().ok_or_else(|| {
+        // Whether it is a mount, from the node's entry: no document encoded.
+        let entry = self.local(store_id)?.tree().entry(node_id).filter(|e| e.is_live()).ok_or(StoreError::NodeNotFound(node_id))?;
+        if entry.fields.as_ref().is_some_and(|f| f.node_type == pimble_core::node_types::MOUNT) {
+            let mount_ref = entry.mount_ref().ok_or_else(|| {
                 StoreError::InvalidOperation(format!("mount node {} has no mount_ref", node_id))
             })?;
             let source_store = self.ensure_store_open(&mount_ref).await?;
@@ -169,7 +170,7 @@ impl StoreManager {
 
     /// A held document, to edit; marked dirty at once. `NodeNotFound` when
     /// no document is held under `node_id`.
-    pub fn node_doc(&mut self, store_id: StoreId, node_id: NodeId) -> Result<&mut NodeDoc> {
+    pub fn node_doc(&mut self, store_id: StoreId, node_id: NodeId) -> Result<pimble_crdt::DocMut<'_>> {
         self.local_mut(store_id)?.node_doc(node_id)
     }
 

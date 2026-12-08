@@ -9,7 +9,7 @@ use super::*;
 /// hold it (`pushed_sv`) or a send of it was refused (marked).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reason_for(
-    doc: &pimble_crdt::NodeDoc,
+    doc: &pimble_crdt::HeldDoc,
     heard: Option<&HashMap<String, Heard>>,
     progress: &Progress,
     doc_id: &VaultDocId,
@@ -162,7 +162,7 @@ pub(super) async fn settle_parked(handler: &RpcHandler, client: &PimbleClient, s
         let dropped = {
             let manager = handler.store_manager_handle();
             let mut manager = manager.write().await;
-            let dropped = manager.tree_mut(store_id).ok().and_then(|tree| tree.doc_mut(node_id)).and_then(|d| d.set_aside_parked());
+            let dropped = manager.tree_mut(store_id).ok().and_then(|tree| tree.doc_mut(node_id)).and_then(|mut d| d.set_aside_parked());
             if dropped.is_some() {
                 let _ = manager.mark_dirty(store_id, node_id);
             }

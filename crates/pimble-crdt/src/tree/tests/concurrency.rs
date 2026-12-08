@@ -92,14 +92,14 @@ fn putting_a_child_back_clears_what_said_it_left() {
     a.add_node(other, Some(root), Place::Last, "folder", "O", T1).unwrap();
     a.add_node(note, Some(folder), Place::Last, "document", "N", T1).unwrap();
     a.remove_node(note, T2).unwrap();
-    assert!(a.doc(folder).unwrap().left_children().contains(&note));
+    assert!(a.entry(folder).unwrap().left.contains(&note));
     a.undelete_node(note, T3).unwrap();
-    assert!(a.doc(folder).unwrap().left_children().is_empty(), "undelete clears it");
+    assert!(a.entry(folder).unwrap().left.is_empty(), "undelete clears it");
     a.move_node(note, other, Place::Last, T3).unwrap();
-    assert!(a.doc(folder).unwrap().left_children().contains(&note));
+    assert!(a.entry(folder).unwrap().left.contains(&note));
     a.move_node(note, folder, Place::Last, T3).unwrap();
-    assert!(a.doc(folder).unwrap().left_children().is_empty(), "moving back clears it");
-    assert!(a.doc(other).unwrap().left_children().contains(&note));
+    assert!(a.entry(folder).unwrap().left.is_empty(), "moving back clears it");
+    assert!(a.entry(other).unwrap().left.contains(&note));
     assert!(a.repair(T3).unwrap().is_none());
 }
 

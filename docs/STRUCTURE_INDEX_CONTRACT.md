@@ -569,7 +569,7 @@ listing methods may be removed is Open for Joe (section 12).
 | hashtags (D4) | `text_tags_come_from_the_index`: merge an update typing `#idea`, then `live_fields(id).text_tags`; and assert no `node` root key was written | the tag is missing, or anything was stored |
 | first line | `first_line_follows_text`: an untitled note's label through a merge, cut at 25 characters with the ellipsis | the label differs from `display_label` over the document |
 | repair | section 5: the oracle, `check_index` in the convergence test, 600 seeds, partial-replica and sharing suites | any analysis differs or a seed does not converge |
-| notifications | `derive_changes_from_entries_matches_shapes` (crdt): the existing `derive_changes` cases over entries | a kind differs |
+| notifications | `derive_changes_from_entries_names_each_kind` (crdt): the existing `derive_changes` cases over entries | a kind differs |
 | notifications with hashtags | `derive_changes_ignores_text_tags` (crdt): one update that adds a child to the list and types `#idea`, and one that rewrites a structural value to the same value and types `#idea`; kinds equal today's (`TreeStructure` and `ContentUpdated`, no `MetadataUpdated`) | the filled `text_tags` make the `node` root look changed |
 | listings | `list_entries_ship_no_documents` (server): `listEntries` on a folder holding a 1 MB note answers under 4 KB and equals `getChildren` minus content | content leaks or a field is missing |
 | old clients | `get_children_still_answers_whole_documents` (server) | an older client would get empty documents |

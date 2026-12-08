@@ -56,8 +56,10 @@ impl NodeDoc {
         Ok(())
     }
 
-    /// Initialised and not tombstoned: what `Tree` calls a node. Cheaper than
-    /// [`NodeDoc::fields`], which the tree asks about every document often.
+    /// Initialised and not tombstoned: what `Tree` calls a node. The tree
+    /// reads it from the entry (`Entry::is_live`); this read is the oracle the
+    /// index's tests hold the entry to.
+    #[cfg(test)]
     pub(crate) fn is_live(&self) -> bool {
         self.placement().is_some()
     }
@@ -70,6 +72,9 @@ impl NodeDoc {
     }
 
     /// The stored `parent_id` of an initialised document, tombstoned or not.
+    /// The tree reads it from the entry (`Entry::stored_parent`); this read
+    /// is the oracle the index's tests hold the entry to.
+    #[cfg(test)]
     pub(crate) fn stored_parent(&self) -> Option<NodeId> {
         let txn = self.doc.transact();
         string_value(self.node.get(&txn, PARENT_ID)).and_then(|s| NodeId::parse(&s).ok())
@@ -377,7 +382,11 @@ impl NodeDoc {
             placed_under: get(PLACED_UNDER).and_then(|s| NodeId::parse(&s).ok()),
             created_at: get(CREATED_AT).unwrap_or_default(),
             modified_at: get(MODIFIED_AT).unwrap_or_default(),
-            deleted_at: get(DELETED_AT),
+            // Any value under `deleted_at` makes a tombstone
+            // (`is_tombstone`, `placement`), so one that is not a string
+            // (written by no Pimble, but a peer's to send) reads as set too:
+            // `deleted_at` is `Some` exactly when the document is a tombstone.
+            deleted_at: self.node.get(txn, DELETED_AT).map(|out| string_value(Some(out)).unwrap_or_default()),
             became: get(BECAME).and_then(|s| PimbleUrl::parse(&s)),
             attached_to: get(ATTACHED_TO).and_then(|s| NodeId::parse(&s).ok()),
             tags,

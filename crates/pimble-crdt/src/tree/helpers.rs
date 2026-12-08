@@ -11,23 +11,25 @@ use super::{Tree, TreeEdit, Ancestry, ShareClaim};
 impl Tree {
     // ── Private helpers ──────────────────────────────────────────────────
 
-    /// The fields of a held, initialised document (tombstoned or not).
+    /// The fields of a held, initialised document (tombstoned or not), from
+    /// its index entry.
     pub(super) fn fields_of(&self, id: NodeId) -> Option<NodeFields> {
-        self.docs.get(&id).and_then(|doc| doc.stored_fields().ok())
+        self.index.get(id).and_then(|entry| entry.fields.clone())
     }
 
-    /// The fields of a node, or an error saying why `id` is not one.
+    /// The fields of a node, from its index entry, or an error saying why
+    /// `id` is not one.
     pub(super) fn require_node(&self, id: NodeId) -> Result<NodeFields> {
-        let Some(doc) = self.docs.get(&id) else {
+        let Some(entry) = self.index.get(id) else {
             return Err(CrdtError::KeyNotFound(format!("node {id}")));
         };
-        let fields = doc
-            .stored_fields()
-            .map_err(|_| CrdtError::KeyNotFound(format!("node {id} (document not initialised)")))?;
+        let Some(fields) = entry.fields.as_ref() else {
+            return Err(CrdtError::KeyNotFound(format!("node {id} (document not initialised)")));
+        };
         if fields.deleted_at.is_some() {
             return Err(CrdtError::KeyNotFound(format!("node {id} (deleted)")));
         }
-        Ok(fields)
+        Ok(fields.clone())
     }
 
     /// `start` and its ancestors by stored `parent_id`s: see [`Ancestry`].
@@ -115,24 +117,33 @@ impl Tree {
             return;
         }
         out.push(id);
-        let Some(doc) = self.docs.get(&id) else { return };
+        let Some(entry) = self.index.get(id) else { return };
         let mut listed = HashSet::new();
-        for child in doc.children() {
+        for child in entry.children() {
             if !listed.insert(child) {
                 continue;
             }
-            let Some(fields) = self.fields_of(child) else { continue };
-            if fields.parent_id != Some(id) || !accept(&fields) {
+            let Some(fields) = self.index.get(child).and_then(|e| e.fields.as_ref()) else { continue };
+            if fields.parent_id != Some(id) || !accept(fields) {
                 continue;
             }
             self.walk(child, accept, seen, out);
         }
     }
 
-    /// One transaction on `id`'s children list.
-    pub(super) fn list_edit(&self, id: NodeId, f: impl FnOnce(&NodeDoc, &mut yrs::TransactionMut)) -> Result<Option<Vec<u8>>> {
+    /// One transaction on `id`'s document, its entry refreshed after it
+    /// whatever the transaction answered: every structural write in the tree
+    /// goes through here or [`Tree::list_edit`] / [`Tree::node_edit`].
+    pub(super) fn doc_edit<T>(&mut self, id: NodeId, f: impl FnOnce(&NodeDoc, &mut yrs::TransactionMut) -> Result<T>) -> Result<(T, Option<Vec<u8>>)> {
         let doc = self.docs.get(&id).ok_or_else(|| CrdtError::KeyNotFound(format!("node {id}")))?;
-        doc.edit(|d, txn| {
+        let edited = doc.edit(f);
+        self.index.refresh(id, doc);
+        edited
+    }
+
+    /// One transaction on `id`'s children list.
+    pub(super) fn list_edit(&mut self, id: NodeId, f: impl FnOnce(&NodeDoc, &mut yrs::TransactionMut)) -> Result<Option<Vec<u8>>> {
+        self.doc_edit(id, |d, txn| {
             f(d, txn);
             Ok(())
         })
@@ -142,7 +153,10 @@ impl Tree {
     /// A metadata edit on a node, in one transaction on its document.
     pub(super) fn node_edit(&mut self, id: NodeId, f: impl FnOnce(&NodeDoc, &mut yrs::TransactionMut) -> Result<()>) -> Result<TreeEdit> {
         self.require_node(id)?;
-        let (_, update) = self.docs[&id].edit_node(f)?;
+        let doc = &self.docs[&id];
+        let edited = doc.edit_node(f);
+        self.index.refresh(id, doc);
+        let (_, update) = edited?;
         let mut edit = TreeEdit::default();
         edit.push(id, update);
         Ok(edit)
