@@ -655,7 +655,7 @@ fn the_setup_to_paste_names_the_servers_mcp() {
 }
 
 #[test]
-fn the_dialog_says_agents_need_the_running_app() {
+fn the_running_app_sentence_and_no_http_caveat_after_an_add() {
     assert!(super::super::RUNNING_APP.contains("while it is running"));
     let added = Added { written: vec![(ConfigFile::Cursor, "test")], ..Added::default() };
     assert_eq!(added_sentence(ClientApp::Cursor, &added, &Settled::default()), "Added to Cursor. Quit Cursor and open it again to connect it.");

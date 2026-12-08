@@ -354,6 +354,8 @@ fn snippet_of(app: ClientApp, entry: setup::AgentEntry) -> String {
     }
 }
 
+/// "Add to <app>": write the agent into the app's config, remove from Pimble
+/// the agents it replaced that no app here still uses, and say what happened.
 #[cfg(feature = "native")]
 fn set_up(store: AppStore) {
     let ui = store.agents_ui;
