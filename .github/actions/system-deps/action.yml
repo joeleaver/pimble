@@ -35,8 +35,9 @@ runs:
       run: |
         sudo rm -f /etc/apt/sources.list.d/google-chrome*.list \
                    /etc/apt/sources.list.d/google-chrome*.sources
-        # A stalled request fails over to the next mirror after 10 s, not 30.
-        echo 'Acquire::http::Timeout "10"; Acquire::https::Timeout "10"; Acquire::Retries "5";' \
+        # The runner's sources are a `mirror+file:` list, so a stalled request
+        # moves to the next mirror after 10 s instead of 30.
+        echo 'Acquire::http::Timeout "10"; Acquire::https::Timeout "10"; Acquire::Retries "10";' \
           | sudo tee /etc/apt/apt.conf.d/90-ci-timeouts > /dev/null
         sudo apt-get update
         # With the archive directory empty, --print-uris names every file the
@@ -45,19 +46,21 @@ runs:
         # shellcheck disable=SC2086 # PACKAGES is a list of words.
         sudo apt-get install --print-uris -qq --no-install-recommends $PACKAGES \
           | awk '{ print $2 }' | sort > "$RUNNER_TEMP/apt-debs.txt"
+        echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
         if [ ! -s "$RUNNER_TEMP/apt-debs.txt" ]; then
-          echo "apt-get --print-uris listed no files; the install would download nothing to cache" >&2
-          exit 1
+          # The image has every package already: nothing to download or cache.
+          echo "Needs no files"
+          exit 0
         fi
         . /etc/os-release
         prefix="apt-debs-${ID}-${VERSION_ID}-$(dpkg --print-architecture)-"
         echo "Needs $(wc -l < "$RUNNER_TEMP/apt-debs.txt") files"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "key=${prefix}$(sha256sum "$RUNNER_TEMP/apt-debs.txt" | cut -c1-32)" >> "$GITHUB_OUTPUT"
-        echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
 
     - name: Restore the .debs
       id: cache
+      if: steps.plan.outputs.key != ''
       uses: actions/cache/restore@v4
       with:
         path: ~/apt-debs
@@ -81,7 +84,7 @@ runs:
         sudo apt-get install -y --no-install-recommends $PACKAGES
 
     - name: Keep exactly the .debs this install used
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: steps.plan.outputs.key != '' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         rm -rf ~/apt-debs
@@ -92,7 +95,7 @@ runs:
         du -sh ~/apt-debs
 
     - name: Save the .debs
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: steps.plan.outputs.key != '' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ~/apt-debs
