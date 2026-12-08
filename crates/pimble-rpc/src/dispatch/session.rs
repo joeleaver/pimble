@@ -5,7 +5,9 @@
 //! time or in a batch), subscriptions with their notifications and
 //! unsubscribes, what jsonrpsee's client sends and expects. Binary frames
 //! are blob frames, answered through [`super::blobs::answer`]
-//! (docs/IMAGES_CONTRACT.md "The binary blob path"). It runs every call of the
+//! (docs/IMAGES_CONTRACT.md "The binary blob path"), and the session answers
+//! [`crate::BLOB_FRAMES_METHOD`] itself, so a client on a transport with no
+//! handshake (a worker's port) can ask whether it may send them. It runs every call of the
 //! connection inside its own future (no `spawn`), so it needs nothing of
 //! the host but something to poll it: a tokio task natively, a
 //! `spawn_local` in a browser's worker.
@@ -177,6 +179,10 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
         let id = request.id.into_owned();
         let method = request.method.into_owned();
         let params = request.params.map(|p| p.get().to_owned());
+        if method == crate::BLOB_FRAMES_METHOD {
+            // This session reads blob frames (`Connection::blob`): say which.
+            return response(id, super::answer(Ok(crate::BLOB_FRAMES_VERSION)));
+        }
         if let Some(api) = super::method(&method) {
             match api.kind {
                 MethodKind::Call => {

@@ -22,7 +22,7 @@ pub mod vault_cursor;
 pub use account::*;
 pub use agent_key::{agent_id_of_key, agent_key, AGENT_KEY_PREFIX};
 pub use app_links::*;
-pub use blob_frame::{Frame, BINARY_BLOB_CHUNK_BYTES, FRAMES_SUBPROTOCOL};
+pub use blob_frame::{Frame, BINARY_BLOB_CHUNK_BYTES, BLOB_FRAMES_METHOD, BLOB_FRAMES_VERSION, FRAMES_SUBPROTOCOL};
 pub use diagnostics::*;
 pub use error::*;
 pub use methods::*;

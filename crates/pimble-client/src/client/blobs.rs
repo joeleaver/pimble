@@ -3,11 +3,18 @@
 //! go as they are, a chunk of `BINARY_BLOB_CHUNK_BYTES` per frame; on one
 //! that does not (an older server, the relay) they go as the JSON
 //! `putBlob`/`getBlob` calls, base64 in chunks of `BLOB_CHUNK_BYTES`. The
-//! caller sees one call either way.
+//! caller sees one call either way. Where the transport cannot say whether
+//! the server reads frames (a browser worker's port, which may lead to an
+//! older worker), the first picture asks with `BLOB_FRAMES_METHOD`, and an
+//! older server's "method not found" keeps this connection on JSON.
 
 use pimble_core::{BlobId, BlobUrl, NodeId, StoreId};
 use pimble_rpc::blob_frame::{BlobCall, BlobReply, PutBlobChunk};
-use pimble_rpc::{GetBlobRequest, PimbleApiClient, PutBlobRequest, PutBlobResponse, BINARY_BLOB_CHUNK_BYTES, BLOB_CHUNK_BYTES};
+use jsonrpsee::core::client::ClientT;
+use pimble_rpc::{
+    GetBlobRequest, PimbleApiClient, PutBlobRequest, PutBlobResponse, BINARY_BLOB_CHUNK_BYTES, BLOB_CHUNK_BYTES, BLOB_FRAMES_METHOD,
+    BLOB_FRAMES_VERSION,
+};
 
 use super::{rpc_error, PimbleClient};
 use crate::error::{ClientError, Result};
@@ -39,6 +46,29 @@ fn unexpected() -> ClientError {
 }
 
 impl PimbleClient {
+    /// The connection's blob calls if the server reads blob frames, `None`
+    /// if pictures go as JSON. Asks the server the first time on a
+    /// connection whose transport could not say ([`PeerFrames::Ask`]).
+    ///
+    /// [`PeerFrames::Ask`]: crate::frames::PeerFrames::Ask
+    pub(super) async fn blob_link(&self) -> Result<Option<&BlobLink>> {
+        let Some(link) = &self.blobs else { return Ok(None) };
+        let reads = link.peer_reads(|| self.ask_blob_frames()).await?;
+        Ok(reads.then_some(&**link))
+    }
+
+    /// Ask the server whether it reads blob frames. Any answer but this
+    /// version's is a no: an older session answers "method not found". Only
+    /// a connection that failed leaves the question open, for the next
+    /// picture to ask again.
+    async fn ask_blob_frames(&self) -> Result<bool> {
+        match self.client.request::<u32, _>(BLOB_FRAMES_METHOD, jsonrpsee::rpc_params![]).await {
+            Ok(version) => Ok(version == BLOB_FRAMES_VERSION),
+            Err(jsonrpsee::core::client::Error::Call(_)) => Ok(false),
+            Err(e) => Err(rpc_error(e)),
+        }
+    }
+
     /// Store `bytes` as a picture about to be inserted in `node_id`'s text
     /// and return the `src` to give the image. `mime` is one of
     /// `pimble_core::ImageMime::ALL` and must be what the bytes are. A
@@ -59,7 +89,8 @@ impl PimbleClient {
     }
 
     async fn put_blob_as(&self, store_id: StoreId, node_id: NodeId, copy_of: Option<BlobId>, mime: &str, bytes: &[u8]) -> Result<BlobUrl> {
-        let chunk_bytes = if self.blobs.is_some() { BINARY_BLOB_CHUNK_BYTES } else { BLOB_CHUNK_BYTES };
+        let link = self.blob_link().await?;
+        let chunk_bytes = if link.is_some() { BINARY_BLOB_CHUNK_BYTES } else { BLOB_CHUNK_BYTES };
         let mut url: Option<BlobUrl> = None;
         let mut offset = 0usize;
         loop {
@@ -70,7 +101,7 @@ impl PimbleClient {
                 blob_id: url.map(|url| url.blob),
                 copy_of: if url.is_none() { copy_of } else { None },
             };
-            let response = match &self.blobs {
+            let response = match link {
                 Some(link) => put_frame(link, store_id, node_id, mime, bytes.len(), chunk).await?,
                 None => self.put_json(store_id, node_id, mime, bytes.len(), chunk).await?,
             };
@@ -105,10 +136,11 @@ impl PimbleClient {
     /// Read a picture: its MIME type and its bytes, fetched in as many
     /// messages as its size needs.
     pub async fn get_blob(&self, store_id: StoreId, blob_id: BlobId) -> Result<(String, Vec<u8>)> {
+        let link = self.blob_link().await?;
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let request = GetBlobRequest { store_id, blob_id, offset: bytes.len() as u64 };
-            let read = match &self.blobs {
+            let read = match link {
                 Some(link) => get_frame(link, request).await?,
                 None => self.get_json(request).await?,
             };

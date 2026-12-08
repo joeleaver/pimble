@@ -17,6 +17,20 @@ use crate::{GetBlobRequest, PutBlobResponse};
 /// client uses the JSON methods (`getBlob`, `putBlob`).
 pub const FRAMES_SUBPROTOCOL: &str = "pimble.frames.1";
 
+/// The JSON-RPC method that asks a session whether it reads blob frames, on
+/// a connection with no handshake of its own to say so (a browser worker's
+/// `MessagePort`, which may lead to a worker of another version). A session
+/// that reads them answers [`BLOB_FRAMES_VERSION`]; anything older answers
+/// "method not found", and the client keeps to the JSON methods. It is the
+/// session's own method, not the API's: a connection jsonrpsee serves (a
+/// WebSocket without the subprotocol) does not read frames and never
+/// answers it.
+pub const BLOB_FRAMES_METHOD: &str = "pimble_blobFrames";
+
+/// What a session that reads blob frames answers [`BLOB_FRAMES_METHOD`]:
+/// the version of the frames, the `1` of [`FRAMES_SUBPROTOCOL`].
+pub const BLOB_FRAMES_VERSION: u32 = 1;
+
 /// The most bytes of a picture one blob frame carries. Small enough that a
 /// 20 MiB picture never holds a connection for long while the edits
 /// queued behind it wait; large enough that a picture is a handful of them.

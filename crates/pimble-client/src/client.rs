@@ -59,9 +59,11 @@ pub struct PimbleClient {
     /// (`pimble_rpc::VAULT_FETCH_PAGE_BYTES`; a fault test makes it small so
     /// a read spans many pages).
     vault_page_bytes: u64,
-    /// The connection's blob calls, when the server reads blob frames
-    /// (docs/IMAGES_CONTRACT.md, "The binary blob path"); `None` when it
-    /// does not, and pictures travel as the JSON `getBlob`/`putBlob`.
+    /// The connection's blob calls, when the transport carries blob frames
+    /// (docs/IMAGES_CONTRACT.md, "The binary blob path") and the server may
+    /// read them (known, or asked before the first picture:
+    /// `blobs::blob_link`); `None` when it does not, and pictures travel as
+    /// the JSON `getBlob`/`putBlob`.
     blobs: Option<Arc<crate::frames::BlobLink>>,
 }
 
@@ -180,7 +182,7 @@ impl PimbleClient {
 
         // `ws_url` may carry the credential on wasm32, so only the base URL is
         // ever logged.
-        debug!("Connected to Pimble server at {} (blob frames: {})", base_url, client.blobs.is_some());
+        debug!("Connected to Pimble server at {} (blob frames: {})", base_url, client.blobs.as_ref().is_some_and(|link| link.known_to_read()));
 
         Ok(client)
     }
@@ -194,8 +196,10 @@ impl PimbleClient {
 
     /// Whether pictures cross this connection as blob frames, bytes rather
     /// than base64 in JSON (docs/IMAGES_CONTRACT.md, "The binary blob path").
-    pub fn carries_blob_frames(&self) -> bool {
-        self.blobs.is_some()
+    /// On a connection whose transport cannot say (a worker's port), this
+    /// asks the server once, as the first picture would.
+    pub async fn carries_blob_frames(&self) -> Result<bool> {
+        Ok(self.blob_link().await?.is_some())
     }
 
     /// Read vault logs in pages of at most `bytes` from now on (at least one
@@ -241,7 +245,7 @@ impl PimbleClient {
         }
 
         let opened = crate::websocket::open(ws_url, &headers).await?;
-        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, opened.frames))
+        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, crate::frames::PeerFrames::known(opened.frames)))
     }
 
     /// Open the browser's `WebSocket` to `ws_url`, carrying `auth` as an
@@ -268,7 +272,7 @@ impl PimbleClient {
         };
 
         let opened = crate::websocket_web::open(&ws_url).await?;
-        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, opened.frames))
+        Ok(crate::frames::client_over(opened.out, opened.incoming, base_url, crate::frames::PeerFrames::known(opened.frames)))
     }
 
     /// Whether the WebSocket connection is still up. False once the server

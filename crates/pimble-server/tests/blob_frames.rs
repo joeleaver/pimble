@@ -1,17 +1,20 @@
 //! The binary blob path (docs/IMAGES_CONTRACT.md): a current client sends
 //! and reads pictures as blob frames over every transport that carries
 //! them, never as base64 in JSON, and still reaches a server that does not
-//! read them (an older one, the relay) through the JSON calls.
+//! read them (an older one, the relay) through the JSON calls. Where the
+//! transport cannot say (a worker's port, which may lead to an older
+//! worker), the client asks first and an older session keeps it on JSON.
 
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::start_local_server;
 use pimble_client::PimbleClient;
 use pimble_core::{NodeId, StoreId};
 use pimble_rpc::dispatch::session::{self, ClientEnd, ServerEnd};
-use pimble_rpc::{Frame, BINARY_BLOB_CHUNK_BYTES};
+use pimble_rpc::{Frame, BINARY_BLOB_CHUNK_BYTES, BLOB_FRAMES_METHOD};
 use pimble_server::{service_extensions, RpcHandler};
 use pimble_store::StoreManager;
 use tokio::sync::RwLock;
@@ -46,7 +49,7 @@ async fn round_trip(client: &PimbleClient, store_id: StoreId, node: NodeId) {
 #[tokio::test]
 async fn a_websocket_client_takes_frames_and_pictures_cross_as_bytes() {
     let (_server, client, dir) = start_local_server().await;
-    assert!(client.carries_blob_frames(), "the server took pimble.frames.1");
+    assert!(client.carries_blob_frames().await.unwrap(), "the server took pimble.frames.1");
     let (store_id, node) = album(&client, dir.path()).await;
     round_trip(&client, store_id, node).await;
 
@@ -62,16 +65,61 @@ struct Seen {
     blob_frames: usize,
 }
 
-/// A client whose every frame to the server is recorded on the way.
-fn watched_client(handler: RpcHandler, seen: Arc<Mutex<Seen>>) -> PimbleClient {
+impl Seen {
+    /// The texts calling `method`.
+    fn calls(&self, method: &str) -> usize {
+        self.texts.iter().filter(|text| text.contains(&format!("\"{method}\""))).count()
+    }
+
+    fn pictures_as_json(&self) -> usize {
+        self.calls("pimble_putBlob") + self.calls("pimble_getBlob")
+    }
+}
+
+/// The session on the far end of a watched connection.
+#[derive(Clone, Copy, PartialEq)]
+enum Session {
+    /// This build's.
+    Current,
+    /// One from before blob frames, as an older leader tab's worker serves a
+    /// newer page's port: it skips every message that is not text (the old
+    /// `PortText` did, with a warning) and answers a method it does not know
+    /// with "method not found" (the old session's `request` did, for
+    /// `pimble_blobFrames` too).
+    Older,
+}
+
+/// The answer an older session gave a method it did not know.
+fn method_not_found(text: &str) -> Option<String> {
+    let request: serde_json::Value = serde_json::from_str(text).ok()?;
+    (request["method"] == BLOB_FRAMES_METHOD).then(|| {
+        serde_json::json!({ "jsonrpc": "2.0", "error": { "code": -32601, "message": "Method not found" }, "id": request["id"] }).to_string()
+    })
+}
+
+/// A client whose every frame to the server is recorded on the way, made by
+/// `connect` over the channels to a `session`.
+fn watched_client(handler: RpcHandler, seen: Arc<Mutex<Seen>>, session: Session, connect: fn(ClientEnd) -> PimbleClient) -> PimbleClient {
     let (client_end, ServerEnd { mut from_client, to_client }) = session::channel();
     let (ClientEnd { to_server, mut from_server }, server_end) = session::channel();
     tokio::spawn(session::serve(Arc::new(handler), service_extensions(), server_end));
+    let answer = to_client.clone();
     tokio::spawn(async move {
         while let Some(frame) = from_client.recv().await {
             match &frame {
                 Frame::Text(text) => seen.lock().unwrap().texts.push(text.clone()),
                 Frame::Binary(_) => seen.lock().unwrap().blob_frames += 1,
+            }
+            if session == Session::Older {
+                match &frame {
+                    Frame::Binary(_) => continue,
+                    Frame::Text(text) => {
+                        if let Some(refusal) = method_not_found(text) {
+                            let _ = answer.send(Frame::Text(refusal));
+                            continue;
+                        }
+                    }
+                }
             }
             if to_server.send(frame).is_err() {
                 return;
@@ -85,7 +133,7 @@ fn watched_client(handler: RpcHandler, seen: Arc<Mutex<Seen>>) -> PimbleClient {
             }
         }
     });
-    PimbleClient::in_process(client_end)
+    connect(client_end)
 }
 
 /// The guard against the old path coming back: a client on a connection
@@ -95,17 +143,57 @@ async fn a_client_on_a_frames_connection_sends_no_picture_as_json() {
     let dir = tempfile::tempdir().unwrap();
     let handler = RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new())), dir.path());
     let seen = Arc::new(Mutex::new(Seen::default()));
-    let client = watched_client(handler, Arc::clone(&seen));
-    assert!(client.carries_blob_frames());
+    let client = watched_client(handler, Arc::clone(&seen), Session::Current, PimbleClient::in_process);
+    assert!(client.carries_blob_frames().await.unwrap());
     let (store_id, node) = album(&client, dir.path()).await;
     round_trip(&client, store_id, node).await;
 
     let seen = seen.lock().unwrap();
-    let as_json: Vec<&String> = seen.texts.iter().filter(|text| text.contains("pimble_putBlob") || text.contains("pimble_getBlob")).collect();
-    assert!(as_json.is_empty(), "pictures went as JSON: {} calls", as_json.len());
+    assert_eq!(seen.pictures_as_json(), 0, "pictures went as JSON");
+    assert_eq!(seen.calls(BLOB_FRAMES_METHOD), 0, "the in-process session is this build's: nothing to ask");
     // Three chunks up and three down for the large picture, one each for the
     // small one.
     assert_eq!(seen.blob_frames, 8, "every chunk went as a blob frame");
+}
+
+/// Over a bridge to a session of unknown version (a worker's port), the
+/// client asks once, and a current session's yes sends pictures as frames.
+#[tokio::test]
+async fn a_bridged_client_asks_once_and_a_current_session_takes_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let handler = RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new())), dir.path());
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let client = watched_client(handler, Arc::clone(&seen), Session::Current, PimbleClient::over_bridge);
+    let (store_id, node) = album(&client, dir.path()).await;
+    round_trip(&client, store_id, node).await;
+    assert!(client.carries_blob_frames().await.unwrap());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.calls(BLOB_FRAMES_METHOD), 1, "asked before the first picture, and only then");
+    assert_eq!(seen.pictures_as_json(), 0, "pictures went as JSON");
+    assert_eq!(seen.blob_frames, 8, "every chunk went as a blob frame");
+}
+
+/// A newer page on an older leader's worker: the worker cannot read frames
+/// and never answers one, so the client must not send any. Its "method not
+/// found" keeps the connection on JSON, and the pictures cross at once
+/// rather than after a call's timeout.
+#[tokio::test]
+async fn a_bridged_client_keeps_to_json_with_an_older_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let handler = RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new())), dir.path());
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let client = watched_client(handler, Arc::clone(&seen), Session::Older, PimbleClient::over_bridge);
+    let (store_id, node) = album(&client, dir.path()).await;
+    tokio::time::timeout(Duration::from_secs(20), round_trip(&client, store_id, node))
+        .await
+        .expect("pictures cross without waiting on unanswered frames");
+    assert!(!client.carries_blob_frames().await.unwrap());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.blob_frames, 0, "no blob frame was sent to a session that cannot read one");
+    assert_eq!(seen.calls(BLOB_FRAMES_METHOD), 1, "the no is remembered");
+    assert!(seen.pictures_as_json() > 0, "the pictures went as getBlob/putBlob");
 }
 
 /// A server that does not read frames, as an older Pimble server was: the
@@ -129,7 +217,7 @@ async fn a_server_without_frames_still_gets_pictures_as_json() {
     let handle = server.start(module);
 
     let client = PimbleClient::connect(format!("http://{addr}")).await.expect("connects without the subprotocol");
-    assert!(!client.carries_blob_frames());
+    assert!(!client.carries_blob_frames().await.unwrap());
     let (store_id, node) = album(&client, dir.path()).await;
     round_trip(&client, store_id, node).await;
     handle.stop().unwrap();

@@ -7,6 +7,13 @@
 //! channel with [`PortFrames`] too and hands it to
 //! `pimble_rpc::dispatch::session::serve_with` (crates/pimble-worker).
 //!
+//! The worker on the other end may be another version: the leader tab's,
+//! loaded before this page was (an older worker skips an `ArrayBuffer` it
+//! cannot read, and a picture's call would go unanswered). So the client
+//! asks before its first picture ([`PeerFrames::Ask`],
+//! `pimble_rpc::BLOB_FRAMES_METHOD`), and keeps to the JSON calls when the
+//! worker does not say it reads frames.
+//!
 //! A `MessagePort` says nothing when the other side goes: a worker that has
 //! stopped leaves this client's calls unanswered. So whoever notices (the
 //! page's hub, when the leader tab's lock passes or its worker is replaced;
@@ -21,7 +28,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, MessagePort};
 
-use crate::frames::client_over;
+use crate::frames::{client_over, PeerFrames};
 use crate::PimbleClient;
 
 /// What [`PimbleClient::url`] answers for a connection over a port.
@@ -130,6 +137,6 @@ impl PimbleClient {
             post_gone(&port);
             port.close();
         });
-        client_over(out, Box::pin(incoming), Url::parse(MESSAGE_PORT_URL).expect("a valid URL"), true)
+        client_over(out, Box::pin(incoming), Url::parse(MESSAGE_PORT_URL).expect("a valid URL"), PeerFrames::Ask)
     }
 }

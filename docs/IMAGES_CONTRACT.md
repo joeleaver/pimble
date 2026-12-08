@@ -100,10 +100,23 @@ in the server's writer before PR #10 (docs/EFFICIENCY_STUDY.md, "binary blob pat
 - **Negotiated.** A client offers the WebSocket subprotocol `pimble.frames.1`; a server
   that serves frames accepts it. A server from before (or anything between, such as the
   relay, which carries only text) does not, and the client then connects again without
-  it and uses the JSON methods on that connection. The in-process channel and the
-  `MessagePort` always carry frames (both ends are one build). A local server is never
-  older than its clients (`local.rs` hands an older one over), so between the app, the
-  MCP, the CLI and their server the JSON methods are never used.
+  it and uses the JSON methods on that connection. The in-process channel always carries
+  frames (both ends are one build). A local server is never older than its clients
+  (`local.rs` hands an older one over), so between the app, the MCP, the CLI and their
+  server the JSON methods are never used.
+- **Asked where nothing negotiates.** A browser page's `MessagePort` reaches the worker of
+  the leader tab, which may be another version: a tab loaded before a deploy keeps
+  leading, and a newer page's blob frame would reach a worker that skips anything but
+  text, leaving the call unanswered. So a client over a port (and any client made with
+  `PimbleClient::over_bridge`) asks before its first picture with the JSON-RPC call
+  `pimble_blobFrames` (`BLOB_FRAMES_METHOD`). The session answers it itself with the
+  frames' version, `1` (`BLOB_FRAMES_VERSION`, the `1` of `pimble.frames.1`); it is not
+  an API method, so jsonrpsee never answers it. An older worker answers "method not
+  found", and the connection keeps to the JSON methods; only a failed connection leaves
+  the question open for the next picture. One round trip, once per connection, and no
+  wait on a timeout: the answer is definite either way. An older page never asks and
+  never sends a frame, so a newer worker serves it as before. `web/hub.js` hands frames
+  on without looking at them, so tabs of any versions relay each other's connections.
 - **A blob frame** is the payload first, then a small JSON header, then the header's
   length (`u32` LE) and the magic `PBF1`, so decoding truncates the frame to the payload
   and copies nothing. Requests: `get { id, store_id, blob_id, offset }` and `put { id,
@@ -118,9 +131,13 @@ in the server's writer before PR #10 (docs/EFFICIENCY_STUDY.md, "binary blob pat
   for. The hash is still checked on every fetch: the read at offset 0 hashes the file
   in 1 MiB pieces before answering (never holding it whole), and a file that fails is an
   absent blob, as before. A later chunk reads only its range.
-- **Old clients notice nothing.** `getBlob`/`putBlob` keep their shape and are answered
-  through the same ranged read. Retiring them, and the client's fallback for servers
-  from before frames, is Joe's decision (it would break older desktops and servers).
+- **The JSON methods stay.** `getBlob`/`putBlob` keep their shape and are answered
+  through the same ranged read, so older clients notice nothing; a current client uses
+  them only towards a peer that does not read frames (an older server or worker, the
+  relay). No minimum client version is enforced, so older desktops, CLIs and pages still
+  call them, and older servers and workers know nothing else. Retiring them, and the
+  client's fallback, is a later decision (Joe's), to be taken with a way to refuse
+  clients too old to follow.
 
 ## Who may read a blob
 

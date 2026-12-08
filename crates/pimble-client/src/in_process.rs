@@ -9,7 +9,7 @@
 use pimble_rpc::dispatch::session::ClientEnd;
 use url::Url;
 
-use crate::frames::client_over;
+use crate::frames::{client_over, PeerFrames};
 use crate::PimbleClient;
 
 /// What [`PimbleClient::url`] answers for an in-process connection.
@@ -23,6 +23,18 @@ impl PimbleClient {
     pub fn in_process(end: ClientEnd) -> Self {
         let ClientEnd { to_server, from_server } = end;
         let incoming = futures::stream::unfold(from_server, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
-        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), true)
+        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Read)
+    }
+
+    /// A client over the same channels to a session that may be of another
+    /// version: a bridge that hands frames on to a server elsewhere, as a
+    /// worker's `MessagePort` does (`over_message_port` is this with a
+    /// port). Before its first picture it asks whether the session reads
+    /// blob frames (`pimble_rpc::BLOB_FRAMES_METHOD`) and keeps to the JSON
+    /// calls if it does not say so.
+    pub fn over_bridge(end: ClientEnd) -> Self {
+        let ClientEnd { to_server, from_server } = end;
+        let incoming = futures::stream::unfold(from_server, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
+        client_over(to_server, Box::pin(incoming), Url::parse(IN_PROCESS_URL).expect("a valid URL"), PeerFrames::Ask)
     }
 }

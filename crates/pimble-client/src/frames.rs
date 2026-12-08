@@ -16,7 +16,7 @@ use jsonrpsee::core::async_trait;
 use jsonrpsee::core::client::{ClientBuilder, ReceivedMessage, TransportReceiverT, TransportSenderT};
 use pimble_rpc::blob_frame::{BlobAnswer, BlobCall, BlobReply, BlobRequest};
 use pimble_rpc::Frame;
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use tokio::sync::{mpsc::UnboundedSender, oneshot, OnceCell};
 use url::Url;
 
 use crate::error::{ClientError, Result};
@@ -37,6 +37,33 @@ pub(crate) type FrameStream = Pin<Box<dyn Stream<Item = Frame>>>;
 /// a call, which is what a picture's chunk waited as JSON.
 const BLOB_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Whether the other side of a connection reads blob frames, as far as the
+/// transport knows when the connection is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeerFrames {
+    /// It does: a server that took `pimble.frames.1`, or the session behind
+    /// the in-process channel (the same build as this client).
+    Read,
+    /// It does not: a WebSocket answered without the subprotocol (an older
+    /// server, the relay). Pictures go as the JSON calls.
+    Unread,
+    /// The transport cannot say: a browser worker's `MessagePort` may lead
+    /// to a worker of another version (an older leader tab's). The client
+    /// asks with `pimble_rpc::BLOB_FRAMES_METHOD` before its first picture.
+    Ask,
+}
+
+impl PeerFrames {
+    /// What a handshake that settled it said (a WebSocket's subprotocol).
+    pub(crate) fn known(reads: bool) -> Self {
+        if reads {
+            Self::Read
+        } else {
+            Self::Unread
+        }
+    }
+}
+
 /// The connection has gone (its other side, or the transport under it).
 #[derive(Debug, thiserror::Error)]
 #[error("the connection to the Pimble server has gone")]
@@ -47,6 +74,10 @@ pub struct ConnectionGone;
 pub(crate) struct BlobLink {
     out: FrameTx,
     state: Mutex<Waiting>,
+    /// Whether the other side reads blob frames: set when the connection is
+    /// made if the transport knows ([`PeerFrames::Read`]), otherwise by the
+    /// answer to the first ask (`PimbleClient::blob_link`).
+    peer_reads: OnceCell<bool>,
 }
 
 #[derive(Default)]
@@ -70,8 +101,23 @@ impl Drop for Forget<'_> {
 }
 
 impl BlobLink {
-    fn new(out: FrameTx) -> Self {
-        Self { out, state: Mutex::new(Waiting::default()) }
+    fn new(out: FrameTx, peer_reads: OnceCell<bool>) -> Self {
+        Self { out, state: Mutex::new(Waiting::default()), peer_reads }
+    }
+
+    /// Whether the other side reads blob frames, settled once:
+    /// `ask` runs at most once at a time and only until it answers.
+    pub(crate) async fn peer_reads<F, Fut>(&self, ask: F) -> Result<bool>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<bool>>,
+    {
+        self.peer_reads.get_or_try_init(ask).await.copied()
+    }
+
+    /// Whether the other side is known to read blob frames, without asking.
+    pub(crate) fn known_to_read(&self) -> bool {
+        self.peer_reads.get() == Some(&true)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
@@ -193,20 +239,24 @@ impl TransportReceiverT for Receiver {
 }
 
 /// A client over a transport's two halves. `frames` says whether the other
-/// side reads blob frames (a server that took `pimble.frames.1`, or the
-/// session behind the in-process channel and a worker's port); when it does
-/// not, pictures travel as the JSON `getBlob`/`putBlob` calls. Natively it
-/// needs a tokio runtime, as every `PimbleClient` does; in a browser it runs
-/// on `spawn_local`.
-pub(crate) fn client_over(out: FrameTx, incoming: FrameStream, url: Url, frames: bool) -> PimbleClient {
-    let link = Arc::new(BlobLink::new(out.clone()));
+/// side reads blob frames, or that the client must ask ([`PeerFrames`]);
+/// when it does not, pictures travel as the JSON `getBlob`/`putBlob` calls.
+/// Natively it needs a tokio runtime, as every `PimbleClient` does; in a
+/// browser it runs on `spawn_local`.
+pub(crate) fn client_over(out: FrameTx, incoming: FrameStream, url: Url, frames: PeerFrames) -> PimbleClient {
+    let peer_reads = match frames {
+        PeerFrames::Read => OnceCell::new_with(Some(true)),
+        PeerFrames::Unread => OnceCell::new_with(Some(false)),
+        PeerFrames::Ask => OnceCell::new(),
+    };
+    let link = Arc::new(BlobLink::new(out.clone(), peer_reads));
     let receiver = Receiver { incoming, link: Arc::clone(&link) };
     let builder = ClientBuilder::default();
     #[cfg(not(target_arch = "wasm32"))]
     let client = builder.build_with_tokio(Sender(out), receiver);
     #[cfg(target_arch = "wasm32")]
     let client = builder.build_with_wasm(Sender(out), receiver);
-    PimbleClient::from_parts(client, url, frames.then_some(link))
+    PimbleClient::from_parts(client, url, (frames != PeerFrames::Unread).then_some(link))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -223,7 +273,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_gets_the_answer_carrying_its_id() {
         let (out, mut sent) = unbounded_channel();
-        let link = Arc::new(BlobLink::new(out));
+        let link = Arc::new(BlobLink::new(out, OnceCell::new_with(Some(true))));
         let calling = tokio::spawn({
             let link = Arc::clone(&link);
             async move { link.call(get(), Vec::new()).await }
@@ -242,7 +292,7 @@ mod tests {
     #[tokio::test]
     async fn a_closed_connection_fails_waiting_and_later_calls() {
         let (out, _sent) = unbounded_channel();
-        let link = Arc::new(BlobLink::new(out));
+        let link = Arc::new(BlobLink::new(out, OnceCell::new_with(Some(true))));
         let calling = tokio::spawn({
             let link = Arc::clone(&link);
             async move { link.call(get(), Vec::new()).await }
@@ -258,7 +308,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_answer_is_the_servers_error() {
         let (out, mut sent) = unbounded_channel();
-        let link = Arc::new(BlobLink::new(out));
+        let link = Arc::new(BlobLink::new(out, OnceCell::new_with(Some(true))));
         let calling = tokio::spawn({
             let link = Arc::clone(&link);
             async move { link.call(get(), Vec::new()).await }
