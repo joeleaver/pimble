@@ -576,7 +576,7 @@ Contract: `docs/NODE_DOCUMENT_CONTRACT.md` section 5. How to run it all on one m
 - **Scope sets**: which documents a root reaches. A plain store computes them from its
   tree; a vault store (ciphertext) keeps `<store>/scopes.json`, published by the owner's
   devices (`setScope`) and extended by the server when a scoped member creates a document
-  naming a parent it may write. `Reach` in `handler.rs` is the one place scoped reads,
+  naming a parent it may write. `Reach` in `handler/reach.rs` is the one place scoped reads,
   writes and notification delivery are judged.
 - **Keys**: every document has a data key, stored beside it wrapped under each scope key
   that may read it (`WrappedDek`, `vaultSetDocKeys`, `VaultFetchResponse.keys`). A new
@@ -693,7 +693,7 @@ vault-link start), so a reopened replica no longer reports a placeholder root.
 - `scripts/perf/` - profiling the desktop app: an isolated app on a store copy, a driver for rinch's debug port, per-thread CPU, and a patch that logs every DOM write
 - `crates/pimble-store/src/local.rs` - LocalStore
 - `crates/pimble-rpc/src/methods.rs` - RPC API trait
-- `crates/pimble-server/src/handler.rs` - RPC method implementations
+- `crates/pimble-server/src/handler.rs`, `handler/` - `RpcHandler`; `handler/api.rs` is the RPC trait, each method handing its request to the module under `handler/` that answers it
 - `crates/pimble-app/src/app/` - the UI tree: `mod.rs` (`build_view`), `explorer.rs`, `tree_row.rs`, `explorer_menu.rs` (the tree, rename, drag-and-drop, the row menu), `shell.rs` (the page and status bar), `search.rs`, and the dialogs (`store_modals.rs`, `share_modal.rs`, `hosting.rs`, `account.rs`, ...)
 - `crates/pimble-app/src/editor.rs` - the editor of each pane + collaboration wiring
 - `docs/SPLIT_VIEW_CONTRACT.md`, `crates/pimble-app/src/panes.rs`, `pane_view/` - the split view: the tiling model, and the pane and divider slots

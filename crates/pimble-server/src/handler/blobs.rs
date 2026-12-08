@@ -6,17 +6,20 @@
 
 use std::collections::HashSet;
 
+use base64::Engine;
+
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::{BlobId, BlobUrl, NodeId, StoreId, MAX_LINK_HOPS};
 use pimble_rpc::blob_frame::PutBlobChunk;
 use pimble_rpc::dispatch::blobs::{BlobApi, BlobRead};
 use pimble_rpc::dispatch::async_trait;
-use pimble_rpc::{to_rpc_error, GetBlobRequest, PutBlobResponse, BLOB_NOT_HERE};
+use pimble_rpc::{to_rpc_error, GetBlobRequest, GetBlobResponse, HaveBlobsRequest, HaveBlobsResponse, PutBlobRequest, PutBlobResponse, BLOB_CHUNK_BYTES, BLOB_NOT_HERE};
 use pimble_store::BlobStore;
 use tracing::debug;
 
-use super::{require_in_scope, write_refusal, Reach, RpcHandler};
+use super::reach::{require_in_scope, write_refusal, Reach};
+use super::RpcHandler;
 use crate::principal::{authorize, no_grant_for_document_error, principal_of, Access, Principal};
 
 impl RpcHandler {
@@ -122,6 +125,57 @@ impl RpcHandler {
             debug!("Stored blob {} ({} bytes, {}) in store {}", id, received, chunk.mime, store_id);
         }
         Ok(PutBlobResponse { url: BlobUrl::new(store_id, id), received, complete })
+    }
+
+    pub(super) async fn handle_put_blob(
+        &self,
+        ext: &Extensions,
+        request: PutBlobRequest,
+    ) -> Result<PutBlobResponse, ErrorObjectOwned> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&request.bytes)
+            .map_err(|e| to_rpc_error(format!("Invalid base64: {}", e)))?;
+        let total = request.total.unwrap_or(bytes.len() as u64);
+        let chunk = PutBlobChunk {
+            store_id: request.store_id,
+            node_id: request.node_id,
+            mime: request.mime,
+            offset: request.offset,
+            total,
+            blob_id: request.blob_id,
+            copy_of: request.copy_of,
+        };
+        self.write_blob_chunk(&principal_of(ext), chunk, bytes).await
+    }
+
+    pub(super) async fn handle_get_blob(
+        &self,
+        ext: &Extensions,
+        request: GetBlobRequest,
+    ) -> Result<GetBlobResponse, ErrorObjectOwned> {
+        // Clients from before the binary blob path: the same ranged read,
+        // base64 (docs/IMAGES_CONTRACT.md "The binary blob path").
+        let read = self.read_blob_chunk(&principal_of(ext), request, BLOB_CHUNK_BYTES).await?;
+        Ok(GetBlobResponse {
+            mime: read.mime,
+            bytes: base64::engine::general_purpose::STANDARD.encode(&read.bytes),
+            offset: read.offset,
+            total: read.total,
+        })
+    }
+
+    pub(super) async fn handle_have_blobs(
+        &self,
+        ext: &Extensions,
+        request: HaveBlobsRequest,
+    ) -> Result<HaveBlobsResponse, ErrorObjectOwned> {
+        let principal = principal_of(ext);
+        // A picture this principal may not read is not reported missing:
+        // whether a store holds one says nothing to someone who cannot read
+        // it, and nobody should be asked to send it.
+        let (blobs, readable) = self.blobs_for_read(&principal, request.store_id, &request.ids).await?;
+        let asked: Vec<BlobId> = request.ids.iter().copied().filter(|id| readable.contains(id)).collect();
+        Ok(HaveBlobsResponse { missing: blobs.missing(&asked).await })
     }
 }
 

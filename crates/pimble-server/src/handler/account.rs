@@ -16,14 +16,16 @@
 //! No password, auth key or code is logged or kept; the new recovery code
 //! leaves this server once, in the answer.
 
+use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::StoreId;
-use pimble_rpc::{to_rpc_error, CloudStoreMembersResponse, RpcError, MemberRole, ShareMember, ShareMemberStatus};
+use pimble_rpc::{to_rpc_error, EmptyResponse, CloudStoreMembersResponse, RpcError, MemberRole, ShareMember, ShareMemberStatus};
 use tracing::{info, warn};
 
 use super::{hosted_plain, RpcHandler};
 use crate::cloud::{CloudError, MemberView, Refusal};
 use crate::keystore::SignedInAccount;
+use crate::principal::{authorize_service_only, principal_of};
 
 /// The shortest password the account pages accept (`web/src/pages`).
 pub(crate) const MIN_PASSWORD: usize = 8;
@@ -289,6 +291,31 @@ impl RpcHandler {
         }
         .map_err(refusal)?;
         self.whole_store_answer(&account, store_id, encrypted).await
+    }
+
+    pub(super) async fn handle_cloud_change_password(&self, ext: &Extensions, request: pimble_rpc::CloudChangePasswordRequest) -> Result<EmptyResponse, ErrorObjectOwned> {
+        authorize_service_only(&principal_of(ext), "cloudChangePassword")?;
+        self.change_password(request.current_password, request.new_password).await.map(|()| EmptyResponse {})
+    }
+
+    pub(super) async fn handle_cloud_new_recovery_code(&self, ext: &Extensions, request: pimble_rpc::CloudNewRecoveryCodeRequest) -> Result<pimble_rpc::CloudNewRecoveryCodeResponse, ErrorObjectOwned> {
+        authorize_service_only(&principal_of(ext), "cloudNewRecoveryCode")?;
+        self.new_recovery_code(request.current_password).await.map(|code| pimble_rpc::CloudNewRecoveryCodeResponse { code })
+    }
+
+    pub(super) async fn handle_cloud_store_members(&self, ext: &Extensions, request: pimble_rpc::CloudStoreRef) -> Result<pimble_rpc::CloudStoreMembersResponse, ErrorObjectOwned> {
+        authorize_service_only(&principal_of(ext), "cloudStoreMembers")?;
+        self.store_members(request.store_id).await
+    }
+
+    pub(super) async fn handle_cloud_store_set_member(&self, ext: &Extensions, request: pimble_rpc::CloudStoreSetMemberRequest) -> Result<pimble_rpc::CloudStoreMembersResponse, ErrorObjectOwned> {
+        authorize_service_only(&principal_of(ext), "cloudStoreSetMember")?;
+        self.store_set_member(request.store_id, &request.email, request.role).await
+    }
+
+    pub(super) async fn handle_cloud_store_remove_member(&self, ext: &Extensions, request: pimble_rpc::CloudStoreRemoveMemberRequest) -> Result<pimble_rpc::CloudStoreMembersResponse, ErrorObjectOwned> {
+        authorize_service_only(&principal_of(ext), "cloudStoreRemoveMember")?;
+        self.store_remove_member(request.store_id, &request.email).await
     }
 }
 
