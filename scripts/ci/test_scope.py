@@ -24,8 +24,8 @@ NO_RUST_TESTS = ("docs/", "site/", "web/", "diagnostics/", "tools/")
 # metadata cannot see the edge: crate -> the crates its tests use. Add a line
 # whenever a test reads another crate's files or runs its binary.
 #
-# pimble-server's sharing tests (tests/share.rs, tests/vault_link.rs) run the
-# pimble-cloud binary and read its schema.rhype.
+# pimble-server's tests/real_accounts_service.rs runs the
+# pimble-cloud binary and reads its schema.rhype.
 TEST_USES = {"pimble-server": {"pimble-cloud"}}
 
 # pimble-server's tests/test_isolation.rs scans the sources of every crate, so

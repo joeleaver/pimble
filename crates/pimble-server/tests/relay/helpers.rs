@@ -2,7 +2,7 @@
 
 use super::*;
 
-// ── Small generic helpers (mirrors tests/share.rs) ────────────────────────
+// ── Small generic helpers (mirrors tests/share/) ────────────────────────
 
 pub(crate) async fn node_text(client: &PimbleClient, store_id: StoreId, node_id: NodeId) -> String {
     match client.get_node(store_id, node_id).await {
