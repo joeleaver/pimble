@@ -1,10 +1,12 @@
 //! An MCP app's config file, as Pimble reads and changes it: the `mcpServers`
 //! object of a JSON file (Claude, Cursor) or the `[mcp_servers]` table of
 //! ChatGPT / Codex's `config.toml`. An entry reaches Pimble one of two ways
-//! (docs/MCP_CONTRACT.md, "One MCP for every agent", item 8): it runs
-//! `pimble-mcp` with the key in its environment (the bridge, which works
-//! whether or not Pimble runs), or it names the server's `/mcp` URL with the
-//! key as a bearer header. Pimble changes only the entries it is
+//! (docs/MCP_CONTRACT.md, "One MCP for every agent", item 8): it names the
+//! server's `/mcp` URL with the key as a bearer header, which Pimble writes
+//! wherever the app takes a URL, or it runs `pimble-mcp` with the key in its
+//! environment (the bridge, a pipe to the same `/mcp`), which Pimble writes
+//! only where the app takes nothing but a command, and still reads in entries
+//! written before 2026-12-08. Pimble changes only the entries it is
 //! asked to, keeps the rest of the file as written, keeps the old file beside
 //! it as `.pimble-backup`, and writes the new one in one rename. A file that
 //! does not parse is left alone.

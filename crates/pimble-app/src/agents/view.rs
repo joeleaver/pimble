@@ -4,7 +4,7 @@
 use rinch::prelude::*;
 
 use super::picker::{chevron, from_above, role_buttons, role_style, role_tip, rows, row_label, set_role, toggle_row};
-use super::{choice_of, grants_of, last_used, listed_rows, remove, set_up, snippet, summary, Choice, ClientApp, Editing};
+use super::{choice_of, grants_of, last_used, listed_rows, remove, set_up, snippet, RUNNING_APP, summary, Choice, ClientApp, Editing};
 use crate::protocol::BackendCommand;
 use crate::state::AppStore;
 
@@ -223,11 +223,7 @@ pub(crate) fn render_page(__scope: &mut RenderScope, store: AppStore) -> NodeHan
                             {move || ui.created.get().map(|(_, _, app)| app.add_hint()).unwrap_or_default()}
                         }
                     }
-                    Checkbox {
-                        label: "Connect over HTTP (needs Pimble running)",
-                        checked_fn: move || ui.over_http.get(),
-                        onchange: move || ui.over_http.set(!untracked(|| ui.over_http.get())),
-                    }
+                    div { class: "pimble-agents__hint", {RUNNING_APP} }
                     div {
                         style: {move || if ui.setup.get().is_empty() { "display: none;" } else { "font-size: 13px;" }},
                         {move || ui.setup.get()}
@@ -235,7 +231,7 @@ pub(crate) fn render_page(__scope: &mut RenderScope, store: AppStore) -> NodeHan
                     div { class: "pimble-agents__label", "Or add it to the app's MCP settings yourself:" }
                     pre {
                         class: "pimble-agents__snippet",
-                        {move || ui.created.get().map(|(a, key, app)| snippet(app, &a.name, &key, ui.over_http.get())).unwrap_or_default()}
+                        {move || ui.created.get().map(|(a, key, app)| snippet(app, &a.name, &key)).unwrap_or_default()}
                     }
                     div {
                         style: "display: flex; gap: 8px; justify-content: flex-end;",
@@ -244,7 +240,7 @@ pub(crate) fn render_page(__scope: &mut RenderScope, store: AppStore) -> NodeHan
                             variant: "light",
                             onclick: move || {
                                 if let Some((a, key, app)) = untracked(|| ui.created.get()) {
-                                    let _ = crate::links::copy_text(&snippet(app, &a.name, &key, untracked(|| ui.over_http.get())));
+                                    let _ = crate::links::copy_text(&snippet(app, &a.name, &key));
                                     ui.setup.set("Copied.".into());
                                 }
                             },

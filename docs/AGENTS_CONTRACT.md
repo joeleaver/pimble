@@ -142,18 +142,21 @@ Pimble adds one `mcpServers.pimble-<agent name>` entry and touches nothing else:
 
 | Client | File |
 | --- | --- |
-| Claude | every `claude_desktop_config.json` an installed Claude app reads (below: the plain one, Linux `~/.config/Claude/`, Windows `%APPDATA%\Claude\`, macOS `~/Library/Application Support/Claude/`, and the Windows package's private copy), and `~/.claude.json` user scope (with `"type": "stdio"`) when `~/.claude.json` or `~/.claude/` is there |
-| ChatGPT desktop, Codex CLI and IDE extension | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`): a `[mcp_servers.pimble-<name>]` table with `command` and an `env` table, merged with `toml_edit` so the file's comments and layout stay |
+| Claude | every `claude_desktop_config.json` an installed Claude app reads (below: the plain one, Linux `~/.config/Claude/`, Windows `%APPDATA%\Claude\`, macOS `~/Library/Application Support/Claude/`, and the Windows package's private copy), and `~/.claude.json` user scope (with `"type": "http"`) when `~/.claude.json` or `~/.claude/` is there |
+| ChatGPT desktop, Codex CLI and IDE extension | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`): a `[mcp_servers.pimble-<name>]` table with `url` and an `http_headers` table, merged with `toml_edit` so the file's comments and layout stay |
 | Cursor | `~/.cursor/mcp.json` |
 
-The entry names the installed `pimble-mcp` by absolute path (the self-updating install's
-folder, so updates keep it working) and passes the key through `env`. Since 2026-12-07
-that `pimble-mcp` is a bridge to the server's `/mcp` (docs/MCP_CONTRACT.md, "One MCP for
-every agent"), and "Connect over HTTP (needs Pimble running)" writes the URL instead:
-`"url": "http://127.0.0.1:7462/mcp"` with `"headers": {"Authorization": "Bearer <key>"}`
-(`"type": "http"` in `~/.claude.json`; `url` and `http_headers` in Codex's TOML). Claude's
-files all get the same entry, so wherever the Claude app is installed (its Chat tab takes
-only commands) every Claude file gets the bridge, and the sentence after "Add" says so. An
+**Every agent connects to the MCP the running app serves, over HTTP; there is no choice**
+(Joe, 2026-12-08: "It should be the only choice"; docs/MCP_CONTRACT.md, "One MCP for every
+agent", item 8). Wherever the app takes a URL the entry is
+`"url": "http://127.0.0.1:<the app's server port>/mcp"` with
+`"headers": {"Authorization": "Bearer <key>"}` (`"type": "http"` in `~/.claude.json`; `url`
+and `http_headers` in Codex's TOML). The Claude app's `claude_desktop_config.json` takes only
+commands, so there the entry names the installed `pimble-mcp` by absolute path (the
+self-updating install's folder, so updates keep it working) with the key in `env`: that
+`pimble-mcp` is only a pipe to the same `/mcp`. Both Claude files carry the same name and
+key; the Code tab, which reads both, loads the `~/.claude.json` copy, the HTTP one. The
+dialog says, under "Add to ...", that agents connect to Pimble while it is running. An
 entry naming `/mcp` on loopback counts as Pimble's, like one running `pimble-mcp`. The file is read,
 the entry merged in, a backup written beside it (`.pimble-backup`), and the result
 written atomically; a file that does not parse is left alone and the person gets the
@@ -163,10 +166,13 @@ snippet instead.
 sessions carried every Pimble tool twice). The Claude app's Chat tab reads only
 `claude_desktop_config.json`; `claude` in a terminal reads only `~/.claude.json`; the
 app's Code tab reads both, and loads an entry once when both files name it alike (the
-`~/.claude.json` copy wins; tested 2026-11-24). So "Add to Claude" writes the same entry
-(name, command, key) to both files, and **takes every other Pimble entry out of both**
-(an entry whose `command` is a file named `pimble-mcp`/`pimble-mcp.exe`, whatever its
-name): the entries of the old "Claude Desktop" and "Claude Code" choices
+`~/.claude.json` copy wins; tested 2026-11-24). So "Add to Claude" writes one entry, the
+same name and key, to both files (since 2026-12-08 the bridge in the app's file and the URL
+in `~/.claude.json`, which the Code tab loads by that rule; the 2026-11-24 test had the same
+command in both, so the first walk-through with the two forms confirms the Code tab loads
+one), and **takes every other Pimble entry out of both** (an entry whose `command` is a
+file named `pimble-mcp`/`pimble-mcp.exe`, or whose `url` is `/mcp` on loopback, whatever
+its name): the entries of the old "Claude Desktop" and "Claude Code" choices
 (`pimble-claude-desktop`, `pimble-claude-code`), a hand-made pair, a stale entry under the
 new name. Each Claude file ends with exactly one Pimble entry. The other apps replace only
 an entry of the same name.
