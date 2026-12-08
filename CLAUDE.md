@@ -68,7 +68,7 @@ the hosted server to this version together.
 | `pimble-plugins` | `index_units_for`: search units per built-in node type; the WASM host (`docs/PLUGINS_CONTRACT.md`) to come behind the `wasm-host` feature, which pulls in wasmtime and is off by default | Search units done; host not started |
 | `pimble-app` | UI library (desktop and web) plus the `pimble` desktop binary | Works: two-window live editing, persistence, local and remote mounts, replica sync UI |
 | `pimble-cli` | server, stores, nodes, mounts, replica sync, search | Complete |
-| `pimble-mcp` | MCP server over stdio: an LLM reads, searches and writes the open stores through the local server, canvases included (`docs/MCP_CONTRACT.md`) | Built, Linux walk-through passed |
+| `pimble-mcp` | the MCP tools: an LLM reads, searches and writes the open stores, canvases included (`docs/MCP_CONTRACT.md`). A library served over Streamable HTTP at `/mcp` by whichever process runs the local server (the app, or a `pimble-mcp` that started it), one API per agent, the agent's key as the bearer token; the binary is a stdio bridge to that `/mcp` | Built; HTTP 2026-12-07 |
 | `pimble-import` | Scrivener + RTF import | Complete |
 | `pimble-ui` | rinch components with no app state, drawn alike by the app and plugins: presence chips and dots, icons, theme colors | Complete |
 | `pimble-themes` | document themes as data: the token table (today's look as every default), typed checks, the nine built-ins, bases, the theme in force on a chain, `draw` to `--pd-*` properties and modifier classes, the bundled fonts (`docs/THEMES_CONTRACT.md`) | Wave 1 done; theme nodes, app themes to come |
@@ -684,7 +684,7 @@ vault-link start), so a reopened replica no longer reports a placeholder root.
 - `crates/pimble-server/tests/common/mod.rs` - the sharing test harness (`share.rs`, `share_upkeep.rs`): stub accounts service, hosted server, cuttable relay, fixture
 - `docs/RELAY_CONTRACT.md`, `crates/pimble-server/src/relay_face.rs`, `relay_tunnel.rs`, `crates/pimble-cloud/src/relay.rs` - sharing from an unhosted store
 - `scripts/local-stack/` - the whole stack on one machine, and the sharing walk-through
-- `docs/MCP_CONTRACT.md`, `crates/pimble-mcp/`, `scripts/mcp/` - the MCP server, its tools, and driving it over stdio
+- `docs/MCP_CONTRACT.md`, `crates/pimble-mcp/`, `scripts/mcp/` - the MCP server, its tools, and driving it over stdio; `crates/pimble-server/src/mcp_http.rs` - who reaches `/mcp` (loopback `Host`, no `Origin`, an agent's key)
 - `crates/pimble-crdt/src/markdown.rs` - Markdown in and out of a node's content, and the edits that touch only the blocks they name
 - `crates/pimble-server/src/local.rs` - how every local client finds, joins or starts the server; the open-store list
 - `scripts/perf/` - profiling the desktop app: an isolated app on a store copy, a driver for rinch's debug port, per-thread CPU, and a patch that logs every DOM write

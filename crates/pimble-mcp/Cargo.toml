@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "pimble-mcp"
 path = "src/main.rs"
@@ -35,7 +38,13 @@ yrs = { workspace = true }
 pimble-rpc = { workspace = true }
 pimble-client = { workspace = true }
 pimble-server = { workspace = true }
-rmcp = { version = "3.5", default-features = false, features = ["server", "transport-io", "macros", "base64"] }
+rmcp = { version = "3.5", default-features = false, features = ["server", "client", "transport-io", "macros", "base64", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
+# The `/mcp` endpoint (crate::http) is a service inside the server's own HTTP
+# stack: jsonrpsee's body and request types, tower's `Service`.
+jsonrpsee = { workspace = true }
+http = "1"
+tower = { version = "0.4", features = ["util"] }
+tokio-util = "0.7"
 schemars = "1.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -48,7 +57,8 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
-jsonrpsee = { workspace = true }
+# Raw requests at `/mcp`, for what an MCP client would never send (src/http_tests.rs).
+reqwest = { version = "0.13", default-features = false }
 
 [features]
 default = ["onnx-download"]

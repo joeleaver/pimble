@@ -66,6 +66,12 @@ pub fn handed_over() {
     HANDED_OVER.store(true, Ordering::SeqCst);
 }
 
+/// Whether this process's server handed over and no reconnect has happened
+/// since: a server it owns is stopping, not serving.
+pub fn is_handed_over() -> bool {
+    HANDED_OVER.load(Ordering::SeqCst)
+}
+
 /// Which program this process is, as `serverInfo` reports it: set once at
 /// start by the app (`"app"`) and `pimble-mcp` (`"mcp"`).
 static HOST_KIND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
@@ -78,6 +84,16 @@ pub fn set_host_kind(kind: &'static str) {
 /// Which program this process is; empty when it never said.
 pub fn host_kind() -> &'static str {
     HOST_KIND.get().copied().unwrap_or("")
+}
+
+/// The MCP tools a server this process starts serves at `/mcp`
+/// (docs/MCP_CONTRACT.md, "One MCP for every agent"): set once at start by the
+/// app and `pimble-mcp`, before connecting.
+static MCP_ENDPOINT: std::sync::OnceLock<crate::mcp_http::McpEndpoint> = std::sync::OnceLock::new();
+
+/// Serve `endpoint` at `/mcp` on any server this process starts.
+pub fn set_mcp_endpoint(endpoint: crate::mcp_http::McpEndpoint) {
+    let _ = MCP_ENDPOINT.set(endpoint);
 }
 
 /// This build's version, the one a server it finds is compared with.
@@ -264,13 +280,11 @@ async fn connect_or_start(join_only: bool) -> Result<(PimbleClient, Option<Pimbl
         }
 
         // No server running — try to start one
-        let mut server = match addr.parse() {
-            Ok(addr) => PimbleServer::with_config(ServerConfig {
-                addr,
-                ..Default::default()
-            }),
-            Err(_) => PimbleServer::new(),
-        };
+        let mut server = PimbleServer::with_config(ServerConfig {
+            addr: addr.parse().unwrap_or_else(|_| ServerConfig::default().addr),
+            mcp: MCP_ENDPOINT.get().cloned(),
+            ..Default::default()
+        });
         match server.start().await {
             Ok(()) => {
                 start_server_log();
