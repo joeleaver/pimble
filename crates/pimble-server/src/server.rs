@@ -360,9 +360,17 @@ impl PimbleServer {
             manager.flush_all().await?;
         }
 
+        // Stopped means the port is free: jsonrpsee's `stop` only asks, and
+        // its listener stays bound until every connection has drained, so a
+        // server started on the same address in this process (a test, or
+        // `local::reconnect` after stopping its own) found it in use. The
+        // wait is bounded: a peer that never lets go is not a reason to hang.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(handle) = self.handle.take() {
             handle.stop().map_err(|e| crate::ServerError::Server(e.to_string()))?;
+            if tokio::time::timeout(STOP_DRAIN, handle.stopped()).await.is_err() {
+                tracing::warn!("Pimble server: connections still open {STOP_DRAIN:?} after stopping; its port may stay in use until they close");
+            }
             info!("Pimble server stopped");
         }
         Ok(())
@@ -397,6 +405,10 @@ impl Default for PimbleServer {
 /// agree on it.
 #[cfg(not(target_arch = "wasm32"))]
 const EMBEDDING_MODEL: &str = "all-MiniLM-L6-v2";
+
+/// How long `stop` waits for connections to drain and the port to be freed.
+#[cfg(not(target_arch = "wasm32"))]
+const STOP_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Point the embedding model cache at a stable, per-user directory and force
 /// the model to load once, before any store's `SearchIndex` can start its
