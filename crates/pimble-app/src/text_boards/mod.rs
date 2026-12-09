@@ -11,7 +11,12 @@
 //!   `<src>#canvas=<id>` (`#board=` before 2026-10-23, still read), and the
 //!   loader answers with the board in the host node's `data["board:<id>"]`
 //!   rendered (its visible extent, trimmed), or with the picture itself while
-//!   nothing is drawn on it (docs/CANVAS_CONTRACT.md);
+//!   nothing is drawn on it (docs/CANVAS_CONTRACT.md), as a preview no wider
+//!   than the text in screen pixels (`sizes`);
+//! * a picture with no `data-board` (put in before every picture was a
+//!   canvas) asks for its `pimble-blob:` `src`, answered with that preview
+//!   too: rinch is never handed a picture's stored bytes, which it would
+//!   decode and keep at full size;
 //! * a board node embedded in text has `src` `pimble-board:<store>/<node>`
 //!   (`#frame=<id>` for one frame), and the loader answers with that board
 //!   node rendered, live: while it is shown this window holds the board's
@@ -73,15 +78,20 @@ mod controls;
 mod hosts;
 mod hover;
 mod render;
+mod sizes;
 
 pub use atoms::*;
 pub(crate) use controls::*;
 pub(crate) use hosts::*;
 pub use hover::*;
 pub(crate) use render::*;
+use sizes::*;
 
 /// The scheme of an embedded board's `src`, without the colon.
 pub(crate) const BOARD_SCHEME: &str = "pimble-board";
+/// The scheme of a stored picture's `src`, without the colon: answered here
+/// too, so rinch is never handed a picture's stored bytes.
+const BLOB_SCHEME: &str = "pimble-blob";
 
 /// What the source of a picture in text carries after its blob URL: the id
 /// of its canvas in the host note's `data` (docs/CANVAS_CONTRACT.md,
@@ -141,11 +151,18 @@ enum Source {
     Marked { blob: Option<BlobUrl>, board: String },
     /// A board node embedded in text.
     Embed(BoardUrl),
+    /// A picture put in text before every picture was a canvas: no board,
+    /// shown as it came in (a preview at the size shown, like a canvas with
+    /// nothing drawn on it).
+    Bare(BlobUrl),
 }
 
 fn parse_source(src: &str) -> Option<Source> {
     if let Some(url) = BoardUrl::parse(src) {
         return Some(Source::Embed(url));
+    }
+    if !is_marked_src(src) {
+        return BlobUrl::parse(src).map(Source::Bare);
     }
     let (blob, board) = src.split_once(CANVAS_FRAGMENT).or_else(|| src.split_once(BOARD_FRAGMENT))?;
     let blob = if blob == IN_TEXT_SRC { None } else { Some(BlobUrl::parse(blob)?) };
@@ -161,8 +178,9 @@ pub(crate) fn marked_src(blob_src: &str, board: &str) -> String {
     format!("{blob_src}{CANVAS_FRAGMENT}{board}")
 }
 
-/// Whether the loader for `pimble-blob:` should hand `src` here.
-pub(crate) fn is_marked_src(src: &str) -> bool {
+/// Whether `src` names a canvas in text (a picture with its board), not a
+/// picture alone.
+pub(super) fn is_marked_src(src: &str) -> bool {
     src.contains(CANVAS_FRAGMENT) || src.contains(BOARD_FRAGMENT)
 }
 
@@ -190,7 +208,10 @@ pub(crate) fn install_image_source() {
         })
     });
     static REGISTERED: std::sync::Once = std::sync::Once::new();
-    REGISTERED.call_once(|| rinch::image::register_image_scheme(BOARD_SCHEME, load));
+    REGISTERED.call_once(|| {
+        rinch::image::register_image_scheme(BOARD_SCHEME, load);
+        rinch::image::register_image_scheme(BLOB_SCHEME, load);
+    });
 }
 
 #[cfg(all(test, feature = "native"))]

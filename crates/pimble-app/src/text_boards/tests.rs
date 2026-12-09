@@ -462,6 +462,41 @@ fn sources_are_told_apart() {
     assert_eq!(parse_source(IN_TEXT_SRC), None);
     let embed = BoardUrl::new(StoreId::new(), NodeId::new());
     assert_eq!(parse_source(&embed.to_string()), Some(Source::Embed(embed)));
-    assert_eq!(parse_source(&blob.to_string()), None, "a plain picture is the blob loader's");
+    assert_eq!(parse_source(&blob.to_string()), Some(Source::Bare(blob)), "a picture put in before canvases");
+    assert!(!is_marked_src(&blob.to_string()));
     assert_eq!(parse_source(&format!("{blob}#board=<x>")), None);
+}
+
+/// A picture with no canvas (put in before every picture was one) is shown
+/// as a canvas with nothing drawn on it is: "nothing yet" until its bytes
+/// come, then a preview no wider than the text, never its stored bytes
+/// (rinch would decode and keep them at full size).
+#[test]
+fn a_bare_picture_is_shown_as_a_preview_never_its_original() {
+    let (store, _commands) = store_with_commands();
+    let (store_id, node_id) = (StoreId::new(), NodeId::new());
+    crate::editor::start_editing(store, P[0], store_id, node_id, &[]);
+    let blob = BlobUrl::new(store_id, pimble_core::BlobId::new());
+    let src = blob.to_string();
+    match load(&src) {
+        rinch::image::ImageLoadResult::Loaded(bytes) => assert_eq!(bytes, nothing_yet(), "nothing yet, never the original"),
+        _ => panic!("the loader answers with bytes"),
+    }
+    wanted(&src);
+
+    let px = shown_px(text_width());
+    let wide = px + 900;
+    let original =
+        Arc::new(pimble_board::RgbaImage { width: wide, height: 8, data: vec![200; (wide * 8 * 4) as usize] }.encode_png().unwrap());
+    crate::pictures::loaded(blob, &Ok(original.clone()));
+    blob_arrived(&blob);
+    let shown = rendered(|r| r.images.get(&src).cloned()).expect("shown once its picture came");
+    assert_ne!(shown, original);
+    let shown = ::image::load_from_memory(&shown).unwrap();
+    assert_eq!(shown.width(), px, "made as wide as the text, in screen pixels");
+    match load(&src) {
+        rinch::image::ImageLoadResult::Loaded(bytes) => assert_ne!(bytes, *original),
+        _ => panic!("the loader answers with bytes"),
+    }
+    crate::editor::stop_editing(store, P[0]);
 }

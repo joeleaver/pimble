@@ -420,6 +420,43 @@ frame, since it is vector; what the board shows, or "with all markup"), "Save Or
 As..." (a selected picture's bytes), and "Flatten into New Image" (a new blob and a new
 image node; the markup is not carried over).
 
+### Pictures held at the size drawn (2026-12-09)
+
+A decoded picture costs four bytes a pixel: a phone's photo is 50 MB, and before
+2026-12-09 every picture a board or a canvas in text drew was held whole, with its
+smaller copies, until 512 MB of them were (a note with two photos: about 120 MB kept,
+and nothing let go when the note closed). Now:
+
+- **Held at the detail drawn.** `pimble_board::Picture` keeps its full size (crops,
+  placements and every size read are in the picture's own pixels) and may hold its
+  pixels reduced by a power of two (`Picture::decode_reduced`, `reduced`,
+  `reduction`). The renderer asks for a picture element through
+  `PictureSource::picture_for(src, scale)`, the scale it is drawn at; `reduction_for`
+  says how coarse it may be held there and stay sharp (at least one held pixel per
+  output pixel). `PictureSource::picture` is full detail, and is what paint layers'
+  pixels, symbols, feathered elements and every exact copy (export, flattening) draw
+  from.
+- **The app's cache** (`boards/picture_cache.rs`) answers a draw with what it holds
+  when that is fine enough, else decodes the finer detail from the bytes and answers
+  the coarser picture meanwhile; the views showing it are drawn again when it comes.
+  Zooming a canvas in reaches full detail this way.
+- **What is kept** (`boards/picture_keep.rs`) is what the views on screen need, not a
+  budget: `picture_needs` says, per picture, the detail a board in a pane needs at its
+  zoom (pictures off screen at most `OFF_SCREEN_SIDE`, 1,024 pixels, on their longest
+  side), and each canvas in text shown says what it drew with. A picture held finer
+  than its views need is held coarser once no draw has needed the finer detail for 4
+  seconds (zoomed in, then out); a picture a shown board names that no view needs (a
+  paint layer's) is a spare, kept up to 128 MB; anything else goes after 4 seconds
+  undrawn, with its bytes. Closing a note lets go of its pictures.
+- **A picture in text shown as it came in** (nothing drawn on its canvas) is handed to
+  rinch made at the width it is shown at (`pimble_image::preview`: the widest pane's
+  text at the screen's scale, never narrower than its CSS pixels, so it lays out as the
+  original would; upright by its EXIF orientation, with its color profile), never as
+  its original bytes when those are wider: rinch decodes what it is given at full size
+  and keeps it. Until the canvas is made, the loader answers one transparent pixel.
+  When the text grows wider or the screen's scale grows, what was made narrower is made
+  again (`text_boards/sizes.rs`).
+
 ## 9. The MCP
 
 `read_node` on a board node, and on a node whose text has marked-up pictures, describes

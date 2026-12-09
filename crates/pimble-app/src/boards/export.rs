@@ -292,7 +292,7 @@ fn pictures_ready(snapshot: &BoardSnapshot) -> bool {
     let source = picture_source();
     let mut ready = true;
     for src in snapshot.picture_srcs() {
-        if source(&src).is_some() {
+        if pimble_board::PictureSource::picture(&source, &src).is_some() {
             continue;
         }
         match picture_bytes(&src).and_then(|bytes| Picture::decode(&bytes).ok().map(|p| (p, bytes))) {
