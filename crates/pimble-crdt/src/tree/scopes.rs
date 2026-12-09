@@ -127,7 +127,7 @@ impl Tree {
     /// grouping). A group's members are compared as sets: both sides list
     /// them in their map's order.
     #[cfg(any(test, feature = "index-check"))]
-    fn check_scope_groups(&self, scope_roots: &[NodeId], groups: &HashMap<NodeId, Vec<NodeId>>) {
+    pub(super) fn check_scope_groups(&self, scope_roots: &[NodeId], groups: &HashMap<NodeId, Vec<NodeId>>) {
         let documents = super::reads::Documents(&self.docs);
         let sorted = |groups: &HashMap<NodeId, Vec<NodeId>>| -> std::collections::BTreeMap<String, Vec<String>> {
             groups
@@ -167,7 +167,7 @@ fn scope_groups_in<R: StructureReads>(reads: &R, scope_roots: &[NodeId]) -> Hash
             if roots.contains(&cur) {
                 top = Some(cur);
             }
-            match reads.share_link(cur).and_then(|(_, parent)| parent) {
+            match reads.stored_parent(cur) {
                 Some(parent) if reads.is_held(parent) => cur = parent,
                 _ => break,
             }

@@ -115,6 +115,10 @@ pimble-board = { workspace = true }
 # A tiny local JWKS endpoint for jwt.rs's and tests/auth.rs's tests
 # (docs/CLOUD_CONTRACT.md "B: pimble-server" item 8).
 axum = "0.8"
+# The structure index's checks in every repair the suites drive, partial
+# replicas and shares included: `Tree::check_index` and the repair oracle
+# (docs/STRUCTURE_INDEX_CONTRACT.md section 5).
+pimble-crdt = { workspace = true, features = ["index-check"] }
 # tests/relay.rs's stand-in for Pimble Cloud's relay upgrades two of the
 # accounts stub's routes to WebSockets by hand with the hyper and
 # tokio-tungstenite above, so axum's own `ws` feature, which would bring a

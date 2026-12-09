@@ -33,6 +33,9 @@ pub(crate) trait StructureReads {
     /// `NodeDoc::placement`: the stored `parent_id` of a node, `None` when
     /// `id` is not one (not held, uninitialized or tombstoned).
     fn placement(&self, id: NodeId) -> Option<Option<NodeId>>;
+    /// The stored `parent_id` of an initialized document, tombstoned or not
+    /// (`NodeDoc::stored_fields().parent_id`).
+    fn stored_parent(&self, id: NodeId) -> Option<NodeId>;
     /// `NodeDoc::is_tombstone`.
     fn is_tombstone(&self, id: NodeId) -> bool;
     /// `NodeDoc::attached_to`.
@@ -63,6 +66,10 @@ impl StructureReads for StructureIndex {
 
     fn placement(&self, id: NodeId) -> Option<Option<NodeId>> {
         self.get(id).and_then(|e| e.placement())
+    }
+
+    fn stored_parent(&self, id: NodeId) -> Option<NodeId> {
+        self.get(id).and_then(|e| e.stored_parent())
     }
 
     fn is_tombstone(&self, id: NodeId) -> bool {
@@ -111,6 +118,10 @@ impl StructureReads for Documents<'_> {
 
     fn placement(&self, id: NodeId) -> Option<Option<NodeId>> {
         self.0.get(&id).and_then(|d| d.placement())
+    }
+
+    fn stored_parent(&self, id: NodeId) -> Option<NodeId> {
+        self.0.get(&id).and_then(|d| d.stored_fields().ok()).and_then(|f| f.parent_id)
     }
 
     fn is_tombstone(&self, id: NodeId) -> bool {

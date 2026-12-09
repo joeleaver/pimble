@@ -186,3 +186,24 @@ fn scope_groups_over_the_index_equal_those_over_the_documents() {
     assert_eq!(repaired.node_ids(), vec![folder]);
     assert_eq!(partial.get_children(folder).unwrap(), vec![note, on_its_way]);
 }
+
+/// The scope groups' oracle can fail too: an entry whose `parent_id` says
+/// what its document does not puts the node in another group.
+#[test]
+fn the_scope_groups_oracle_fails_when_an_entry_differs_from_its_document() {
+    let (mut tree, root) = tree();
+    let (first, second, note) = (id(), id(), id());
+    tree.add_node(first, Some(root), Place::Last, "folder", "First", T1).unwrap();
+    tree.add_node(second, Some(root), Place::Last, "folder", "Second", T1).unwrap();
+    tree.add_node(note, Some(first), Place::Last, "document", "Note", T1).unwrap();
+    let roots = [first, second];
+    tree.check_scope_groups(&roots, &tree.scope_groups(&roots));
+
+    let mut wrong = tree.entry(note).unwrap().clone();
+    wrong.fields.as_mut().unwrap().parent_id = Some(second);
+    tree.index.adopt(note, wrong);
+    let groups = tree.scope_groups(&roots);
+    assert!(groups[&second].contains(&note), "the index now groups the note under the other root");
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.check_scope_groups(&roots, &groups)));
+    assert!(checked.is_err(), "check_scope_groups fails on an entry that differs from its document");
+}
