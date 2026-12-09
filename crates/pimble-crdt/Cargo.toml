@@ -24,6 +24,10 @@ sha2 = "0.10"
 uuid = { workspace = true }
 
 [features]
-# `Tree::check_index` outside this crate's own tests and debug builds: the
-# index-equals-rebuild check, for other crates' tests built with --release.
+# The structure index's checks outside this crate's own tests, for other
+# crates' tests built with --release: `Tree::check_index` (the index equals
+# one built again) and the repair oracle (docs/STRUCTURE_INDEX_CONTRACT.md
+# section 5), which runs the analysis over the documents beside the one over
+# the index before every repair and in `repair_held`, about doubling what a
+# repair costs. Never on in a shipped build.
 index-check = []

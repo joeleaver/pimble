@@ -9,7 +9,8 @@
 //! - What a merged update earns as notifications ([`NodeChange`],
 //!   [`derive_changes`]).
 //! - Which scope a document is in, and repairing a partial replica one scope
-//!   at a time ([`Tree::roots_above`], [`Tree::repair_held`]).
+//!   at a time ([`Tree::roots_above`], [`Tree::repair_held`]), live with
+//!   repair in the tree's own `scopes` module: they read what repair reads.
 //! - Which root the documents say a store has ([`Tree::document_root`],
 //!   [`Tree::reroot`]).
 //! - "Recently Deleted..." ([`Tree::deleted`]).
@@ -22,13 +23,13 @@
 //! What a grant's role allows of a document is `pimble_core::StoreAccess`'s
 //! (`of_role`, `widest`, `on_document`): it needs no documents.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use pimble_core::{LinkResolution, Node, NodeId, Place, StoreId, MAX_LINK_HOPS};
 
 use crate::index::{Entry, HeldDoc};
 use crate::node_doc::{NodeFields, NodeUpdateEffect};
-use crate::tree::{Tree, TreeEdit};
+use crate::tree::Tree;
 use crate::{CrdtError, Result};
 
 // ── Deriving notifications from a merged update ─────────────────────────
@@ -142,139 +143,6 @@ pub fn derive_changes(node_id: NodeId, root: NodeId, before: Option<&Entry>, aft
         kinds.push(NodeChange::TreeStructure { node_ids: vec![node_id] });
     }
     kinds
-}
-
-// ── Scopes, and repairing a partial replica ─────────────────────────────
-
-impl Tree {
-    /// The `roots` on `id`'s stored parent chain, itself included, nearest
-    /// first, through held documents (tombstones too: a deleted document
-    /// stays with its scope). An attachment is where its host is. The
-    /// scopes a document is in: what a partial replica's write guard and
-    /// the browser's access judgement read, and where "Put Back" puts a
-    /// node no list names. Empty when `roots` is (a whole store) or none is
-    /// reached. Bounded, so an unrepaired cycle cannot loop.
-    pub fn roots_above(&self, roots: &[NodeId], id: NodeId) -> Vec<NodeId> {
-        let mut reached = Vec::new();
-        if roots.is_empty() {
-            return reached;
-        }
-        let mut cur = id;
-        for _ in 0..=self.ids().len() {
-            if roots.contains(&cur) && !reached.contains(&cur) {
-                reached.push(cur);
-            }
-            match self.entry(cur).and_then(|e| e.stored_parent().or(e.attached_to())) {
-                Some(parent) if self.entry(parent).is_some() => cur = parent,
-                _ => break,
-            }
-        }
-        reached
-    }
-
-    /// Which scope each held document belongs to: the last (top-most) of
-    /// `scope_roots` on its stored parent chain through held documents
-    /// (tombstones included: a deleted document stays with its scope), and
-    /// nothing when it reaches none. Bounded, so an unrepaired cycle cannot
-    /// loop. The grouping [`Tree::repair_held`] repairs one tree at a time.
-    pub fn scope_groups(&self, scope_roots: &[NodeId]) -> HashMap<NodeId, Vec<NodeId>> {
-        let roots: HashSet<NodeId> = scope_roots.iter().copied().collect();
-        let ids = self.ids();
-        let bound = ids.len();
-        let mut groups: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        for &id in &ids {
-            let mut cur = id;
-            let mut top = None;
-            for _ in 0..=bound {
-                if roots.contains(&cur) {
-                    top = Some(cur);
-                }
-                match self.doc(cur).and_then(|d| d.stored_fields().ok()).and_then(|f| f.parent_id) {
-                    Some(parent) if self.doc(parent).is_some() => cur = parent,
-                    _ => break,
-                }
-            }
-            if let Some(top) = top {
-                groups.entry(top).or_default().push(id);
-            }
-        }
-        groups
-    }
-
-    /// Repair the documents held here (see [`Tree::repair`]): the whole tree
-    /// when `scope_roots` is empty, and otherwise, on a partial replica, one
-    /// scope at a time. `None` when nothing needed fixing.
-    ///
-    /// A partial replica's repair (docs/NODE_DOCUMENT_CONTRACT.md section 5)
-    /// is an edit that travels to the owner and to every other member, so it
-    /// must be one a device holding the whole store would make too; two
-    /// devices that disagree about a fix undo each other's for ever. Three
-    /// things keep it so, each scope being handed to `Tree::repair` as the
-    /// honest tree it is (rooted at its scope root, holding exactly the
-    /// documents that lead to it):
-    ///
-    /// - **A scope root is a root.** Its `parent_id` names a document this
-    ///   replica never holds, which is no orphan here, and as the root of
-    ///   its own tree it is never re-parented nor listed. A scope root held
-    ///   under another (overlapping shares) is an ordinary node of that
-    ///   one's tree.
-    /// - **A document that leads to no scope root is left alone**: moved
-    ///   out of the share by its owner, or not yet under it. A whole store
-    ///   knows where it belongs; adopting it here would move it back.
-    /// - **A scope whose lists name a document not held yet is not judged
-    ///   yet.** The entry is a document on its way (created by someone
-    ///   else a moment ago, or not in the published scope yet), and
-    ///   removing it would delete a child from the owner's folder. The
-    ///   scope is repaired once the document is here, or by any device
-    ///   that holds the whole store.
-    ///
-    /// `Tree::repair` itself never reads "not held" as "missing" (since
-    /// 2026-09-21: that was false of a whole store too, whenever a document
-    /// was still on its way or its key was), so what the scope pass adds is
-    /// the rooting, not the caution.
-    pub fn repair_held(&mut self, scope_roots: &[NodeId], now: &str) -> Result<Option<TreeEdit>> {
-        if scope_roots.is_empty() {
-            return self.repair(now);
-        }
-        let groups = self.scope_groups(scope_roots);
-
-        let mut edit = TreeEdit::default();
-        let mut tops: Vec<NodeId> = groups.keys().copied().collect();
-        tops.sort_by_key(|id| id.to_string());
-        for top in tops {
-            let group = &groups[&top];
-            // Only a node's list is repaired (a tombstone keeps its own for
-            // an undelete), so only a node's list can ask for a removal.
-            let awaited = group.iter().filter(|id| self.has_node(**id)).filter_map(|id| self.doc(*id)).any(|doc| {
-                doc.children().into_iter().any(|child| !self.doc(child).is_some_and(|held| held.stored_fields().is_ok()))
-            });
-            if awaited {
-                tracing::debug!("Scope {} lists a document not held yet; not repairing it now", top);
-                continue;
-            }
-
-            // The scope's documents move with their entries into a tree of
-            // the same history and back, so nothing is derived again and
-            // what its repair changed is stamped on this store's counter.
-            let mut scope_tree = Tree::continuing(self, top);
-            for id in group {
-                if let Some((doc, entry)) = self.take_held(*id) {
-                    scope_tree.hold_taken(*id, doc, entry);
-                }
-            }
-            let repaired = scope_tree.repair(now);
-            for id in group {
-                if let Some((doc, entry)) = scope_tree.take_held(*id) {
-                    self.hold_taken(*id, doc, entry);
-                }
-            }
-            self.catch_up(&scope_tree);
-            if let Some(scope_edit) = repaired? {
-                edit.touched.extend(scope_edit.touched);
-            }
-        }
-        Ok((!edit.is_empty()).then_some(edit))
-    }
 }
 
 // ── The root the documents say a store has ──────────────────────────────

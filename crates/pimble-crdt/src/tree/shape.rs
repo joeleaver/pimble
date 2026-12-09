@@ -4,6 +4,7 @@ use pimble_core::NodeId;
 
 use crate::error::Result;
 
+use super::reads::StructureReads;
 use super::{Tree, TreeEdit, ShareClaim, DocRepair, TreeAnalysis, TreeIssue};
 
 impl Tree {
@@ -33,6 +34,8 @@ impl Tree {
     /// clock rule of the share mirror served a causal guard that no longer
     /// exists (docs/NODE_DOCUMENT_CONTRACT.md section 2), so `now` is unused.
     pub fn repair(&mut self, _now: &str) -> Result<Option<TreeEdit>> {
+        #[cfg(any(test, feature = "index-check"))]
+        self.check_analysis();
         let analysis = self.analyze();
         if analysis.parent_rewrites.is_empty() && analysis.list_rewrites.is_empty() {
             return Ok(None);
@@ -75,22 +78,46 @@ impl Tree {
     /// Read-only pass computing effective parents (after cycle resolution),
     /// every `TreeIssue` they and the children lists reveal, and exactly the
     /// writes `repair` would make. A tree whose root is not a node yet (a
-    /// fresh replica before its first reconcile) analyzes as empty.
+    /// fresh replica before its first reconcile) analyzes as empty. Reads
+    /// the structure index (docs/STRUCTURE_INDEX_CONTRACT.md section 5).
     pub(super) fn analyze(&self) -> TreeAnalysis {
+        self.analysis(&self.index)
+    }
+
+    /// The analysis over the documents themselves, as repair read them
+    /// before the index: the differential oracle `check_analysis` holds
+    /// [`Tree::analyze`] to.
+    #[cfg(any(test, feature = "index-check"))]
+    pub(super) fn analyze_from_documents(&self) -> TreeAnalysis {
+        self.analysis(&super::reads::Documents(&self.docs))
+    }
+
+    /// Panic unless the analysis over the index equals the analysis over the
+    /// documents: the same issues, parent rewrites and list rewrites, in the
+    /// same order. [`Tree::repair`] asks it before every repair in test
+    /// builds, and the convergence test after every step.
+    #[cfg(any(test, feature = "index-check"))]
+    pub fn check_analysis(&self) {
+        let (from_index, from_documents) = (self.analyze(), self.analyze_from_documents());
+        assert_eq!(from_index, from_documents, "repair over the index differs from repair over the documents");
+    }
+
+    /// [`Tree::analyze`] over `reads`: one algorithm, whatever it reads.
+    fn analysis<R: StructureReads>(&self, reads: &R) -> TreeAnalysis {
         let mut analysis = TreeAnalysis { issues: Vec::new(), parent_rewrites: Vec::new(), list_rewrites: Vec::new() };
         let root = self.root;
-        if !self.has_node(root) {
+        if reads.placement(root).is_none() {
             return analysis;
         }
 
         // The nodes with their stored parents, in id order so every list
         // below is deterministic.
-        let mut nodes: Vec<(NodeId, Option<NodeId>)> = self
-            .docs
-            .iter()
+        let mut nodes: Vec<(NodeId, Option<NodeId>)> = reads
+            .held_ids()
+            .into_iter()
             // Attachments are in no list and have no parent: never placed.
-            .filter(|(_, doc)| doc.attached_to().is_none())
-            .filter_map(|(&id, doc)| doc.placement().map(|parent| (id, parent)))
+            .filter(|&id| reads.attached_to(id).is_none())
+            .filter_map(|id| reads.placement(id).map(|parent| (id, parent)))
             .collect();
         nodes.sort_by_key(|(id, _)| id.to_string());
         let node_ids: Vec<NodeId> = nodes.iter().map(|(id, _)| *id).collect();
@@ -106,12 +133,12 @@ impl Tree {
         // device that holds it, for ever, and would move or unlist other
         // people's documents meanwhile (found 2026-09-21: an owner's page
         // unlisting a member's new note six times a second).
-        let gone: HashSet<NodeId> = self.docs.iter().filter(|(_, doc)| doc.is_tombstone()).map(|(&id, _)| id).collect();
+        let gone: HashSet<NodeId> = reads.held_ids().into_iter().filter(|&id| reads.is_tombstone(id)).collect();
 
         // Every node's list as stored, read once, and from them the nodes
         // whose list names each id (in id order, each once): what step 1
         // needs to know before it believes a `parent_id`.
-        let lists: HashMap<NodeId, Vec<Option<NodeId>>> = node_ids.iter().map(|&owner| (owner, self.docs[&owner].raw_children())).collect();
+        let lists: HashMap<NodeId, Vec<Option<NodeId>>> = node_ids.iter().map(|&owner| (owner, reads.raw_children(owner))).collect();
         let mut listed_by: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
         for &owner in &node_ids {
             for &child in lists[&owner].iter().flatten() {
@@ -123,7 +150,7 @@ impl Tree {
         }
 
         // What each list's own document says left it (see `LEFT_PREFIX`).
-        let left: HashMap<NodeId, HashSet<NodeId>> = node_ids.iter().map(|&owner| (owner, self.docs[&owner].left_children())).filter(|(_, l)| !l.is_empty()).collect();
+        let left: HashMap<NodeId, HashSet<NodeId>> = node_ids.iter().map(|&owner| (owner, reads.left_children(owner))).filter(|(_, l)| !l.is_empty()).collect();
 
         // Step 1: effective parent for every node but the root.
         let mut raw_parent: HashMap<NodeId, Option<NodeId>> = HashMap::new();
@@ -200,8 +227,8 @@ impl Tree {
             // is no evidence either: that is judged by the lists like any
             // other `parent_id` written on its own.
             let honoured = parent == Some(destination)
-                && (self.docs[&id].placed_under() == parent || lists_naming.contains(&destination));
-            let claim = if honoured { ShareClaim::None } else { self.share_claim(id, destination, lists_naming) };
+                && (reads.placed_under(id) == parent || lists_naming.contains(&destination));
+            let claim = if honoured { ShareClaim::None } else { self.share_claim(reads, id, destination, lists_naming) };
             let e = match claim {
                 ShareClaim::Wins(list) => {
                     analysis.issues.push(TreeIssue::LeavesShare { parent_id: list, child_id: id, stored_parent: parent });

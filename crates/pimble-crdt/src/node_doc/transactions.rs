@@ -66,6 +66,10 @@ impl NodeDoc {
 
     /// Initialised and tombstoned: a document this device *knows* is deleted,
     /// which is a different thing from one it does not hold.
+    /// The tree reads it from the entry (`Entry::is_tombstone`); repair over the
+    /// documents (`tree::reads::Documents`, the oracle of
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 5) reads this.
+    #[cfg(any(test, feature = "index-check"))]
     pub(crate) fn is_tombstone(&self) -> bool {
         let txn = self.doc.transact();
         self.node.len(&txn) > 0 && self.node.get(&txn, DELETED_AT).is_some()
@@ -83,6 +87,10 @@ impl NodeDoc {
     /// A node's stored `parent_id`, or `None` when this is not a node
     /// (uninitialised or tombstoned): all repair needs of the `node` root,
     /// read without the rest of the fields.
+    /// The tree reads it from the entry (`Entry::placement`); repair over the
+    /// documents (`tree::reads::Documents`, the oracle of
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 5) reads this.
+    #[cfg(any(test, feature = "index-check"))]
     pub(crate) fn placement(&self) -> Option<Option<NodeId>> {
         let txn = self.doc.transact();
         if self.node.len(&txn) == 0 || self.node.get(&txn, DELETED_AT).is_some() {
@@ -92,6 +100,10 @@ impl NodeDoc {
     }
 
     /// The stored `placed_under` (see `PLACED_UNDER`), read on its own.
+    /// The tree reads it from the entry (`Entry::placed_under`); repair over the
+    /// documents (`tree::reads::Documents`, the oracle of
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 5) reads this.
+    #[cfg(any(test, feature = "index-check"))]
     pub(crate) fn placed_under(&self) -> Option<NodeId> {
         let txn = self.doc.transact();
         string_value(self.node.get(&txn, PLACED_UNDER)).and_then(|s| NodeId::parse(&s).ok())
@@ -128,6 +140,10 @@ impl NodeDoc {
     /// whether `custom` holds `key` (as [`NodeDoc::fields`] reports it: a
     /// value that parses) and the stored `parent_id`. `None` when the `node`
     /// root has not arrived, which is a document that says nothing yet.
+    /// The tree reads it from the entry (`Entry::carries_share`, `Entry::stored_parent`); repair over the
+    /// documents (`tree::reads::Documents`, the oracle of
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 5) reads this.
+    #[cfg(any(test, feature = "index-check"))]
     pub(crate) fn link(&self, key: &str) -> Option<(bool, Option<NodeId>)> {
         let txn = self.doc.transact();
         if self.node.len(&txn) == 0 {

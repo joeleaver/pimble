@@ -7,6 +7,7 @@ use pimble_core::{PimbleUrl, Place, StoreId};
 
 use crate::error::CrdtError;
 
+mod analysis;
 mod attachments;
 mod concurrency;
 mod convergence;
