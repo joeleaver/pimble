@@ -25,6 +25,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -3219,7 +3220,7 @@ dependencies = [
 [[package]]
 name = "rinch"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "js-sys",
  "log",
@@ -3239,7 +3240,7 @@ dependencies = [
 [[package]]
 name = "rinch-android"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "android-activity",
  "base64 0.22.1",
@@ -3252,7 +3253,7 @@ dependencies = [
 [[package]]
 name = "rinch-clipboard"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "arboard",
  "js-sys",
@@ -3265,7 +3266,7 @@ dependencies = [
 [[package]]
 name = "rinch-components"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "rinch-core",
  "rinch-macros",
@@ -3277,7 +3278,7 @@ dependencies = [
 [[package]]
 name = "rinch-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "thiserror 1.0.69",
  "tracing",
@@ -3287,7 +3288,7 @@ dependencies = [
 [[package]]
 name = "rinch-editable"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "rinch-words",
 ]
@@ -3295,7 +3296,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-collab"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "rinch-editor-core",
  "thiserror 1.0.69",
@@ -3305,7 +3306,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -3317,7 +3318,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-view"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "rinch-core",
  "rinch-editor-collab",
@@ -3328,7 +3329,7 @@ dependencies = [
 [[package]]
 name = "rinch-macros"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3338,7 +3339,7 @@ dependencies = [
 [[package]]
 name = "rinch-platform"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "web-time",
 ]
@@ -3346,7 +3347,7 @@ dependencies = [
 [[package]]
 name = "rinch-spell"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "dispatch2",
  "icu_normalizer",
@@ -3362,7 +3363,7 @@ dependencies = [
 [[package]]
 name = "rinch-tabler-icons"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "heck",
  "rinch-core",
@@ -3374,12 +3375,12 @@ dependencies = [
 [[package]]
 name = "rinch-theme"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 
 [[package]]
 name = "rinch-web"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "js-sys",
  "rinch",
@@ -3395,7 +3396,7 @@ dependencies = [
 [[package]]
 name = "rinch-words"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#947c9818feede09eb3699e73193b7a13bc83dca5"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#72595a1482829d6db957633ed054509672239c6d"
 dependencies = [
  "regex",
  "unicode-segmentation",
@@ -3931,7 +3932,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
