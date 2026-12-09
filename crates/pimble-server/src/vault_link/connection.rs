@@ -62,10 +62,13 @@ pub(super) struct Reached {
 }
 
 /// Mint a fresh JWT from the currently signed-in account and connect to the
-/// store's twin with it as `Bearer`. Fails (and so goes through the retry
-/// loop's backoff) with no signed-in account, a mint failure, or a
-/// connection failure — all indistinguishable to a caller beyond the error
-/// text, same as `crate::sync_link`'s own connect failures.
+/// store's twin with it as `Bearer`. Fails with what `crate::grant::mint`
+/// fails with (no account signed in or an expired session, which wait for a
+/// sign-in; the accounts service unavailable, retried with the longer
+/// backoff of `crate::link_retry`), or a connection failure. A link to this
+/// computer's own relay face mints too: the face verifies the account's
+/// JWTs as the hosted server does (docs/RELAY_CONTRACT.md), which is what
+/// carries the owner's grant to it.
 ///
 /// Where the twin is (see [`LinkEndpoint`]): this process's relay face,
 /// started here if it is not running, with the store's twin open on it; or

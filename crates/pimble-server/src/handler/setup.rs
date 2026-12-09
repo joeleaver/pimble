@@ -129,6 +129,7 @@ impl RpcHandler {
             keystore: Arc::new(Keystore::on_disk(&disk, keystore_path)),
             shares: Arc::new(crate::share::Shares::new(crate::share::DEFAULT_SWEEP_EVERY)),
             grant_check_every: crate::grant::GRANT_CHECK_EVERY,
+            link_retry: crate::link_retry::LinkRetry::default(),
             vault_reports: true,
             out_of_step_after: crate::vault_link::OUT_OF_STEP_AFTER,
             set_aside_after: Duration::from_secs(pimble_rpc::vault::SET_ASIDE_AFTER_SECS as u64),
@@ -258,6 +259,18 @@ impl RpcHandler {
 
     pub(crate) fn grant_check_every(&self) -> Duration {
         self.grant_check_every
+    }
+
+    /// How a link spaces its attempts to connect, in place of the default
+    /// (`crate::link_retry`). `PimbleServer::start` passes
+    /// `ServerConfig::link_retry` through here; tests shorten it.
+    pub fn with_link_retry(mut self, retry: crate::link_retry::LinkRetry) -> Self {
+        self.link_retry = retry;
+        self
+    }
+
+    pub(crate) fn link_retry(&self) -> crate::link_retry::LinkRetry {
+        self.link_retry
     }
 
     /// Whether this server's vault links report and compare (see

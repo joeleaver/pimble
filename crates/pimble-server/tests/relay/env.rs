@@ -115,6 +115,8 @@ pub(crate) async fn spawn_env() -> Env {
             create_store_bodies: Vec::new(),
         }),
         relay: RelayStub::default(),
+        token_fails: Default::default(),
+        token_asked: Default::default(),
     });
 
     let router = stub_router(Arc::clone(&state));

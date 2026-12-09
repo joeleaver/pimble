@@ -125,7 +125,11 @@ twin to documents under a share is a later optimisation.
   signed-in account's service; `127.0.0.1:0`; every `Origin` refused; a random static
   token held in memory for the in-process lifecycle calls (`createStore`/`openStore` of a
   twin). No account signed in, or the accounts service unreachable: the face waits, the
-  link is `Offline`, nothing else in the app is affected.
+  link is `Offline`, nothing else in the app is affected. With no account signed in, or
+  its session expired, the link tries nothing until a sign-in; while the accounts service
+  cannot mint a token (unreachable, a 5xx, 429) its attempts back off to five minutes
+  apart and the failure is logged once (`crate::link_retry`; 2026-12-09: an hour of 500s
+  was 240 warnings from two relayed stores asking every 30 seconds).
 - **The tunnel client**: one task per signed-in account while any relayed store is open.
   Connects to `wss://<account url>/api/v1/relay` with the session, announces the stores,
   and for every `open` frame opens a loopback WebSocket to the face with the member's JWT

@@ -33,7 +33,7 @@ impl RhypeDb {
             rec_salt = ql_str(&keys.recovery_salt),
             rec_blob = ql_str(&keys.recovery_key_blob),
         );
-        match self.client.query(&q).await {
+        match self.query(&q).await {
             Ok(result) => {
                 let obj = result.into_objects().into_iter().next().ok_or_else(|| CloudError::Internal("User.create returned nothing".into()))?;
                 Ok(Some(user_from_object(&obj)?))
@@ -199,7 +199,7 @@ impl RhypeDb {
     /// `None` once the account is deleted (`User.get` on a deleted id is an
     /// error, not an empty answer).
     pub async fn get_user(&self, user_rid: u64) -> CloudResult<Option<UserRow>> {
-        match self.client.query(&format!("User.get({user_rid})")).await {
+        match self.query(&format!("User.get({user_rid})")).await {
             Ok(result) => result.into_objects().first().map(user_from_object).transpose(),
             Err(e) if is_not_found(&e) => Ok(None),
             Err(e) => Err(e.into()),
@@ -259,7 +259,7 @@ impl RhypeDb {
     /// (see [`Self::create_phase1_shape_user_for_tests`]) would fail that
     /// parse even while it still exists.
     pub async fn user_exists_for_tests(&self, user_rid: u64) -> CloudResult<bool> {
-        match self.client.query(&format!("User.get({user_rid})")).await {
+        match self.query(&format!("User.get({user_rid})")).await {
             Ok(result) => Ok(!result.into_objects().is_empty()),
             Err(e) if is_not_found(&e) => Ok(false),
             Err(e) => Err(e.into()),

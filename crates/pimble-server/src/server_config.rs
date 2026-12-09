@@ -61,6 +61,10 @@ pub struct ServerConfig {
     /// `grant_shape`: a role the owner changed, another share, a removal).
     /// `None` is the default two minutes; tests shorten it.
     pub grant_check_interval: Option<std::time::Duration>,
+    /// How a link that lost its connection spaces its attempts to make
+    /// another (`crate::link_retry`). `None` is the default; tests shorten
+    /// it.
+    pub link_retry: Option<crate::link_retry::LinkRetry>,
     /// Where the encrypted twins of the stores shared from this computer
     /// live (docs/RELAY_CONTRACT.md; `crate::relay_face`). `None` puts it
     /// beside the replicas directory, as `relay`: `<data dir>/pimble/relay`
@@ -141,6 +145,7 @@ impl Default for ServerConfig {
             keystore_path: None,
             share_sweep_interval: None,
             grant_check_interval: None,
+            link_retry: None,
             relay_dir: None,
             agents_path: None,
             reported_version: None,

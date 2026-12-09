@@ -31,6 +31,7 @@ mod env;
 mod helpers;
 mod relay_stub;
 
+mod cloud_outage;
 mod large;
 mod pictures;
 mod sharing;

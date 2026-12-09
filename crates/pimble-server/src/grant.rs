@@ -49,13 +49,69 @@ impl std::fmt::Display for SessionExpired {
 
 impl std::error::Error for SessionExpired {}
 
+/// No Pimble Cloud account is signed in on this device: a link that
+/// connects with the account's token waits for a sign-in rather than trying
+/// again ([`waits_for_sign_in`]).
+#[derive(Debug)]
+pub(crate) struct NotSignedIn;
+
+impl std::fmt::Display for NotSignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no Pimble Cloud account is signed in")
+    }
+}
+
+impl std::error::Error for NotSignedIn {}
+
+/// Pimble Cloud's accounts service could not mint a token: it could not be
+/// reached, or it answered with a failure of its own (a 5xx, or too many
+/// requests). Nothing on this device is wrong and nothing here can fix it;
+/// a link waits longer between attempts while it lasts
+/// (`crate::link_retry`).
+#[derive(Debug)]
+pub(crate) struct CloudUnavailable {
+    url: String,
+    cause: crate::cloud::CloudError,
+}
+
+impl std::fmt::Display for CloudUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "minting a cloud token from {} failed: {}", self.url, self.cause)
+    }
+}
+
+impl std::error::Error for CloudUnavailable {}
+
+/// Whether a failure to mint is Pimble Cloud's own trouble, not an answer
+/// about this account: unreachable, a server error, or too many requests.
+fn is_unavailable(e: &crate::cloud::CloudError) -> bool {
+    match e {
+        crate::cloud::CloudError::Request { .. } => true,
+        e => e.status().is_some_and(|status| status >= 500 || status == 429),
+    }
+}
+
+/// Whether `e` can only end with a sign-in: no account is signed in, or its
+/// session expired. A link meeting it stops trying until
+/// [`may_mint`] says so.
+pub(crate) fn waits_for_sign_in(e: &anyhow::Error) -> bool {
+    e.is::<NotSignedIn>() || e.is::<SessionExpired>()
+}
+
+/// Whether an account is signed in whose session is not known to have
+/// expired: what a link waiting for a sign-in waits for.
+pub(crate) async fn may_mint(handler: &RpcHandler) -> bool {
+    handler.keystore().account().await.is_some() && !handler.keystore().session_expired()
+}
+
 /// A token for the signed-in account, minted now (`POST /api/v1/token`),
-/// and the account it is for. Fails with no account signed in, with
-/// [`SessionExpired`] when the session is known to have expired or the
-/// service refuses it now (marked in the keystore and said once), and with
-/// the service's error otherwise.
+/// and the account it is for. Fails with [`NotSignedIn`] with no account
+/// signed in, with [`SessionExpired`] when the session is known to have
+/// expired or the service refuses it now (marked in the keystore and said
+/// once), with [`CloudUnavailable`] when the service cannot answer, and
+/// with the service's error otherwise.
 pub(crate) async fn mint(handler: &RpcHandler) -> anyhow::Result<(SignedInAccount, crate::cloud::TokenResponse)> {
-    let account = handler.keystore().account().await.ok_or_else(|| anyhow::anyhow!("no Pimble Cloud account is signed in"))?;
+    let account = handler.keystore().account().await.ok_or_else(|| anyhow::Error::new(NotSignedIn))?;
     if handler.keystore().session_expired() {
         return Err(anyhow::Error::new(SessionExpired));
     }
@@ -69,6 +125,7 @@ pub(crate) async fn mint(handler: &RpcHandler) -> anyhow::Result<(SignedInAccoun
             }
             Err(anyhow::Error::new(SessionExpired))
         }
+        Err(e) if is_unavailable(&e) => Err(anyhow::Error::new(CloudUnavailable { url: account.url, cause: e })),
         Err(e) => Err(anyhow::anyhow!("minting a cloud token from {} failed: {}", account.url, e)),
     }
 }

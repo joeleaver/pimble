@@ -28,9 +28,10 @@ pub(super) struct AccountConnection {
 
 /// Read the grant again, mint a token and connect to where the store is
 /// (`saved`, `sync.json`'s remote, unless the accounts service names an
-/// endpoint of the store's own). Fails with `crate::grant::SessionExpired`
-/// when the account's sign-in has expired, and with the mint's or the
-/// connection's error otherwise.
+/// endpoint of the store's own). Fails with `crate::grant::NotSignedIn` or
+/// `crate::grant::SessionExpired` when only a sign-in can help, with
+/// `crate::grant::CloudUnavailable` when the accounts service cannot mint,
+/// and with the mint's or the connection's error otherwise.
 pub(super) async fn connect(handler: &RpcHandler, store_id: StoreId, saved: &Url) -> anyhow::Result<AccountConnection> {
     if handler.link_faults().is_some_and(|faults| faults.is_offline()) {
         return Err(anyhow::anyhow!("this device has no network (a fault the test injected)"));

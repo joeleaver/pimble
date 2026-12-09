@@ -260,6 +260,8 @@ impl RelayHost {
             relay_dir: Some(self.dir.join(".face").join("relay")),
             share_sweep_interval: None,
             grant_check_interval: None,
+            // A face links nothing.
+            link_retry: None,
             // A face admits no agents of its own (`PimbleServer::start`).
             agents_path: None,
             // Reports this build's version, and hands over to nobody.

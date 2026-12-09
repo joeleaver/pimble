@@ -214,6 +214,9 @@ pub struct RpcHandler {
     /// its store has changed (`crate::grant::GRANT_CHECK_EVERY` unless
     /// `ServerConfig::grant_check_interval` says otherwise).
     grant_check_every: Duration,
+    /// How a link that lost its connection spaces its attempts
+    /// (`crate::link_retry`; `ServerConfig::link_retry`).
+    link_retry: crate::link_retry::LinkRetry,
     /// Whether this server's vault links report what they hold and compare
     /// it with the other devices' reports (docs/CONVERGENCE_CONTRACT.md wave
     /// 1). Always, but for a test showing what happens without.

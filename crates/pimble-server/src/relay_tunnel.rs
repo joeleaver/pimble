@@ -42,7 +42,7 @@ use url::Url;
 
 use crate::handler::RpcHandler;
 use crate::relay_face::TunnelState;
-use crate::vault_link::{INITIAL_BACKOFF, MAX_BACKOFF};
+use crate::link_retry::{INITIAL_BACKOFF, MAX_BACKOFF};
 
 const KIND_OPEN: u8 = 1;
 const KIND_TEXT: u8 = 2;

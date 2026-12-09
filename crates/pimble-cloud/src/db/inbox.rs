@@ -120,7 +120,7 @@ impl RhypeDb {
     }
 
     pub async fn mark_inbox_item_emailed(&self, rid: u64) -> CloudResult<()> {
-        match self.client.query(&format!("InboxItem.get({rid}).update({{ emailed: true }})")).await {
+        match self.query(&format!("InboxItem.get({rid}).update({{ emailed: true }})")).await {
             Ok(_) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e.into()),
@@ -176,7 +176,7 @@ impl RhypeDb {
     }
 
     pub async fn delete_push_subscription(&self, rid: u64) -> CloudResult<()> {
-        match self.client.query(&format!("PushSubscription.get({rid}).delete()")).await {
+        match self.query(&format!("PushSubscription.get({rid}).delete()")).await {
             Ok(_) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e.into()),
@@ -184,7 +184,7 @@ impl RhypeDb {
     }
 
     pub async fn delete_inbox_item(&self, rid: u64) -> CloudResult<()> {
-        match self.client.query(&format!("InboxItem.get({rid}).delete()")).await {
+        match self.query(&format!("InboxItem.get({rid}).delete()")).await {
             Ok(_) => Ok(()),
             Err(e) if is_not_found(&e) => Ok(()),
             Err(e) => Err(e.into()),

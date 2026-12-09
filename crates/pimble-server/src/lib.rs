@@ -26,6 +26,7 @@ mod folder_watch;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs_util;
 mod grant;
+pub mod link_retry;
 pub mod handler;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod jwt;

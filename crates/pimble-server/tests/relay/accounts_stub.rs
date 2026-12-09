@@ -56,6 +56,11 @@ pub(crate) struct StubInner {
 pub(crate) struct Stub {
     pub(crate) inner: Mutex<StubInner>,
     pub(crate) relay: RelayStub,
+    /// `/token` answers 500 while set, as the real service did on 2026-12-09
+    /// with its database connection lost.
+    pub(crate) token_fails: std::sync::atomic::AtomicBool,
+    /// When `/token` was asked, every time.
+    pub(crate) token_asked: Mutex<Vec<std::time::Instant>>,
 }
 
 pub(crate) type StubState = Arc<Stub>;
@@ -153,7 +158,11 @@ pub(crate) async fn stub_me_keys(State(state): State<StubState>, headers: Header
 
 /// `stores`: every relay-tier store the account holds a grant on, its own
 /// included, each with the relay's endpoint for it and its own token.
-pub(crate) async fn stub_mint_token(State(state): State<StubState>, headers: HeaderMap) -> Json<serde_json::Value> {
+pub(crate) async fn stub_mint_token(State(state): State<StubState>, headers: HeaderMap) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    state.token_asked.lock().unwrap().push(std::time::Instant::now());
+    if state.token_fails.load(Ordering::SeqCst) {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "internal", "message": "rhypedb: connection is closed after a previous I/O error; reconnect" }))));
+    }
     let s = state.inner.lock().unwrap();
     let account = s.account_of(&headers);
     let claim = s.stores_claim(&account.user_id);
@@ -164,7 +173,7 @@ pub(crate) async fn stub_mint_token(State(state): State<StubState>, headers: Hea
         .filter(|store_id| s.tier_of(store_id) == "relay")
         .map(|store_id| json!({ "store_id": store_id, "rpc_url": format!("ws://{}/api/v1/relay/{}", s.own_addr, store_id), "token": s.store_token(account, store_id), "exp": exp }))
         .collect();
-    Json(json!({ "token": token, "exp": exp, "rpc_url": s.h_rpc_url, "stores": stores }))
+    Ok(Json(json!({ "token": token, "exp": exp, "rpc_url": s.h_rpc_url, "stores": stores })))
 }
 
 pub(crate) async fn stub_list_stores(State(state): State<StubState>, headers: HeaderMap) -> Json<serde_json::Value> {
