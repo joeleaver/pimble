@@ -15,7 +15,20 @@
 //! name and key, into each file an installed Claude reads (the bridge in the
 //! app's, the URL in Claude Code's, which is the one the Code tab loads), and
 //! takes every other Pimble entry out of all of them: Claude keeps exactly
-//! one Pimble agent, and no tool is loaded twice. Which Claudes are installed, and where each reads its config (the
+//! one Pimble agent, and no tool is loaded twice.
+//!
+//! **Processes** (checked 2026-12-09, Claude desktop 18.35363.2): the app
+//! starts the bridge in `claude_desktop_config.json` itself, once for Chat and
+//! once in a pool it shares with every Code and Cowork session, so it is two
+//! `pimble-mcp` processes however many sessions are open. A stdio entry in
+//! `~/.claude.json` is different: every Code session and every terminal
+//! `claude` starts its own copy. That is why Claude Code's file gets the URL
+//! (0.36.1 wrote the bridge there too, and ran one bridge per session). A
+//! Desktop Extension is started by the app too, not per session, and saves
+//! nothing (tested with a Node extension); a custom
+//! connector is reached from Anthropic's cloud and can not reach loopback.
+//!
+//! Which Claudes are installed, and where each reads its config (the
 //! Windows package reads a private copy of `%APPDATA%\Claude` once it has
 //! made one), is [`super::locations`]'.
 //!
