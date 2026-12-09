@@ -1064,7 +1064,7 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
   processes in all (checked 2026-12-09). A stdio entry in `~/.claude.json` is started by
   every Code session and every `claude`; 0.36.1 wrote the bridge there and ran one per
   session, which the URL entry ends. A Desktop Extension (`.mcpb`) is held in the same pool
-  and saves nothing (tested 2026-12-09). Codex: `url` and
+  and saves nothing (tested 2026-12-09 with a Node extension). Codex: `url` and
   `http_headers = { Authorization = "Bearer ..." }`
   (its docs, 2026-12-07, list `url`, `http_headers`, `env_http_headers` and
   `bearer_token_env_var`; no static bearer key). Pimble recognizes its URL entries (`/mcp`

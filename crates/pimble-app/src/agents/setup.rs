@@ -24,7 +24,8 @@
 //! `~/.claude.json` is different: every Code session and every terminal
 //! `claude` starts its own copy. That is why Claude Code's file gets the URL
 //! (0.36.1 wrote the bridge there too, and ran one bridge per session). A
-//! Desktop Extension is held in the same pool and saves nothing; a custom
+//! Desktop Extension is started by the app too, not per session, and saves
+//! nothing (tested with a Node extension); a custom
 //! connector is reached from Anthropic's cloud and can not reach loopback.
 //!
 //! Which Claudes are installed, and where each reads its config (the
