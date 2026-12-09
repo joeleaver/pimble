@@ -177,6 +177,13 @@ mod watches;
 pub use rows::*;
 pub use watches::{WatchBatchRow, WatchedDocRow};
 
+/// How long a dial to replace a closed connection may take.
+const REDIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long `GET /health` waits for the database to answer: within the
+/// platform's own 5 s timeout for the check (`jkbase.toml`).
+pub const HEALTH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The service's connection to its database. One connection, redialed when
 /// it breaks: `rhypedb_client` latches a connection closed after any I/O
 /// error, and after a request whose future was dropped mid-flight (an HTTP
@@ -185,10 +192,6 @@ pub use watches::{WatchBatchRow, WatchedDocRow};
 /// so one such moment made every route that reads the database answer 500
 /// until the service was restarted (an hour of failed token mints, and every
 /// relayed store's link asking again every 30 seconds).
-/// How long `GET /health` waits for the database to answer: within the
-/// platform's own 5 s timeout for the check (`jkbase.toml`).
-pub const HEALTH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
-
 pub struct RhypeDb {
     addr: String,
     /// The connection requests are sent on now, swapped for a fresh one by
@@ -248,7 +251,11 @@ impl RhypeDb {
         if !Arc::ptr_eq(&current, broken) {
             return Ok(current);
         }
-        let fresh = Arc::new(AsyncClient::connect(self.addr.as_str()).await?);
+        // Bounded, since every request that found the connection closed
+        // waits on this one dial: a host that swallows the SYN would hold
+        // them all for the system's TCP timeout.
+        let config = rhypedb_client::ClientConfig { connect_timeout: Some(REDIAL_WAIT), ..Default::default() };
+        let fresh = Arc::new(AsyncClient::connect_with(self.addr.as_str(), &config).await?);
         tracing::info!(addr = %self.addr, "the rhypedb connection was closed by an earlier failure; connected again");
         *self.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = fresh.clone();
         Ok(fresh)

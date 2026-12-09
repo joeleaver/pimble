@@ -229,7 +229,14 @@ async fn run_loop(handler: RpcHandler, remote: RemoteEndpoint, link_id: String, 
     // while Pimble Cloud cannot mint the account's token (`crate::link_retry`).
     let mut backoff = crate::link_retry::Backoff::new(handler.link_retry());
     loop {
-        match connect_and_sync(&handler, &remote, &link_id, &link).await {
+        let result = connect_and_sync(&handler, &remote, &link_id, &link).await;
+        // Each cycle starts at `Syncing`, so `Synced` now means this one
+        // connected: the waits start over, and a later outage is news again.
+        let reached_synced = matches!(*link.state_tx.borrow(), SyncState::Synced { .. });
+        if reached_synced && backoff.connected() {
+            info!("Sync link for store {} to {}: Pimble Cloud answers again, and the link is back", store_id, remote.url);
+        }
+        match result {
             Ok(()) => {
                 // The account's grant changed (`account`): connect again at
                 // once, which reads it and mints a token from it.

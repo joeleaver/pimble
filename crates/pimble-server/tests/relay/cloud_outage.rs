@@ -10,6 +10,7 @@
 
 use super::*;
 use pimble_server::link_retry::LinkRetry;
+use pimble_rpc::StoreChangeKind;
 use std::time::Instant;
 
 /// The default's shape, shortened: an ordinary failure would be tried again
@@ -71,10 +72,24 @@ async fn with_no_account_signed_in_the_link_waits_for_a_sign_in() {
     env.stub.token_asked.lock().unwrap().clear();
     let (_a, alice) = start_device_retrying(a_dir.path()).await;
     alice.open_store(a_dir.path().join("a.pimble")).await.expect("the store opens again");
+    let mut changes = alice.subscribe_store_changes(fx.store_id).await.expect("subscribing");
 
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(env.stub.token_asked.lock().unwrap().is_empty(), "nothing asks for a token while nobody is signed in");
+    // Every try to connect says `Syncing` first, and its failure `Offline`:
+    // a link that kept trying (every 50 to 200 ms with `RETRY`) would flap
+    // between the two. Waiting for a sign-in, it says `Offline` and is still.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let mut offline_seen = false;
+    let mut tries_after = 0;
+    while let Ok(Some(Ok(change))) = tokio::time::timeout_at(deadline, changes.next()).await {
+        match change.change_kind {
+            StoreChangeKind::SyncStateChanged { state: SyncState::Offline } => offline_seen = true,
+            StoreChangeKind::SyncStateChanged { state: SyncState::Syncing } if offline_seen => tries_after += 1,
+            _ => {}
+        }
+    }
     assert!(matches!(link_state(&alice, fx.store_id).await, SyncState::Offline), "signed out, the link is offline: {:?}", link_state(&alice, fx.store_id).await);
+    assert_eq!(tries_after, 0, "with nobody signed in the link does not try again");
+    assert!(env.stub.token_asked.lock().unwrap().is_empty(), "nothing asks for a token while nobody is signed in");
 
     env.sign_in(&alice, ALICE).await;
     let back = wait_until(Duration::from_secs(20), || async { matches!(link_state(&alice, fx.store_id).await, SyncState::Synced { .. }) }).await;
