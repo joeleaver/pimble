@@ -80,7 +80,10 @@ async fn with_no_account_signed_in_the_link_waits_for_a_sign_in() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     let mut offline_seen = false;
     let mut tries_after = 0;
-    while let Ok(Some(Ok(change))) = tokio::time::timeout_at(deadline, changes.next()).await {
+    // Only the deadline ends the watch: a subscription that ended early
+    // would watch nothing, and pass.
+    while let Ok(next) = tokio::time::timeout_at(deadline, changes.next()).await {
+        let change = next.expect("the subscription stays open").expect("a change notification");
         match change.change_kind {
             StoreChangeKind::SyncStateChanged { state: SyncState::Offline } => offline_seen = true,
             StoreChangeKind::SyncStateChanged { state: SyncState::Syncing } if offline_seen => tries_after += 1,

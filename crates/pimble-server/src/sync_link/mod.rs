@@ -239,8 +239,8 @@ async fn run_loop(handler: RpcHandler, remote: RemoteEndpoint, link_id: String, 
         match result {
             Ok(()) => {
                 // The account's grant changed (`account`): connect again at
-                // once, which reads it and mints a token from it.
-                backoff.connected();
+                // once, which reads it and mints a token from it. The cycle
+                // was synced, so the waits started over above.
             }
             Err(e) if crate::grant::waits_for_sign_in(&e) => {
                 // An expired session is said once, by `crate::grant::mint`;
