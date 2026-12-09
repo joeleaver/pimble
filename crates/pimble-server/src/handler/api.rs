@@ -1,7 +1,8 @@
 //! The RPC API (`pimble_rpc::PimbleApiServer`) on [`RpcHandler`]. A trait
 //! implementation cannot be split across files, so each method here hands
 //! its request to `handle_<method>`, written in the module that does that
-//! work: `stores` (store lifecycle), `nodes` (reads), `tree_edits` and
+//! work: `stores` (store lifecycle), `nodes` (reads), `entries` (reads
+//! of the structure index), `tree_edits` and
 //! `moves` (structure), `edits` (`applyEdit`, `syncNodes`), `vault` and
 //! `shares` (encrypted stores and sharing), `cloud` and `account` (the
 //! Pimble Cloud account), `replicas` and `mounts`, `search`, `presence`,
@@ -13,7 +14,7 @@ use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::{NodeId, StoreId};
 use pimble_rpc::dispatch::{async_trait, PendingSubscriptionSink, SubscriptionResult};
 use pimble_rpc::{
-    AddRemoteStoreRequest, AddScopeBlobsRequest, AgentInfo, AppLinkTakenRequest, ApplyEditRequest,
+    AddRemoteStoreRequest, AddScopeBlobsRequest, AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, AgentInfo, AppLinkTakenRequest, ApplyEditRequest,
     ApplyEditResponse, BacklinksRequest, BacklinksResponse, CloseStoreRequest, CloudAddHostedStoreRequest,
     CloudHostStoreRequest, CloudHostStoreResponse, CloudListHostedStoresResponse, CloudListSharesResponse,
     CloudPeopleRequest, CloudPersonalSyncRequest, CloudPersonalSyncResponse, CloudRelayStoreRequest,
@@ -427,6 +428,18 @@ impl PimbleApiServer for RpcHandler {
         request: GetChildrenRequest,
     ) -> Result<GetChildrenResponse, ErrorObjectOwned> {
         self.handle_get_children(ext, request).await
+    }
+
+    async fn list_entries(&self, ext: &Extensions, request: ListEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
+        self.handle_list_entries(ext, request).await
+    }
+
+    async fn get_entries(&self, ext: &Extensions, request: GetEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
+        self.handle_get_entries(ext, request).await
+    }
+
+    async fn all_entries(&self, ext: &Extensions, request: AllEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
+        self.handle_all_entries(ext, request).await
     }
 
     async fn create_mount(

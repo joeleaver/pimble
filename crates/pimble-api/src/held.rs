@@ -346,7 +346,7 @@ mod tests {
     }
 
     fn change(store: StoreId, kind: StoreChangeKind, update: Vec<u8>) -> StoreChange {
-        StoreChange { store, kind, source: Some("elsewhere".into()), update: Some(update) }
+        StoreChange { store, kind, source: Some("elsewhere".into()), update: Some(update), entry: None, at: None }
     }
 
     /// A node moved under a root this principal only reads is read-only

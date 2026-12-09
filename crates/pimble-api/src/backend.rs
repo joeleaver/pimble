@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use async_trait::async_trait;
 use futures::Stream;
-use pimble_core::{BlobId, BlobUrl, DeletedNode, LeftShare, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
+use pimble_core::{BlobId, BlobUrl, DeletedNode, EntryVersion, LeftShare, LinkResolution, MountRef, MountState, Node, NodeEntry, NodeId, Place, Store, StoreId};
 use pimble_rpc::{PresenceFrame, SearchResultItem, StoreChangeKind, StorePeople, WhoCanOpenResponse};
 
 use crate::ApiError;
@@ -36,12 +36,29 @@ impl<T: ?Sized> MaybeSync for T {}
 /// One change to a store, as its subscription says it: what changed, who
 /// made it, and the update to the one node document it is about (yrs v1,
 /// decoded), which is what keeps held documents current without refetching.
+/// `entry` is the node's entry after the change when the change moved it
+/// (no judgement), and `at` the point in the store's history the change
+/// took (docs/STRUCTURE_INDEX_CONTRACT.md section 6.2).
 #[derive(Debug, Clone)]
 pub struct StoreChange {
     pub store: StoreId,
     pub kind: StoreChangeKind,
     pub source: Option<String>,
     pub update: Option<Vec<u8>>,
+    pub entry: Option<NodeEntry>,
+    pub at: Option<EntryVersion>,
+}
+
+/// What a listing of entries answers (`listEntries`, `getEntries`,
+/// `allEntries`): the store the entries live in (a mount's source for a
+/// mount's children), that store's epoch, the counter the answer was read
+/// at, and the entries, each judged (docs/STRUCTURE_INDEX_FRESHNESS.md).
+#[derive(Debug, Clone)]
+pub struct Entries {
+    pub store: StoreId,
+    pub epoch: u64,
+    pub as_of: EntryVersion,
+    pub entries: Vec<NodeEntry>,
 }
 
 /// A store's changes, for as long as the subscription lives. It ends when
@@ -154,6 +171,26 @@ pub trait Backend: MaybeSend + MaybeSync {
     /// A node's children, whole, through a mount to its source: the store
     /// they live in, and them.
     async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError>;
+
+    /// The named nodes as entries, judged, no document read; one the
+    /// principal may not read, or not there, is left out, and a tombstone
+    /// is answered only with `include_deleted`. Said not to be there by a
+    /// backend that cannot read entries.
+    async fn entries(&self, _store: StoreId, _nodes: Vec<NodeId>, _include_deleted: bool) -> Result<Entries, ApiError> {
+        Err(ApiError::not_available("Reading nodes as entries is not available here."))
+    }
+
+    /// A node's live children as entries, in stored order, through a mount
+    /// to its source (the answer's `store`), judged.
+    async fn child_entries(&self, _store: StoreId, _node: NodeId) -> Result<Entries, ApiError> {
+        Err(ApiError::not_available("Reading nodes as entries is not available here."))
+    }
+
+    /// Every entry of a store the principal may read, tombstones included
+    /// with `deleted_at` set, judged.
+    async fn all_entries(&self, _store: StoreId) -> Result<Entries, ApiError> {
+        Err(ApiError::not_available("Reading nodes as entries is not available here."))
+    }
 
     /// The stateless reconcile: for each `(node, state vector)` what this
     /// side lacks; with `list_unknown`, also the ids not named (everything
@@ -268,6 +305,18 @@ impl<B: Backend + ?Sized> Backend for std::sync::Arc<B> {
 
     async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
         (**self).children(store, node).await
+    }
+
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
+        (**self).entries(store, nodes, include_deleted).await
+    }
+
+    async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
+        (**self).child_entries(store, node).await
+    }
+
+    async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
+        (**self).all_entries(store).await
     }
 
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {

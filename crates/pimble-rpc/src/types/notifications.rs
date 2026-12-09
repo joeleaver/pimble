@@ -1,6 +1,6 @@
 //! What a store's subscription sends, and what a subscriber asks of it.
 
-use pimble_core::{MountState, NodeId, StoreId, SyncState};
+use pimble_core::{EntryVersion, MountState, NodeEntry, NodeId, StoreId, SyncState};
 use serde::{Deserialize, Serialize};
 
 use super::{EditOperation, VaultDocId, VaultPart};
@@ -30,6 +30,16 @@ pub struct StoreChangedNotification {
     /// (`SyncStateChanged`, `MountStateChanged`).
     #[serde(default)]
     pub update: Option<String>,
+    /// The node's entry after the change (docs/STRUCTURE_INDEX_CONTRACT.md
+    /// section 6.2), with no judgement: sent when the change altered what
+    /// an entry shows (its `version` moved). A keystroke that moved neither
+    /// the text's tags, its first line nor its kinds of data carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<NodeEntry>,
+    /// The point in the store's history this change took, on every
+    /// notification that took one; with an entry, `at == entry.version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<EntryVersion>,
 }
 
 /// Kind of store change. The server derives it from what an update changed

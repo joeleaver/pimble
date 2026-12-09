@@ -224,6 +224,9 @@ impl RpcHandler {
                     Some(bytes) => URL_SAFE_NO_PAD.encode(bytes),
                     None => request.blob.clone(),
                 }),
+                // A vault store has no index here: nothing it holds is read.
+                entry: None,
+                at: None,
             };
             self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
         }
@@ -414,7 +417,7 @@ impl RpcHandler {
         debug!("Vault report of store {} doc {:?} from device {}", request.store_id, request.doc_id, request.device);
         let kind = StoreChangeKind::VaultReported { doc_id: request.doc_id.clone(), device: request.device.clone(), blob: URL_SAFE_NO_PAD.encode(&blob), account };
         let delivery = self.delivery_for(request.store_id, &kind).await;
-        let notification = StoreChangedNotification { store_id: request.store_id, change_kind: kind, source_client_id: None, update: None };
+        let notification = StoreChangedNotification { store_id: request.store_id, change_kind: kind, source_client_id: None, update: None, entry: None, at: None };
         self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
         Ok(EmptyResponse {})
     }

@@ -873,6 +873,8 @@ async fn a_query_metanode_finds_nodes_after_its_own_children() {
             kind: pimble_rpc::StoreChangeKind::ContentUpdated { node_id: node },
             source: None,
             update: None,
+            entry: None,
+            at: None,
         })
     };
     // A tag can be a #hashtag in the text (docs/HASHTAGS_CONTRACT.md), so a

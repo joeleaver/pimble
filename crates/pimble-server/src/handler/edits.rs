@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use base64::Engine;
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{NodeId, StoreId, SyncState};
+use pimble_core::{NodeEntry, NodeId, StoreId, SyncState};
 use pimble_crdt::{derive_changes, NodeDoc, NodeUpdateEffect, TreeEdit};
 use pimble_rpc::{
     ApplyEditRequest, ApplyEditResponse, EditOperation, MAX_SYNC_NODE_CONTENTS,
@@ -19,6 +19,7 @@ use tracing::{debug, warn};
 
 use crate::principal::{Access, authorize, comment_only_error, no_grant_for_document_error, principal_of, read_only_error};
 
+use super::entries::announced_entry;
 use super::indexer::index_events_for;
 use super::reach::{Reach, require_doc_write, require_in_scope};
 use super::repair::{Placement, Repair};
@@ -101,22 +102,28 @@ impl RpcHandler {
             change_kind: kind,
             source_client_id: source.map(String::from),
             update: None,
+            entry: None,
+            at: None,
         };
         self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
     }
 
     /// Broadcast one document's change: `kind` names the document, and
     /// `update_b64` is the update that changed it, so a subscriber applies
-    /// the bytes instead of refetching. `ContentUpdated` also reaches the
-    /// node's own subscribers (the editor), carrying the same bytes as its
-    /// operation.
-    pub(crate) async fn broadcast_document_change(&self, store_id: StoreId, kind: StoreChangeKind, source: Option<&str>, update_b64: Option<String>) {
+    /// the bytes instead of refetching. `entry` is the document's entry
+    /// after the change when the change moved it (`announced_entry`), sent
+    /// with its `version` as the notification's `at`. `ContentUpdated` also
+    /// reaches the node's own subscribers (the editor), carrying the same
+    /// bytes as its operation.
+    pub(crate) async fn broadcast_document_change(&self, store_id: StoreId, kind: StoreChangeKind, source: Option<&str>, update_b64: Option<String>, entry: Option<NodeEntry>) {
         let delivery = self.delivery_for(store_id, &kind).await;
         let store_notif = StoreChangedNotification {
             store_id,
             change_kind: kind.clone(),
             source_client_id: source.map(String::from),
             update: update_b64.clone(),
+            at: entry.as_ref().map(|entry| entry.version),
+            entry,
         };
         // Acquire lock once for both notification types
         let mut registry = self.subscriptions.write().await;
@@ -144,14 +151,34 @@ impl RpcHandler {
     /// transplant"). An edit that wrote one document in several transactions
     /// (a create with tags, a metadata update of several fields) names it
     /// once, with the transactions merged into one update.
+    ///
+    /// Each notification carries its document's entry as it is when sent,
+    /// read for all of them under one read lock: the edit was made under a
+    /// write lock already released, so the entry is the edit's or, when the
+    /// document changed again since, a later one, whose own notification
+    /// carries the same. Never an older one: a client keeps the entry with
+    /// the highest `seq` (docs/STRUCTURE_INDEX_FRESHNESS.md rule 3), and an
+    /// `at` at or past the edit's raises a floor at least as far as the
+    /// edit's own would (rule 6).
     pub(super) async fn broadcast_tree_edit(&self, store_id: StoreId, edit: &TreeEdit, primaries: &[(NodeId, StoreChangeKind)], source: Option<&str>) {
-        for (node_id, update) in coalesce_edit(edit) {
+        let coalesced = coalesce_edit(edit);
+        let mut entries: HashMap<NodeId, NodeEntry> = {
+            let manager = self.store_manager.read().await;
+            match manager.tree(store_id) {
+                Ok(tree) => coalesced.iter().filter_map(|(id, _)| Some((*id, tree.entry(*id)?.node_entry(*id)?))).collect(),
+                Err(_) => HashMap::new(),
+            }
+        };
+        for (node_id, update) in coalesced {
             let kind = match primaries.iter().find(|(primary_id, _)| *primary_id == node_id) {
                 Some((_, kind)) => kind.clone(),
                 None => StoreChangeKind::TreeStructure { node_ids: vec![node_id] },
             };
             let update_b64 = base64::engine::general_purpose::STANDARD.encode(&update);
-            self.broadcast_document_change(store_id, kind, source, Some(update_b64)).await;
+            // A document written in several updates that could not be
+            // merged sends its entry with the first.
+            let entry = entries.remove(&node_id);
+            self.broadcast_document_change(store_id, kind, source, Some(update_b64), entry).await;
         }
     }
 
@@ -173,7 +200,7 @@ impl RpcHandler {
         repair: Repair,
         placement: Placement,
     ) -> Result<NodeUpdateEffect, ErrorObjectOwned> {
-        let (effect, kinds, released) = {
+        let (effect, kinds, released, entry) = {
             let mut manager = self.store_manager.write().await;
             if placement == Placement::Judged {
                 manager.judge_placement(store_id, node_id, update).map_err(to_rpc_error)?;
@@ -219,7 +246,7 @@ impl RpcHandler {
             // vault client makes too (`pimble_crdt::derive_changes`).
             let kinds: Vec<StoreChangeKind> =
                 derive_changes(node_id, tree.root(), before.as_ref(), after.as_ref(), effect).into_iter().map(StoreChangeKind::from).collect();
-            (effect, kinds, released)
+            (effect, kinds, released, announced_entry(node_id, before.as_ref(), after.as_ref()))
         };
 
         self.schedule_content_flush(store_id);
@@ -229,7 +256,7 @@ impl RpcHandler {
             for event in index_events_for(&kind) {
                 self.enqueue_index_event(store_id, event).await;
             }
-            self.broadcast_document_change(store_id, kind, source, Some(update_b64.clone())).await;
+            self.broadcast_document_change(store_id, kind, source, Some(update_b64.clone()), entry.clone()).await;
         }
 
         if effect.structure {

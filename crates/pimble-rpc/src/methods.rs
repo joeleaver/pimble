@@ -134,6 +134,24 @@ pub trait PimbleApi {
     #[method(name = "getChildren", with_extensions)]
     async fn get_children(&self, request: GetChildrenRequest) -> Result<GetChildrenResponse, ErrorObjectOwned>;
 
+    // Entries: nodes without their documents, from the structure index
+    // (docs/STRUCTURE_INDEX_CONTRACT.md section 7). Each answer carries the
+    // store's epoch and `as_of`, and each entry its judgement.
+
+    /// A node's live children as entries, in stored order, through a mount
+    /// to its source like `getChildren`. Read, judged like `getChildren`.
+    #[method(name = "listEntries", with_extensions)]
+    async fn list_entries(&self, request: ListEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned>;
+
+    /// The named entries the caller may read; tombstones only with
+    /// `include_deleted`. Read.
+    #[method(name = "getEntries", with_extensions)]
+    async fn get_entries(&self, request: GetEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned>;
+
+    /// Every entry the caller may read, tombstones included. Read.
+    #[method(name = "allEntries", with_extensions)]
+    async fn all_entries(&self, request: AllEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned>;
+
     // ========================================================================
     // Mount Operations
     // ========================================================================

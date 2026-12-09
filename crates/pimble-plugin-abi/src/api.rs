@@ -194,7 +194,9 @@ impl From<StoreChange> for ChangeWire {
 
 impl From<ChangeWire> for StoreChange {
     fn from(c: ChangeWire) -> Self {
-        StoreChange { store: c.store, kind: c.kind, source: c.source, update: c.update.map(|b| b.0) }
+        // ABI 7 carries no entries (docs/STRUCTURE_INDEX_CONTRACT.md section
+        // 7: they cross with ABI 8), so a plugin hears none.
+        StoreChange { store: c.store, kind: c.kind, source: c.source, update: c.update.map(|b| b.0), entry: None, at: None }
     }
 }
 

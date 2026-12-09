@@ -1439,7 +1439,7 @@ mod tests {
     }
 
     fn change(store_id: StoreId, kind: StoreChangeKind) -> LocalChange {
-        LocalChange::Store(StoreChangedNotification { store_id, change_kind: kind, source_client_id: Some("vault-link:x".into()), update: None })
+        LocalChange::Store(StoreChangedNotification { store_id, change_kind: kind, source_client_id: Some("vault-link:x".into()), update: None, entry: None, at: None })
     }
 
     #[tokio::test]

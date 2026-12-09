@@ -32,7 +32,7 @@ use pimble_core::{
 };
 use pimble_rpc::{PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
 
-use crate::backend::{Backend, ChangeStream, Moved, NodeInit, PresenceStream, StoreCapabilities, SyncedDoc};
+use crate::backend::{Backend, ChangeStream, Entries, Moved, NodeInit, PresenceStream, StoreCapabilities, SyncedDoc};
 use crate::ApiError;
 
 /// Which of a router's backends: the order they were added in, the first
@@ -166,6 +166,17 @@ impl Router {
         }
         node
     }
+
+    /// Entries of a store whose owner is away, as they are handed out: each
+    /// judged to be read, as [`Router::while_away`] hands out a node.
+    fn entries_while_away(&self, mut answer: Entries) -> Entries {
+        if self.is_away(answer.store) {
+            for judged in answer.entries.iter_mut().filter_map(|entry| entry.judged.as_mut()) {
+                judged.access = StoreAccess::Read;
+            }
+        }
+        answer
+    }
 }
 
 /// What the placeholder root of a store that cannot be reached answers as:
@@ -257,6 +268,21 @@ impl Backend for Router {
             Err(e) if !e.is_refusal() && self.away_root(store, node).is_some() => Ok((store, Vec::new())),
             Err(e) => Err(e),
         }
+    }
+
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
+        let got = self.of(store).entries(store, nodes, include_deleted).await?;
+        Ok(self.entries_while_away(got))
+    }
+
+    async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
+        let got = self.of(store).child_entries(store, node).await?;
+        Ok(self.entries_while_away(got))
+    }
+
+    async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
+        let got = self.of(store).all_entries(store).await?;
+        Ok(self.entries_while_away(got))
     }
 
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {

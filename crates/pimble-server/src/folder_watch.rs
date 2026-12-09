@@ -228,7 +228,8 @@ impl RpcHandler {
                 for event in index_events_for(&kind) {
                     self.enqueue_index_event(store_id, event).await;
                 }
-                self.broadcast_document_change(store_id, kind, Some(&source), Some(update_b64.clone())).await;
+                let entry = crate::handler::announced_entry(merge.node_id, merge.before.as_ref(), merge.after.as_ref());
+                self.broadcast_document_change(store_id, kind, Some(&source), Some(update_b64.clone()), entry).await;
             }
         }
         if structure {
