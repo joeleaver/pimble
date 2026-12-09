@@ -1058,7 +1058,13 @@ all, 7 to 46 MB each (the large ones hold documents). Most of them act for the s
   (`setup::AgentEntry::for_file`), the URL wherever the app takes one and the bridge only in
   `claude_desktop_config.json`. Claude's files keep one name and one key; the Code tab, which
   reads both, loads the `~/.claude.json` copy (`"type": "http"`) by the rule tested
-  2026-11-24 (docs/AGENTS_CONTRACT.md section 6). Codex: `url` and
+  2026-11-24 (docs/AGENTS_CONTRACT.md section 6). The app does not start the bridge per
+  Code session: it holds `claude_desktop_config.json`'s servers itself, one process for
+  Chat and one in a pool shared by every Code and Cowork session, so the bridge costs two
+  processes in all (checked 2026-12-09). A stdio entry in `~/.claude.json` is started by
+  every Code session and every `claude`; 0.36.1 wrote the bridge there and ran one per
+  session, which the URL entry ends. A Desktop Extension (`.mcpb`) is held in the same pool
+  and saves nothing (tested 2026-12-09). Codex: `url` and
   `http_headers = { Authorization = "Bearer ..." }`
   (its docs, 2026-12-07, list `url`, `http_headers`, `env_http_headers` and
   `bearer_token_env_var`; no static bearer key). Pimble recognizes its URL entries (`/mcp`
