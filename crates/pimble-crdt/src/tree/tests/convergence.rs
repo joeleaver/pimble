@@ -78,6 +78,7 @@ impl Network {
         let to = key.1;
         let effect = replicas[to].apply_update(id, &update).unwrap();
         replicas[to].check_index();
+        replicas[to].check_analysis();
         stats.delivered += 1;
         if effect.structure {
             if let Some(repair) = checked_repair(&mut replicas[to], "repair", stats) {
@@ -165,6 +166,7 @@ fn checked_repair(tree: &mut Tree, now: &str, stats: &mut Stats) -> Option<TreeE
 
     let repair = tree.repair(now).unwrap();
     tree.check_index();
+    tree.check_analysis();
     if let Some(edit) = &repair {
         stats.trail.push_back((issues.clone(), edit.touched.iter().map(|(id, _)| *id).collect()));
         if stats.trail.len() > 6 {
@@ -394,6 +396,7 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
         // Every operation, refused or not (a refusal must change nothing),
         // left the index equal to one built again.
         replicas[r].check_index();
+        replicas[r].check_analysis();
         match result {
             Ok(edit) => net.broadcast(r, REPLICAS, &edit),
             Err(_) => stats.refused += 1,

@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use pimble_core::custom_keys::SHARE;
 use pimble_core::NodeId;
 
 use crate::error::{CrdtError, Result};
 use crate::node_doc::{NodeDoc, NodeFields};
 
+use super::reads::StructureReads;
 use super::{Tree, TreeEdit, Ancestry, ShareClaim};
 
 impl Tree {
@@ -35,6 +35,12 @@ impl Tree {
     /// `start` and its ancestors by stored `parent_id`s: see [`Ancestry`].
     /// Each document once, so the walk is bounded by what is held.
     pub(super) fn ancestry(&self, start: NodeId) -> Ancestry {
+        self.ancestry_in(&self.index, start)
+    }
+
+    /// [`Tree::ancestry`] over `reads` (the index, or the documents for the
+    /// repair oracle).
+    fn ancestry_in<R: StructureReads>(&self, reads: &R, start: NodeId) -> Ancestry {
         let mut chain = Vec::new();
         let mut seen = HashSet::new();
         let mut cur = start;
@@ -42,7 +48,7 @@ impl Tree {
             if !seen.insert(cur) {
                 break true;
             }
-            let Some((carries, parent)) = self.docs.get(&cur).and_then(|doc| doc.link(SHARE)) else {
+            let Some((carries, parent)) = reads.share_link(cur) else {
                 break false;
             };
             chain.push((cur, carries));
@@ -64,15 +70,15 @@ impl Tree {
     /// share, over one in the outer share only), the first in id order among
     /// equals. A list whose owner is `id` or under it claims nothing: making
     /// it the parent would close a cycle.
-    pub(super) fn share_claim(&self, id: NodeId, destination: NodeId, lists: &[NodeId]) -> ShareClaim {
+    pub(super) fn share_claim<R: StructureReads>(&self, reads: &R, id: NodeId, destination: NodeId, lists: &[NodeId]) -> ShareClaim {
         let mut to: Option<Ancestry> = None;
         let mut best: Option<(usize, NodeId)> = None;
         for &list in lists.iter().filter(|&&list| list != destination) {
-            let from = self.ancestry(list);
+            let from = self.ancestry_in(reads, list);
             if from.names(id) {
                 continue;
             }
-            let to = to.get_or_insert_with(|| self.ancestry(destination));
+            let to = to.get_or_insert_with(|| self.ancestry_in(reads, destination));
             let kept = from.shares().filter(|&share| !to.names(share)).count();
             if kept > best.map_or(0, |(most, _)| most) {
                 best = Some((kept, list));

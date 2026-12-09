@@ -43,6 +43,8 @@ pub use crate::store_document::{NodeInfo, TreeIssue};
 mod editing;
 mod helpers;
 mod shape;
+mod reads;
+mod scopes;
 mod shares;
 
 /// What a tree operation changed: per touched document, the v1 update its
@@ -209,6 +211,7 @@ type DocRepair = (NodeId, Option<(NodeId, bool)>, Vec<usize>, Vec<NodeId>);
 /// [`Tree::validate_tree`] and [`Tree::repair`] so the two can never drift
 /// apart: `validate_tree` reports exactly the issues, `repair` applies exactly
 /// the fixes computed alongside them.
+#[derive(Debug, PartialEq, Eq)]
 struct TreeAnalysis {
     issues: Vec<TreeIssue>,
     /// `(node, new_parent, placed)` whose stored `parent_id` needs to change
