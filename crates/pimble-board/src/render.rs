@@ -13,7 +13,7 @@ pub(crate) use crate::paint::stroke_path;
 use crate::paint::{element_ops, rect_path, Op, Space, StrokeStyle};
 use crate::snapshot::{BoardSnapshot, Element, SHADOW_OFFSET};
 pub(crate) use crate::picture::{draw_picture_rect, draw_placed_picture};
-pub use crate::picture::{picture_needs, picture_scale, reduction_for, NoPictures, Picture, PictureSource, MAX_REDUCTION, OFF_SCREEN_SIDE};
+pub use crate::picture::{picture_needs, picture_scale, PictureNeeds, reduction_for, NoPictures, Picture, PictureSource, MAX_REDUCTION, OFF_SCREEN_SIDE};
 /// The most pixels on a side [`render_extent`] renders.
 pub const MAX_EXTENT_PX: f32 = 8192.0;
 

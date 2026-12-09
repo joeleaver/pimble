@@ -268,24 +268,45 @@ fn halve(src: &Pixmap) -> Option<Pixmap> {
 /// while the detail it needs there is decoded (about 4 MB at most).
 pub const OFF_SCREEN_SIDE: u32 = 1024;
 
-/// The detail each picture `snapshot`'s picture elements show needs when it
-/// is drawn at `scale` pixels per board unit, as the reduction it may be
-/// held at ([`reduction_for`]), the finest over every element showing it.
-/// An element outside `visible` (a board rectangle; every element counts as
-/// inside when `None`) or hidden needs no more than [`OFF_SCREEN_SIDE`]
-/// pixels on its longest side. Paint layers' pictures are not counted: they
-/// are drawn at full detail into the paint cache's tiles.
-pub fn picture_needs(snapshot: &BoardSnapshot, scale: f32, visible: Option<&Rect>) -> HashMap<String, u32> {
-    let mut needs: HashMap<String, u32> = HashMap::new();
+/// What a view of a board needs of its pictures ([`picture_needs`]), each as
+/// the reduction it may be held at ([`reduction_for`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PictureNeeds {
+    /// The pictures drawn on screen: the finest detail over every element
+    /// showing each, and full detail for a paint layer's (drawn into its
+    /// tiles at full detail).
+    pub shown: HashMap<String, u32>,
+    /// The pictures only elements off screen (or hidden) show, at the detail
+    /// that shows them at once when they are scrolled to: no more than
+    /// [`OFF_SCREEN_SIDE`] pixels on their longest side, and no finer than
+    /// they would be drawn at. Never a picture in `shown`.
+    pub off_screen: HashMap<String, u32>,
+}
+
+/// What `snapshot`'s pictures need when it is drawn at `scale` pixels per
+/// board unit with `visible` (a board rectangle) on screen; every element
+/// counts as on screen when `visible` is `None`.
+pub fn picture_needs(snapshot: &BoardSnapshot, scale: f32, visible: Option<&Rect>) -> PictureNeeds {
+    let mut needs = PictureNeeds::default();
+    let finest = |map: &mut HashMap<String, u32>, src: &str, need: u32| {
+        map.entry(src.to_string()).and_modify(|n| *n = (*n).min(need)).or_insert(need);
+    };
+    for op in &snapshot.paint {
+        if let crate::PaintBody::Pixels(p) = &op.raw.body {
+            finest(&mut needs.shown, &p.src, 1);
+        }
+    }
     for e in &snapshot.elements {
         let Geom::Picture(p) = &e.raw.geom else { continue };
-        let mut need = reduction_for(picture_scale(p, scale * ts_scale(&e.world)));
-        let shown = e.visible && visible.is_none_or(|v| v.intersects(&e.bounds));
-        if !shown {
-            need = need.max(off_screen_reduction(p.px_w.max(p.px_h)));
+        let need = reduction_for(picture_scale(p, scale * ts_scale(&e.world)));
+        if e.visible && visible.is_none_or(|v| v.intersects(&e.bounds)) {
+            finest(&mut needs.shown, &p.src, need);
+        } else {
+            finest(&mut needs.off_screen, &p.src, need.max(off_screen_reduction(p.px_w.max(p.px_h))));
         }
-        needs.entry(p.src.clone()).and_modify(|n| *n = (*n).min(need)).or_insert(need);
     }
+    let shown = &needs.shown;
+    needs.off_screen.retain(|src, _| !shown.contains_key(src));
     needs
 }
 

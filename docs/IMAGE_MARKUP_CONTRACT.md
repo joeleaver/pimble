@@ -435,19 +435,22 @@ and nothing let go when the note closed). Now:
   says how coarse it may be held there and stay sharp (at least one held pixel per
   output pixel). `PictureSource::picture` is full detail, and is what paint layers'
   pixels, symbols, feathered elements and every exact copy (export, flattening) draw
-  from.
+  from. Export, Copy Picture and flattening draw from `FullPictures`, which answers
+  only full detail (decoded then from the bytes held), whatever a view holds.
 - **The app's cache** (`boards/picture_cache.rs`) answers a draw with what it holds
   when that is fine enough, else decodes the finer detail from the bytes and answers
   the coarser picture meanwhile; the views showing it are drawn again when it comes.
   Zooming a canvas in reaches full detail this way.
 - **What is kept** (`boards/picture_keep.rs`) is what the views on screen need, not a
-  budget: `picture_needs` says, per picture, the detail a board in a pane needs at its
-  zoom (pictures off screen at most `OFF_SCREEN_SIDE`, 1,024 pixels, on their longest
-  side), and each canvas in text shown says what it drew with. A picture held finer
-  than its views need is held coarser once no draw has needed the finer detail for 4
-  seconds (zoomed in, then out); a picture a shown board names that no view needs (a
-  paint layer's) is a spare, kept up to 128 MB; anything else goes after 4 seconds
-  undrawn, with its bytes. Closing a note lets go of its pictures.
+  fixed budget: `picture_needs` says, per picture, the detail a board in a pane needs on
+  screen at its zoom (a paint layer's pictures at full detail: they are drawn into its
+  tiles) and, apart, what only off-screen or hidden elements need, and each canvas in
+  text shown says what it drew with. A picture held finer than its views need is held
+  coarser once no draw has needed the finer detail for 4 seconds (zoomed in, then out).
+  A picture a shown board names that no view draws on screen is a spare: held at most
+  `OFF_SCREEN_SIDE` (1,024 pixels) on its longest side, so it shows at once when
+  scrolled to, and spares are kept up to 128 MB, the least recently drawn going first.
+  Anything else goes after 4 seconds undrawn, with its bytes. Closing a note lets go of its pictures.
 - **A picture in text shown as it came in** (nothing drawn on its canvas) is handed to
   rinch made at the width it is shown at (`pimble_image::preview`: the widest pane's
   text at the screen's scale, never narrower than its CSS pixels, so it lays out as the

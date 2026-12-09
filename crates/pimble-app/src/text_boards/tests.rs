@@ -498,5 +498,13 @@ fn a_bare_picture_is_shown_as_a_preview_never_its_original() {
         rinch::image::ImageLoadResult::Loaded(bytes) => assert_ne!(bytes, *original),
         _ => panic!("the loader answers with bytes"),
     }
+    // Made for this width: the same width again redoes nothing.
+    make_grown_again(text_width());
+    assert_eq!(MADE_FOR.with(|m| m.borrow().get(&src).copied()), Some(Made::Preview(px)));
+    // A narrower one asked for later (text that was narrower then) is made
+    // again when the text has more room.
+    MADE_FOR.with(|m| m.borrow_mut().insert(src.clone(), Made::Preview(px / 2)));
+    make_grown_again(text_width());
+    assert_eq!(MADE_FOR.with(|m| m.borrow().get(&src).copied()), Some(Made::Preview(px)), "made at the full width again");
     crate::editor::stop_editing(store, P[0]);
 }

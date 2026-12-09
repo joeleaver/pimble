@@ -6,9 +6,10 @@
 //!   kept at the detail it is drawn at there; held finer than that (the view
 //!   zoomed in, then out) it is held coarser again once no draw has needed
 //!   the finer detail for [`PICTURE_IDLE_MS`].
-//! - A picture a shown board names that no view needs now (a paint layer's,
-//!   one hidden) is a spare: spares are kept up to [`SPARE_BUDGET`], least
-//!   recently drawn going first.
+//! - A picture a shown board names that no view draws on screen now (one
+//!   scrolled off, one hidden) is a spare: held no finer than the off-screen
+//!   size (`pimble_board::OFF_SCREEN_SIDE`), and spares are kept up to
+//!   [`SPARE_BUDGET`], least recently drawn going first.
 //! - A picture nothing shown names goes once it has not been drawn for
 //!   [`PICTURE_IDLE_MS`]: closing a note lets go of its pictures.
 //!
@@ -30,6 +31,9 @@ pub(super) struct Shown {
     /// The pictures views draw, each at the coarsest reduction that keeps
     /// it sharp everywhere it is drawn.
     pub(super) needs: HashMap<String, u32>,
+    /// The spares' detail: the reduction a picture only drawn off screen is
+    /// held at, at most.
+    pub(super) spares: HashMap<String, u32>,
     /// Every picture a shown board names.
     pub(super) named: HashSet<String>,
 }
@@ -56,7 +60,7 @@ pub(super) enum Keep {
 /// What becomes of the pictures `held` at `now`, given what is `shown`.
 pub(super) fn plan_keep(held: &[Held], shown: &Shown, now: f64) -> Vec<Keep> {
     let mut out = Vec::new();
-    let mut spares: Vec<&Held> = Vec::new();
+    let mut spares: Vec<Held> = Vec::new();
     for h in held {
         let idle = now - h.used >= PICTURE_IDLE_MS;
         match shown.needs.get(&h.src) {
@@ -65,7 +69,17 @@ pub(super) fn plan_keep(held: &[Held], shown: &Shown, now: f64) -> Vec<Keep> {
                     out.push(Keep::Reduce(h.src.clone(), need));
                 }
             }
-            None if shown.named.contains(&h.src) => spares.push(h),
+            None if shown.named.contains(&h.src) => {
+                // Held finer than off screen needs: coarser once idle.
+                match shown.spares.get(&h.src) {
+                    Some(&at) if h.reduction < at && now - h.fine_used >= PICTURE_IDLE_MS => {
+                        out.push(Keep::Reduce(h.src.clone(), at));
+                        let ratio = (at / h.reduction) as usize;
+                        spares.push(Held { bytes: h.bytes / (ratio * ratio).max(1), ..h.clone() });
+                    }
+                    _ => spares.push(h.clone()),
+                }
+            }
             None if idle => out.push(Keep::Drop(h.src.clone())),
             None => {}
         }
@@ -76,7 +90,8 @@ pub(super) fn plan_keep(held: &[Held], shown: &Shown, now: f64) -> Vec<Keep> {
     for h in spares {
         total += h.bytes;
         if total > SPARE_BUDGET && now - h.used >= PICTURE_IDLE_MS {
-            out.push(Keep::Drop(h.src.clone()));
+            out.retain(|k| !matches!(k, Keep::Reduce(src, _) if *src == h.src));
+            out.push(Keep::Drop(h.src));
         }
     }
     out
@@ -87,9 +102,9 @@ pub(super) fn plan_keep(held: &[Held], shown: &Shown, now: f64) -> Vec<Keep> {
 /// text shown.
 fn shown_now() -> Shown {
     let mut shown = Shown::default();
-    let merge = |needs: HashMap<String, u32>, shown: &mut Shown| {
+    let merge = |needs: HashMap<String, u32>, into: &mut HashMap<String, u32>| {
         for (src, need) in needs {
-            shown.needs.entry(src).and_modify(|n| *n = (*n).min(need)).or_insert(need);
+            into.entry(src).and_modify(|n| *n = (*n).min(need)).or_insert(need);
         }
     };
     for pane in PaneId::ALL {
@@ -101,14 +116,15 @@ fn shown_now() -> Shown {
             (pimble_board::picture_needs(snapshot, view.scale, Some(&on_screen)), snapshot.picture_srcs())
         });
         if let Some((needs, named)) = board {
-            merge(needs, &mut shown);
+            merge(needs.shown, &mut shown.needs);
+            merge(needs.off_screen, &mut shown.spares);
             shown.named.extend(named);
         }
     }
     let text: Vec<HashMap<String, u32>> = PICTURES.with(|p| p.borrow().text_needs.values().cloned().collect());
     for needs in text {
         shown.named.extend(needs.keys().cloned());
-        merge(needs, &mut shown);
+        merge(needs, &mut shown.needs);
     }
     shown
 }
@@ -199,6 +215,7 @@ mod tests {
     fn shown(needs: &[(&str, u32)], named: &[&str]) -> Shown {
         Shown {
             needs: needs.iter().map(|(s, n)| (s.to_string(), *n)).collect(),
+            spares: HashMap::new(),
             named: named.iter().map(|s| s.to_string()).chain(needs.iter().map(|(s, _)| s.to_string())).collect(),
         }
     }
@@ -237,5 +254,56 @@ mod tests {
         assert_eq!(plan, vec![Keep::Drop("new".into()), Keep::Drop("old".into())]);
         let small = [held("a", 1, 50, 1_000.0, 0.0), held("b", 1, 50, 2_000.0, 0.0)];
         assert!(plan_keep(&small, &shown(&[], &["a", "b"]), 100_000.0).is_empty());
+    }
+
+    /// A picture scrolled off screen is held at the off-screen size once its
+    /// fine detail is idle, and counted at that size against the spares'
+    /// budget; past the budget, the least recently drawn go.
+    #[test]
+    fn spares_are_held_at_the_off_screen_size_within_a_budget() {
+        let mut s = shown(&[], &["a", "b"]);
+        s.spares.insert("a".into(), 4);
+        s.spares.insert("b".into(), 4);
+        // Both drawn at full detail 10 s ago, 48 MB each: 3 MB at a quarter.
+        let pics = [held("a", 1, 48, 10_000.0, 10_000.0), held("b", 1, 48, 10_000.0, 10_000.0)];
+        let mut plan = plan_keep(&pics, &s, 20_000.0);
+        plan.sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+        assert_eq!(plan, vec![Keep::Reduce("a".into(), 4), Keep::Reduce("b".into(), 4)]);
+
+        // Already at that size: kept, however long ago they were drawn.
+        let pics = [held("a", 4, 3, 0.0, 0.0), held("b", 4, 3, 0.0, 0.0)];
+        assert!(plan_keep(&pics, &s, 1e9).is_empty());
+
+        // Over budget: the one drawn longest ago goes, and is not reduced first.
+        let big = SPARE_BUDGET >> 20;
+        let pics = [held("a", 1, big, 5_000.0, 5_000.0), held("b", 1, big * 8, 1_000.0, 1_000.0)];
+        let mut s = shown(&[], &["a", "b"]);
+        s.spares.insert("b".into(), 1);
+        assert_eq!(plan_keep(&pics, &s, 60_000.0), vec![Keep::Drop("b".into())]);
+    }
+
+    /// The pass itself: a canvas in text that draws a picture at a quarter
+    /// keeps it, held at a quarter once its full detail is idle; once no
+    /// text shows it, it goes when idle.
+    #[test]
+    fn the_pass_holds_what_text_shows_at_its_size_and_lets_go_of_the_rest() {
+        let picture = Arc::new(Picture::from_rgba(64, 32, vec![200; 64 * 32 * 4]).unwrap());
+        super::super::seed_picture("pimble-blob:a", picture, Vec::new());
+        let long_ago = crate::text_boards::now_ms() - 10.0 * PICTURE_IDLE_MS;
+        PICTURES.with(|p| {
+            let mut p = p.borrow_mut();
+            p.text_needs.insert("owner".into(), HashMap::from([("pimble-blob:a".to_string(), 4)]));
+            p.fine_used.insert("pimble-blob:a".into(), long_ago);
+        });
+        trim_pictures();
+        let held = PICTURES.with(|p| p.borrow().decoded.get("pimble-blob:a").map(|pic| (pic.reduction(), pic.width())));
+        assert_eq!(held, Some((4, 64)), "held at a quarter, at its own size");
+
+        super::super::forget_text_needs(&HashSet::new());
+        trim_pictures();
+        assert!(PICTURES.with(|p| p.borrow().decoded.contains_key("pimble-blob:a")), "drawn just now: not yet");
+        PICTURES.with(|p| p.borrow_mut().used.insert("pimble-blob:a".into(), long_ago));
+        trim_pictures();
+        assert!(PICTURES.with(|p| p.borrow().decoded.is_empty() && p.borrow().raw.is_empty()), "let go of, bytes and all");
     }
 }

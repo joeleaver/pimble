@@ -79,8 +79,11 @@ fn scope(pane: PaneId, all: bool) -> Option<Scope> {
     .flatten()
 }
 
+/// What `scope` covers, drawn from its pictures at full detail (decoded now
+/// where their bytes are here: a view may hold them coarser).
 fn rendered(scope: &Scope) -> Option<Rendered> {
-    render_area(&scope.snapshot, &picture_source(), scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
+    pictures_ready(&scope.snapshot);
+    render_area(&scope.snapshot, &FullPictures, scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
 }
 
 /// The board's title, for file names.
@@ -232,7 +235,8 @@ pub(super) fn flatten(store: AppStore, pane: PaneId) {
         let snapshot = with_session(pane, |s| BoardSnapshot::build_with(s.board.read(), options))?;
         let rect = snapshot.render_rect()?;
         let background = snapshot.page.as_ref().map(|p| p.fill.unwrap_or(Color::WHITE));
-        render_area(&snapshot, &picture_source(), rect, EXPORT_SCALE, background, None, background.is_none())
+        pictures_ready(&snapshot);
+        render_area(&snapshot, &FullPictures, rect, EXPORT_SCALE, background, None, background.is_none())
     }) else {
         crate::events::show_notice(store, NOTHING_SHOWS.to_string());
         return;
@@ -289,7 +293,7 @@ pub(super) fn picked_raw(store: AppStore, picked: &Picked) -> Option<pimble_boar
 /// Decode now every picture `snapshot` names whose bytes this window holds;
 /// false (and they are asked for) when one is not here yet.
 fn pictures_ready(snapshot: &BoardSnapshot) -> bool {
-    let source = picture_source();
+    let source = FullPictures;
     let mut ready = true;
     for src in snapshot.picture_srcs() {
         if pimble_board::PictureSource::picture(&source, &src).is_some() {

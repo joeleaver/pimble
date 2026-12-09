@@ -63,6 +63,21 @@ pub(super) fn picture_source() -> BoardPictures {
     BoardPictures
 }
 
+/// The pictures an exact copy draws from (export, copy, flattening): every
+/// one at full detail, never a coarser one meanwhile, whatever size it is
+/// drawn at.
+pub(super) struct FullPictures;
+
+impl PictureSource for FullPictures {
+    fn picture(&self, src: &str) -> Option<Arc<Picture>> {
+        look(src, 1, false)
+    }
+
+    fn picture_for(&self, src: &str, _scale: f32) -> Option<Arc<Picture>> {
+        look(src, 1, false)
+    }
+}
+
 /// The picture `src` for a draw that needs it held at `need` or finer: the
 /// one held when it is fine enough; else the finer one is asked for and,
 /// when `coarser_meanwhile`, the one held is answered until it comes.
@@ -244,6 +259,9 @@ pub(super) fn installed(src: String, need: u32, picture: Result<Arc<Picture>, St
         }
         Err(e) => {
             tracing::warn!("the picture {src} could not be decoded: {e}");
+            // Its bytes are no use. It stays asked, so it is not decoded
+            // again on every draw (it shows its placeholder).
+            PICTURES.with(|p| p.borrow_mut().raw.remove(&src));
             return;
         }
     }
@@ -305,7 +323,7 @@ pub(crate) fn pictures_of(snapshot: &BoardSnapshot) -> (HashMap<String, Arc<Pict
 /// finer one comes). What it needs is kept while `owner` is shown
 /// ([`forget_text_needs`]).
 pub(crate) fn pictures_for_text(owner: &str, snapshot: &BoardSnapshot, scale: f32) -> (HashMap<String, Arc<Picture>>, bool) {
-    let needs = pimble_board::picture_needs(snapshot, scale, None);
+    let needs = pimble_board::picture_needs(snapshot, scale, None).shown;
     let mut found = HashMap::new();
     let mut all = true;
     let painted: HashSet<&str> = snapshot
@@ -319,7 +337,7 @@ pub(crate) fn pictures_for_text(owner: &str, snapshot: &BoardSnapshot, scale: f3
     for src in snapshot.picture_srcs() {
         // A paint layer's picture is drawn into its tiles at full detail.
         let painted = painted.contains(src.as_str());
-        let need = if painted { 1 } else { needs.get(&src).copied().unwrap_or(1) };
+        let need = needs.get(&src).copied().unwrap_or(1);
         match look(&src, need, !painted) {
             Some(picture) => {
                 all &= picture.reduction() <= need;

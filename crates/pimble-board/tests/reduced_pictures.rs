@@ -110,19 +110,25 @@ fn a_reduced_picture_draws_like_the_full_one_where_it_is_enough() {
 #[test]
 fn a_view_needs_the_detail_it_draws() {
     let snapshot = board_with_picture(Rect::new(0.0, 0.0, 4000.0, 3000.0), 4000, 3000);
-    assert_eq!(picture_needs(&snapshot, 1.0, None).get(SRC), Some(&1));
-    assert_eq!(picture_needs(&snapshot, 0.1, None).get(SRC), Some(&8));
-    assert_eq!(picture_needs(&snapshot, 0.3, None).get(SRC), Some(&2));
+    assert_eq!(picture_needs(&snapshot, 1.0, None).shown.get(SRC), Some(&1));
+    assert_eq!(picture_needs(&snapshot, 0.1, None).shown.get(SRC), Some(&8));
+    assert_eq!(picture_needs(&snapshot, 0.3, None).shown.get(SRC), Some(&2));
 
-    // Shown at its own size but off screen: kept at 1024 pixels at most.
+    // Shown at its own size but off screen: kept at 1024 pixels at most, and
+    // apart from what is on screen.
     let away = Rect::new(10_000.0, 10_000.0, 100.0, 100.0);
-    assert_eq!(picture_needs(&snapshot, 1.0, Some(&away)).get(SRC), Some(&4));
+    let needs = picture_needs(&snapshot, 1.0, Some(&away));
+    assert_eq!((needs.shown.get(SRC), needs.off_screen.get(SRC)), (None, Some(&4)));
     let near = Rect::new(100.0, 100.0, 100.0, 100.0);
-    assert_eq!(picture_needs(&snapshot, 1.0, Some(&near)).get(SRC), Some(&1));
+    let needs = picture_needs(&snapshot, 1.0, Some(&near));
+    assert_eq!((needs.shown.get(SRC), needs.off_screen.get(SRC)), (Some(&1), None));
+    // Off screen and zoomed out further than that: no finer than drawn.
+    let needs = picture_needs(&snapshot, 0.01, Some(&away));
+    assert_eq!(needs.off_screen.get(SRC), Some(&64));
 
     // A picture shown larger than its pixels asks for all of them.
     let small = board_with_picture(Rect::new(0.0, 0.0, 400.0, 300.0), 100, 75);
-    assert_eq!(picture_needs(&small, 1.0, None).get(SRC), Some(&1));
+    assert_eq!(picture_needs(&small, 1.0, None).shown.get(SRC), Some(&1));
 }
 
 /// The source a view draws from is asked for the detail drawn, and a source
