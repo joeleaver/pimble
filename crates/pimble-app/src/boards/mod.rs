@@ -34,7 +34,8 @@
 //!   follows every change;
 //! * [`view`]: presenting frames, others' presence, the camera, and the
 //!   view's own settings;
-//! * [`picture_cache`]: pictures on boards, decoded and fetched;
+//! * [`picture_cache`]: pictures on boards, decoded and fetched at the detail drawn;
+//!   [`picture_keep`]: which are kept;
 //! * [`nodes`]: making board nodes, and adding pictures to nodes and boards;
 //! * [`files`]: picture files picked, dropped or pasted, on the desktop and
 //!   in the browser;
@@ -70,6 +71,7 @@ mod paint;
 mod paint_select;
 mod pane_ui;
 mod picture_cache;
+mod picture_keep;
 mod points;
 mod rail;
 mod session;

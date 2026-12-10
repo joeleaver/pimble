@@ -11,6 +11,9 @@
 //! metadata is dropped), scaled by `sqrt(limit / size)` and then by 0.9 a step until
 //! its encoding fits, and written as PNG when it has transparency, else as JPEG at
 //! quality 90. An animated GIF over the limit keeps its first frame as a still.
+//!
+//! [`preview`] is the other way a picture is made smaller: for showing, at the width
+//! it is shown at, never stored.
 
 use std::io::Cursor;
 
@@ -18,6 +21,9 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use pimble_core::{ImageMime, MAX_IMAGE_BYTES};
+
+mod preview;
+pub use preview::preview;
 
 /// The quality an oversize picture without transparency is rewritten at.
 const JPEG_QUALITY: u8 = 90;

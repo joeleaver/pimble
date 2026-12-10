@@ -1,111 +1,113 @@
-//! Pictures on boards: the decoded cache, its budget, fetching what boards
-//! want through the blob cache, and decoding off the UI thread.
+//! Pictures on boards: the decoded cache, fetching what boards want through
+//! the blob cache, and decoding off the UI thread, each picture at the detail
+//! it is drawn at (docs/IMAGE_MARKUP_CONTRACT.md, "Pictures held at the size
+//! drawn"). What is kept, and for how long, is [`super::picture_keep`].
 
 use super::*;
+use pimble_board::{reduction_for, PictureSource};
 
 // ── Pictures on boards ──────────────────────────────────────────────────────
 
 #[derive(Default)]
 pub(super) struct Pictures {
-    /// Decoded, by `src`.
+    /// Decoded, by `src`, each at the detail last asked for
+    /// ([`Picture::reduction`]).
     pub(super) decoded: HashMap<String, Arc<Picture>>,
-    /// Their bytes as stored, by `src` (Save Original As..., SVG export).
+    /// Their bytes as stored, by `src` (decoding at another detail, Save
+    /// Original As..., SVG export), kept as long as the decoded picture.
     pub(super) raw: HashMap<String, Arc<Vec<u8>>>,
-    /// Asked for by a render and not yet fetched.
-    pub(super) wanted: HashSet<String>,
-    /// Asked of the backend (or being decoded).
-    pub(super) asked: HashSet<String>,
-    /// Answered "not here": asked again by [`retry_missing_pictures`].
-    pub(super) missing: HashSet<String>,
+    /// Asked for by a render and not yet fetched: the reduction wanted (the
+    /// finest asked).
+    pub(super) wanted: HashMap<String, u32>,
+    /// Asked of the backend or being decoded, at this reduction.
+    pub(super) asked: HashMap<String, u32>,
+    /// Answered "not here", with the reduction wanted: asked again by
+    /// [`retry_missing_pictures`].
+    pub(super) missing: HashMap<String, u32>,
     /// When each decoded picture was last drawn from (ms).
     pub(super) used: HashMap<String, f64>,
-    /// A trim is due ([`trim_pictures`]).
+    /// When each was last drawn at a scale that needed all the detail it is
+    /// held at (ms): past [`super::picture_keep::PICTURE_IDLE_MS`], a
+    /// picture shown coarser now is held coarser.
+    pub(super) fine_used: HashMap<String, f64>,
+    /// What each canvas in text shown needs (`text_boards`' source, then
+    /// the reduction each of its pictures may be held at).
+    pub(super) text_needs: HashMap<String, HashMap<String, u32>>,
+    /// A look at what is kept is due ([`super::picture_keep::trim_pictures`]).
     pub(super) trim_armed: bool,
-}
-
-/// The decoded pictures boards keep (docs/DRAWING_CONTRACT.md "Large
-/// canvases"): past this, those not drawn from for [`PICTURE_IDLE_MS`] go
-/// (asked for again, from their bytes kept here, when a render needs them).
-/// A county-sized layer flattened at full density is about 130 pictures of
-/// 16 MB, which every one were held for good before.
-pub(super) const PICTURE_BUDGET: usize = 512 << 20;
-pub(super) const PICTURE_IDLE_MS: f64 = 4000.0;
-
-/// A decoded picture's bytes: its pixels and its smaller levels.
-pub(super) fn picture_bytes_held(picture: &Picture) -> usize {
-    picture.width() as usize * picture.height() as usize * 4 * 4 / 3
-}
-
-/// Drop the decoded pictures not drawn from lately while the cache is past
-/// its budget; checked again a moment later while anything is held that
-/// may go then. Never one drawn from in the last few seconds, so a view
-/// that needs more than the budget at once keeps what it shows.
-pub(super) fn trim_pictures() {
-    let now = crate::text_boards::now_ms();
-    let again = PICTURES.with(|p| {
-        let mut p = p.borrow_mut();
-        p.trim_armed = false;
-        let mut total: usize = p.decoded.values().map(|pic| picture_bytes_held(pic)).sum();
-        if total <= PICTURE_BUDGET {
-            return false;
-        }
-        let mut by_age: Vec<(f64, String)> = p.decoded.keys().map(|k| (p.used.get(k).copied().unwrap_or(0.0), k.clone())).collect();
-        by_age.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut kept_recent = false;
-        for (used, src) in by_age {
-            if total <= PICTURE_BUDGET / 10 * 8 {
-                break;
-            }
-            if now - used < PICTURE_IDLE_MS {
-                kept_recent = true;
-                break;
-            }
-            if let Some(pic) = p.decoded.remove(&src) {
-                total = total.saturating_sub(picture_bytes_held(&pic));
-            }
-            p.used.remove(&src);
-            p.asked.remove(&src);
-        }
-        tracing::debug!("board pictures: {} decoded, {} MB held after a trim", p.decoded.len(), total >> 20);
-        kept_recent && total > PICTURE_BUDGET
-    });
-    if again {
-        trim_pictures_soon();
-    }
-}
-
-/// [`trim_pictures`] in a moment, once.
-pub(super) fn trim_pictures_soon() {
-    let arm = PICTURES.with(|p| !std::mem::replace(&mut p.borrow_mut().trim_armed, true));
-    if arm {
-        let _ = set_timeout(PICTURE_IDLE_MS as u32 + 500, trim_pictures);
-    }
 }
 
 thread_local! {
     pub(super) static PICTURES: RefCell<Pictures> = RefCell::new(Pictures::default());
 }
 
-/// The renderer's pictures: the decoded ones, and a note of every one it
-/// wanted and did not find.
-pub(super) fn picture_source() -> impl Fn(&str) -> Option<Arc<Picture>> {
-    |src: &str| {
-        PICTURES.with(|p| {
-            let mut p = p.borrow_mut();
-            match p.decoded.get(src).cloned() {
-                Some(picture) => {
-                    p.used.insert(src.to_string(), crate::text_boards::now_ms());
-                    Some(picture)
-                }
-                None => {
-                    if !p.asked.contains(src) {
-                        p.wanted.insert(src.to_string());
-                    }
-                    None
-                }
-            }
-        })
+/// The renderer's pictures: at the detail each draw needs
+/// ([`PictureSource::picture_for`]), and at full detail where every pixel
+/// counts ([`PictureSource::picture`]: paint layers, export, flattening).
+/// What is not held at the detail asked for is fetched or decoded again, and
+/// the view is drawn again when it comes.
+pub(crate) struct BoardPictures;
+
+impl PictureSource for BoardPictures {
+    fn picture(&self, src: &str) -> Option<Arc<Picture>> {
+        look(src, 1, false)
     }
+
+    fn picture_for(&self, src: &str, scale: f32) -> Option<Arc<Picture>> {
+        look(src, reduction_for(scale), true)
+    }
+}
+
+/// The renderer's pictures ([`BoardPictures`]).
+pub(super) fn picture_source() -> BoardPictures {
+    BoardPictures
+}
+
+/// The pictures an exact copy draws from (export, copy, flattening): every
+/// one at full detail, never a coarser one meanwhile, whatever size it is
+/// drawn at.
+pub(super) struct FullPictures;
+
+impl PictureSource for FullPictures {
+    fn picture(&self, src: &str) -> Option<Arc<Picture>> {
+        look(src, 1, false)
+    }
+
+    fn picture_for(&self, src: &str, _scale: f32) -> Option<Arc<Picture>> {
+        look(src, 1, false)
+    }
+}
+
+/// The picture `src` for a draw that needs it held at `need` or finer: the
+/// one held when it is fine enough; else the finer one is asked for and,
+/// when `coarser_meanwhile`, the one held is answered until it comes.
+fn look(src: &str, need: u32, coarser_meanwhile: bool) -> Option<Arc<Picture>> {
+    PICTURES.with(|p| {
+        let mut p = p.borrow_mut();
+        let now = crate::text_boards::now_ms();
+        let held = p.decoded.get(src).cloned();
+        if let Some(picture) = &held {
+            p.used.insert(src.to_string(), now);
+            if picture.reduction() <= need {
+                if picture.reduction() == need {
+                    p.fine_used.insert(src.to_string(), now);
+                }
+                return held;
+            }
+        }
+        want(&mut p, src, need);
+        held.filter(|_| coarser_meanwhile)
+    })
+}
+
+/// Note that `src` is wanted at reduction `need`, unless it is on its way at
+/// that detail or finer already.
+fn want(p: &mut Pictures, src: &str, need: u32) {
+    if p.asked.get(src).is_some_and(|asked| *asked <= need) {
+        return;
+    }
+    let entry = p.wanted.entry(src.to_string()).or_insert(need);
+    *entry = (*entry).min(need);
 }
 
 /// A picture this window made (a flattened layer), put in the cache under
@@ -113,11 +115,14 @@ pub(super) fn picture_source() -> impl Fn(&str) -> Option<Arc<Picture>> {
 pub(super) fn seed_picture(src: &str, picture: Arc<Picture>, bytes: Vec<u8>) {
     PICTURES.with(|p| {
         let mut p = p.borrow_mut();
+        let now = crate::text_boards::now_ms();
         p.decoded.insert(src.to_string(), picture);
-        p.used.insert(src.to_string(), crate::text_boards::now_ms());
+        p.used.insert(src.to_string(), now);
+        p.fine_used.insert(src.to_string(), now);
         p.raw.insert(src.to_string(), Arc::new(bytes));
         p.wanted.remove(src);
     });
+    super::picture_keep::trim_pictures_soon();
 }
 
 /// A picture's bytes as stored, when this window has them.
@@ -130,19 +135,31 @@ pub(super) fn picture_bytes(src: &str) -> Option<Vec<u8>> {
 }
 
 /// Fetch what the last frames wanted, through the one picture cache
-/// (`pictures::want`: fetched once however many ask).
+/// (`pictures::want`: fetched once however many ask), and decode it at the
+/// detail wanted.
 pub(super) fn request_wanted_pictures() {
-    let wanted: Vec<String> = PICTURES.with(|p| {
+    let wanted: Vec<(String, u32, Option<Arc<Vec<u8>>>)> = PICTURES.with(|p| {
         let mut p = p.borrow_mut();
-        let wanted: Vec<String> = p.wanted.drain().collect();
-        p.asked.extend(wanted.iter().cloned());
+        let wanted: Vec<(String, u32)> = p.wanted.drain().collect();
         wanted
+            .into_iter()
+            .map(|(src, need)| {
+                p.asked.insert(src.clone(), need);
+                let raw = p.raw.get(&src).cloned();
+                (src, need, raw)
+            })
+            .collect()
     });
     let mut any_missing = false;
-    for src in wanted {
+    for (src, need, raw) in wanted {
+        // Held already (at another detail): decoded again from its bytes.
+        if let Some(bytes) = raw {
+            decode(src, bytes, need);
+            continue;
+        }
         let Some(url) = BlobUrl::parse(&src) else { continue };
         match crate::pictures::want(&url, crate::pictures::Then::TakesTheAnswer) {
-            crate::pictures::Want::Held(bytes) => decode(src, bytes),
+            crate::pictures::Want::Held(bytes) => decode(src, bytes, need),
             // `blob_loaded` takes it.
             crate::pictures::Want::Coming => {}
             // Not here when last asked: asked again with the others.
@@ -150,7 +167,7 @@ pub(super) fn request_wanted_pictures() {
                 PICTURES.with(|p| {
                     let mut p = p.borrow_mut();
                     p.asked.remove(&src);
-                    p.missing.insert(src);
+                    p.missing.insert(src, need);
                 });
                 any_missing = true;
             }
@@ -166,9 +183,11 @@ pub(super) fn request_wanted_pictures() {
 pub(crate) fn retry_missing_pictures() {
     let any = PICTURES.with(|p| {
         let mut p = p.borrow_mut();
-        let missing: Vec<String> = p.missing.drain().collect();
+        let missing: Vec<(String, u32)> = p.missing.drain().collect();
         let any = !missing.is_empty();
-        p.wanted.extend(missing);
+        for (src, need) in missing {
+            want(&mut p, &src, need);
+        }
         any
     });
     if any {
@@ -179,53 +198,70 @@ pub(crate) fn retry_missing_pictures() {
 /// The answer to a `GetBlob`: a board waiting for that picture gets it.
 pub(crate) fn blob_loaded(url: &BlobUrl, result: &Result<Arc<Vec<u8>>, String>) {
     let src = url.to_string();
-    if !PICTURES.with(|p| p.borrow().asked.contains(&src)) {
+    let Some(need) = PICTURES.with(|p| p.borrow().asked.get(&src).copied()) else {
         return;
-    }
+    };
     match result {
-        Ok(bytes) => decode(src, bytes.clone()),
+        Ok(bytes) => decode(src, bytes.clone(), need),
         // Not here (yet): asked again shortly (`pictures::ask_again_later`).
         Err(_) => {
             PICTURES.with(|p| {
                 let mut p = p.borrow_mut();
                 p.asked.remove(&src);
-                p.missing.insert(src);
+                p.missing.insert(src, need);
             });
             crate::pictures::ask_again_later();
         }
     }
 }
 
-/// Decode a picture's bytes, off the UI thread on the desktop, and show it on
-/// every board that names it.
-pub(super) fn decode(src: String, bytes: Arc<Vec<u8>>) {
+/// Decode a picture's bytes held `need` times smaller, off the UI thread on
+/// the desktop, and show it on every board that names it.
+pub(super) fn decode(src: String, bytes: Arc<Vec<u8>>, need: u32) {
     PICTURES.with(|p| {
         p.borrow_mut().raw.insert(src.clone(), bytes.clone());
     });
     #[cfg(feature = "native")]
     std::thread::spawn(move || {
-        let picture = Picture::decode(&bytes);
-        run_on_main_thread(move || installed(src, picture.map(Arc::new).map_err(|e| e.to_string())));
+        let picture = Picture::decode_reduced(&bytes, need);
+        run_on_main_thread(move || installed(src, need, picture.map(Arc::new).map_err(|e| e.to_string())));
     });
     #[cfg(not(feature = "native"))]
     {
-        let _ = set_timeout(0, move || installed(src, Picture::decode(&bytes).map(Arc::new).map_err(|e| e.to_string())));
+        let _ = set_timeout(0, move || installed(src, need, Picture::decode_reduced(&bytes, need).map(Arc::new).map_err(|e| e.to_string())));
     }
 }
 
-pub(super) fn installed(src: String, picture: Result<Arc<Picture>, String>) {
+/// A decode at reduction `need` ended: held, unless a finer one came first
+/// (two decodes of one picture can be on their way while a view zooms).
+pub(super) fn installed(src: String, need: u32, picture: Result<Arc<Picture>, String>) {
     match picture {
         Ok(picture) => {
-            PICTURES.with(|p| {
+            let kept = PICTURES.with(|p| {
                 let mut p = p.borrow_mut();
+                if p.asked.get(&src) == Some(&need) {
+                    p.asked.remove(&src);
+                }
+                if p.decoded.get(&src).is_some_and(|held| held.reduction() <= picture.reduction()) {
+                    return false;
+                }
+                let now = crate::text_boards::now_ms();
                 p.decoded.insert(src.clone(), picture);
-                p.used.insert(src.clone(), crate::text_boards::now_ms());
+                p.used.insert(src.clone(), now);
+                p.fine_used.insert(src.clone(), now);
+                true
             });
-            trim_pictures_soon();
+            if !kept {
+                return;
+            }
+            super::picture_keep::trim_pictures_soon();
             crate::text_boards::board_pictures_arrived();
         }
         Err(e) => {
             tracing::warn!("the picture {src} could not be decoded: {e}");
+            // Its bytes are no use. It stays asked, so it is not decoded
+            // again on every draw (it shows its placeholder).
+            PICTURES.with(|p| p.borrow_mut().raw.remove(&src));
             return;
         }
     }
@@ -256,17 +292,17 @@ pub(super) fn installed(src: String, picture: Result<Arc<Picture>, String>) {
     }
 }
 
-
-/// The decoded pictures `snapshot` names, for drawing it elsewhere (a
-/// picture in text, an embed), and whether every one is here; the missing
-/// ones are fetched, and `text_boards::board_pictures_arrived` hears when they are.
+/// The decoded pictures `snapshot` names, at full detail, for drawing it
+/// where every pixel counts (a paint layer's thumbnail, flattening), and
+/// whether every one is here; the missing ones are fetched, and
+/// `text_boards::board_pictures_arrived` hears when they are.
 pub(crate) fn pictures_of(snapshot: &BoardSnapshot) -> (HashMap<String, Arc<Picture>>, bool) {
     let source = picture_source();
     let mut found = HashMap::new();
     let mut all = true;
     // Pictures, and the pictures paint layers' `pixels` operations draw.
     for src in snapshot.picture_srcs() {
-        match source(&src) {
+        match source.picture(&src) {
             Some(picture) => {
                 found.insert(src, picture);
             }
@@ -277,4 +313,55 @@ pub(crate) fn pictures_of(snapshot: &BoardSnapshot) -> (HashMap<String, Arc<Pict
         request_wanted_pictures();
     }
     (found, all)
+}
+
+/// The decoded pictures canvas in text `owner` (its `text_boards` source)
+/// draws, with `snapshot` rendered at `scale` pixels per board unit: each
+/// picture element's at the detail it is drawn at, paint layers' at full
+/// detail, and whether every one is here at the detail it needs (one held
+/// coarser meanwhile is answered, and the canvas is drawn again when the
+/// finer one comes). What it needs is kept while `owner` is shown
+/// ([`forget_text_needs`]).
+pub(crate) fn pictures_for_text(owner: &str, snapshot: &BoardSnapshot, scale: f32) -> (HashMap<String, Arc<Picture>>, bool) {
+    let needs = pimble_board::picture_needs(snapshot, scale, None).shown;
+    let mut found = HashMap::new();
+    let mut all = true;
+    let painted: HashSet<&str> = snapshot
+        .paint
+        .iter()
+        .filter_map(|op| match &op.raw.body {
+            pimble_board::PaintBody::Pixels(p) => Some(p.src.as_str()),
+            _ => None,
+        })
+        .collect();
+    for src in snapshot.picture_srcs() {
+        // A paint layer's picture is drawn into its tiles at full detail.
+        let painted = painted.contains(src.as_str());
+        let need = needs.get(&src).copied().unwrap_or(1);
+        match look(&src, need, !painted) {
+            Some(picture) => {
+                all &= picture.reduction() <= need;
+                found.insert(src, picture);
+            }
+            None => all = false,
+        }
+    }
+    PICTURES.with(|p| p.borrow_mut().text_needs.insert(owner.to_string(), needs));
+    if !all {
+        request_wanted_pictures();
+    }
+    (found, all)
+}
+
+/// The canvases in text not in `shown` no longer keep their pictures.
+pub(crate) fn forget_text_needs(shown: &HashSet<String>) {
+    let any = PICTURES.with(|p| {
+        let mut p = p.borrow_mut();
+        let before = p.text_needs.len();
+        p.text_needs.retain(|owner, _| shown.contains(owner));
+        p.text_needs.len() != before
+    });
+    if any {
+        super::picture_keep::trim_pictures_soon();
+    }
 }

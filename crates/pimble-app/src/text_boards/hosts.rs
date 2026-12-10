@@ -70,6 +70,7 @@ thread_local! {
 /// Where pane `pane`'s text is on screen (its scroller's box).
 pub(crate) fn set_text_bounds(pane: PaneId, bounds: Signal<rinch::core::ElementBounds>) {
     TEXT_BOUNDS.with(|b| b.borrow_mut()[pane.index()] = Some(bounds));
+    watch_text_size(bounds);
 }
 
 pub(crate) fn text_bounds(pane: PaneId) -> Option<Signal<rinch::core::ElementBounds>> {
@@ -388,7 +389,7 @@ pub(super) fn sweep(store: AppStore) {
             // A canvas let go of while no text showed it, and back (an
             // undo): rinch may show what it remembers and never ask, so it
             // is drawn again and kept current from here.
-            Some(Source::Marked { .. }) => rendered(|r| r.asked.contains(&src) || r.images.contains_key(&src)),
+            Some(Source::Marked { .. } | Source::Bare(_)) => rendered(|r| r.asked.contains(&src) || r.images.contains_key(&src)),
             None => true,
         };
         if !held {
@@ -415,6 +416,9 @@ pub(super) fn forget_unshown(shown: &HashSet<String>) {
         w.retain(|_, srcs| !srcs.is_empty());
     });
     WAITING_BOARD.with(|w| w.borrow_mut().retain(|src| shown.contains(src)));
+    forget_unshown_sizes(shown);
+    // The board pictures they drew are kept no longer for them.
+    crate::boards::forget_text_needs(shown);
     DIRTY.with(|d| d.borrow_mut().retain(|src| shown.contains(src)));
     STARTED.with(|s| s.borrow_mut().retain(|src, _| shown.contains(src)));
 }

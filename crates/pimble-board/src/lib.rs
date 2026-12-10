@@ -72,6 +72,7 @@ pub mod recipe;
 pub use pimble_crdt::order;
 mod paint;
 pub mod path;
+mod picture;
 pub mod render;
 pub mod snapshot;
 mod spatial;
@@ -101,6 +102,7 @@ pub use path::{Anchor, AnchorMode, AnchorRef, HandleRef, HandleSide, PathError, 
 pub use options::{author_color, author_color_index, CardLabel, ViewOptions, UNAUTHORED_COLOR};
 pub use render::{
     draw_region, render, render_area, render_area_unclipped, render_extent, render_paint_layer, sample_color, selection_bounds, NoPictures, Picture, PictureSource,
+    picture_needs, picture_scale, PictureNeeds, reduction_for, MAX_REDUCTION, OFF_SCREEN_SIDE,
     Rendered, RgbaImage, View, MAX_EXTENT_PX,
 };
 pub use snapshot::{BoardSnapshot, Element, Layer, PaintMark};

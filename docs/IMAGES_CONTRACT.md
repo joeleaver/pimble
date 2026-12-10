@@ -196,6 +196,13 @@ store's images stay on the machine.
   on the local server, and passes everything else to rinch's default loader.
   (`http:`/`https:` images keep loading as rinch loads them.) A missing blob shows a
   placeholder with "This picture has not arrived yet." and loads when it does.
+- **At the size shown** (2026-12-09): a picture in text is a canvas, and its loader hands
+  rinch the picture made at the width it is shown at, never its original bytes when
+  those are wider (`pimble_image::preview`), and a `pimble-blob:` picture with no canvas
+  (put in before every picture was one) is answered the same way, by the same loader
+  (`text_boards`); boards hold each picture decoded at the
+  detail they draw it at. docs/IMAGE_MARKUP_CONTRACT.md, "Pictures held at the size
+  drawn".
 - **Inserting:** paste an image, drop an image file, or Edit > "Insert Image..." (a file
   dialog). Each one calls `putBlob` and then `EditorHandle::insert_image(url, alt)`; the
   insert is an ordinary local edit and travels like typing.
@@ -321,12 +328,14 @@ desktop and the browser; only the file picker differs between them.
   and every refusal go to the status bar's notice line.
 - **Showing**: one loader for the `pimble-blob:` scheme (`rinch::image::register_image_scheme`,
   which rinch-web honours too by making the object URL itself, so there is no
-  browser-only resolver). It never blocks: a picture it does not hold is asked for with
-  `GetBlob` once and answered "not yet", and `rinch::image::reload_image` is called when
-  `BlobLoaded` brings the bytes. Fetched bytes sit in a cache keyed by `BlobUrl`, 64 MiB,
+  browser-only resolver). It is the loader of pictures in text (`text_boards`), and it
+  never hands rinch a picture's stored bytes (2026-12-09: rinch decoded and kept every
+  photo at full size): it answers one transparent pixel until the picture is here, then
+  the picture as a canvas in text shows it, a preview no wider than the text or drawn
+  with its board, and `rinch::image::reload_image` when that is made. It never blocks: a
+  picture not held is asked for with `GetBlob` once. Fetched bytes sit in a cache keyed by `BlobUrl`, 64 MiB,
   least recently used out first. That cache (`pictures/showing.rs`) is the one way a
-  picture's bytes are fetched: rinch's loader, a canvas in text shown as its picture alone
-  and a board's decoding all ask it (`pictures::want`), so a picture is fetched once
+  picture's bytes are fetched: a picture in text and a board's decoding both ask it (`pictures::want`), so a picture is fetched once
   however many ask, and asked again only when its `GetBlob` could not be sent or has been
   on its way a minute. That asking again is the retry timer's (below), never left to a
   look: while any ask is outstanding the timer runs, and each pass sends again every
@@ -334,7 +343,7 @@ desktop and the browser; only the file picker differs between them.
   minute (the event queue is bounded and drops what does not fit rather than hold every
   picture's bytes); the answer reaches every waiter, so a picture comes with nobody
   looking again. A picture that just arrived is kept out of eviction until those who
-  waited on it have read it (rinch's reload, a canvas drawn again), or a minute at most,
+  waited on it have read it (a canvas drawn again), or a minute at most,
   and a read through `pictures::held_bytes` counts as a use. A canvas in text waiting on a picture is drawn again when that
   picture arrives, not when any does, and what canvases in text keep is let go of when no
   open note shows them (2026-12-07: before, each arrival drew every canvas ever shown

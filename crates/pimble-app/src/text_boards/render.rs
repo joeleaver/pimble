@@ -25,13 +25,14 @@ pub(super) fn rendered<T>(f: impl FnOnce(&mut Rendered) -> T) -> T {
     f(r.get_or_insert_with(Default::default))
 }
 
-/// rinch's loader for a board in text (both schemes come here): the latest
+/// rinch's loader for a picture or board in text (both schemes come here):
+/// the latest
 /// rendering if there is one, else "not yet" and a render asked for on the
 /// UI thread. Never blocks.
 pub(crate) fn load(src: &str) -> ImageLoadResult {
-    let Some(source) = parse_source(src) else {
-        return ImageLoadResult::Failed(format!("{src} is not a canvas's address"));
-    };
+    if parse_source(src).is_none() {
+        return ImageLoadResult::Failed(format!("{src} is not a picture's address"));
+    }
     let (answer, first) = rendered(|r| match r.images.get(src) {
         Some(bytes) => (Some(bytes.to_vec()), false),
         None => (None, r.asked.insert(src.to_string())),
@@ -44,19 +45,12 @@ pub(crate) fn load(src: &str) -> ImageLoadResult {
     }
     match answer {
         Some(bytes) => ImageLoadResult::Loaded(bytes),
-        None => match source {
-            // The picture as it came in, while its board is drawn over it.
-            Source::Marked { blob: Some(blob), .. } => match crate::pictures::held_bytes(&blob) {
-                Some(bytes) => ImageLoadResult::Loaded(bytes.to_vec()),
-                None => ImageLoadResult::Loaded(nothing_yet()),
-            },
-            Source::Marked { blob: None, .. } => ImageLoadResult::Loaded(nothing_yet()),
-            // Not "failed": an `<img>` whose load failed is laid out as
-            // nothing, and the line it is in is not wrapped again when the
-            // picture comes (seen on the desktop); one pixel that shows
-            // nothing is replaced like any picture.
-            Source::Embed(_) => ImageLoadResult::Loaded(nothing_yet()),
-        },
+        // Not "failed": an `<img>` whose load failed is laid out as nothing,
+        // and the line it is in is not wrapped again when the picture comes
+        // (seen on the desktop); one pixel that shows nothing is replaced
+        // like any picture. Never the picture's original bytes meanwhile:
+        // rinch would decode and keep them at full size (`sizes`).
+        None => ImageLoadResult::Loaded(nothing_yet()),
     }
 }
 
@@ -221,11 +215,8 @@ pub(super) fn start(src: String) {
             deliver(src.clone(), bytes, false);
             finished(&src);
         }
-        Some(Job::Plain(bytes)) => {
-            deliver(src.clone(), bytes, true);
-            finished(&src);
-        }
-        Some(Job::Draw { snapshot, pictures, area }) => draw(src, snapshot, pictures, area),
+        Some(Job::Plain { original, px }) => show_preview(src, original, px),
+        Some(Job::Draw { snapshot, pictures, area, scale, width }) => draw(src, snapshot, pictures, area, scale, width),
     }
 }
 
@@ -248,13 +239,43 @@ pub(super) enum Job {
     /// Bytes at hand (a placeholder).
     Ready(Arc<Vec<u8>>),
     /// The picture as it came in (no board yet, nothing drawn on it, or its
-    /// board's pictures still on their way).
-    Plain(Arc<Vec<u8>>),
-    /// A board to render: the whole visible extent, or one frame's rectangle.
-    Draw { snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Picture>>, area: Option<Rect> },
+    /// board's pictures still on their way): its stored bytes, to be shown
+    /// at most `px` screen pixels wide ([`show_preview`]).
+    Plain { original: Arc<Vec<u8>>, px: u32 },
+    /// A board to render, at `scale` pixels per unit into text `width` CSS
+    /// pixels wide: the whole visible extent, or one frame's rectangle.
+    Draw { snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Picture>>, area: Option<Rect>, scale: f32, width: f32 },
+}
+
+/// The job that draws `snapshot` (`area` of it, or all it shows) for `src`
+/// in text `width` CSS pixels wide, with its pictures at the detail drawn,
+/// and whether some picture is not here at all yet (one held coarser than
+/// it is drawn at is drawn meanwhile, and `src` drawn again when the finer
+/// one comes). `None` when it shows nothing.
+fn draw_job(src: &str, snapshot: BoardSnapshot, area: Option<Rect>, width: f32) -> Option<(Job, bool)> {
+    let rect = area.or_else(|| snapshot.render_rect())?;
+    let scale = fit_scale(&rect, width);
+    let (pictures, all) = crate::boards::pictures_for_text(src, &snapshot, scale);
+    let mut absent = false;
+    if !all {
+        wait_for_board_pictures(src);
+        absent = snapshot.picture_srcs().iter().any(|s| !pictures.contains_key(s));
+    }
+    Some((Job::Draw { snapshot, pictures, area, scale, width }, absent))
+}
+
+/// The picture `blob` that `src` shows as it came in, for text `px` screen
+/// pixels wide: nothing to do when it shows so already.
+fn plain_job(src: &str, blob: &BlobUrl, px: u32) -> Option<Job> {
+    if preview_is_current(src, px) {
+        return None;
+    }
+    held_picture(src, blob).map(|original| Job::Plain { original, px })
 }
 
 pub(super) fn prepare(src: &str) -> Option<Job> {
+    let width = text_width();
+    let px = shown_px(width);
     match parse_source(src)? {
         Source::Marked { blob, board } => {
             let snapshot = HOSTS.with(|hosts| {
@@ -268,32 +289,25 @@ pub(super) fn prepare(src: &str) -> Option<Job> {
                 return match snapshot {
                     None => Some(Job::Ready(placeholder(NOT_ARRIVED))),
                     Some(snapshot) if snapshot.render_rect().is_none() => Some(Job::Ready(placeholder(EMPTY_IN_TEXT))),
-                    Some(snapshot) => {
-                        let (pictures, all) = crate::boards::pictures_of(&snapshot);
-                        if !all {
-                            wait_for_board_pictures(src);
-                        }
-                        Some(Job::Draw { snapshot, pictures, area: None })
-                    }
+                    Some(snapshot) => draw_job(src, snapshot, None, width).map(|(job, _)| job),
                 };
             };
             let Some(snapshot) = snapshot else {
                 // No board here (yet): the picture as it came in.
-                return held_picture(src, &blob).map(Job::Plain);
+                return plain_job(src, &blob, px);
             };
             if shows_only_its_picture(&snapshot, &blob) {
                 // Nothing drawn on it: the original picture, sharp at the
                 // screen's scale (docs/CANVAS_CONTRACT.md, decision 2).
-                return held_picture(src, &blob).map(Job::Plain);
+                return plain_job(src, &blob, px);
             }
-            let (pictures, all) = crate::boards::pictures_of(&snapshot);
-            if !all {
+            match draw_job(src, snapshot, None, width)? {
                 // Its picture is on its way: the plain picture meanwhile.
-                wait_for_board_pictures(src);
-                return held_picture(src, &blob).map(Job::Plain);
+                (_, true) => plain_job(src, &blob, px),
+                (job, false) => Some(job),
             }
-            Some(Job::Draw { snapshot, pictures, area: None })
         }
+        Source::Bare(blob) => plain_job(src, &blob, px),
         Source::Embed(url) => {
             let key = (url.store, url.node);
             let state = EMBEDS.with(|embeds| {
@@ -326,11 +340,7 @@ pub(super) fn prepare(src: &str) -> Option<Job> {
             if snapshot.render_rect().is_none() && area.is_none() {
                 return Some(Job::Ready(placeholder(EMPTY)));
             }
-            let (pictures, all) = crate::boards::pictures_of(&snapshot);
-            if !all {
-                wait_for_board_pictures(src);
-            }
-            Some(Job::Draw { snapshot, pictures, area })
+            draw_job(src, snapshot, area, width).map(|(job, _)| job)
         }
     }
 }
@@ -348,14 +358,10 @@ pub(super) fn shows_only_its_picture(snapshot: &BoardSnapshot, blob: &BlobUrl) -
         && only.raw.transform == pimble_board::Transform::IDENTITY
 }
 
-/// The picture `src` shows as it came in: the one it shows already, else
-/// the cache's, else asked for (once, however often this is called), and
-/// `src` drawn again when it arrives ([`blob_arrived`]).
+/// The stored bytes of the picture `src` shows as it came in: the cache's,
+/// else asked for (once, however often this is called), and `src` drawn
+/// again when it arrives ([`blob_arrived`]).
 pub(super) fn held_picture(src: &str, blob: &BlobUrl) -> Option<Arc<Vec<u8>>> {
-    // A blob never changes, so the picture shown is the picture.
-    if let Some(bytes) = rendered(|r| if r.plain.contains(src) { r.images.get(src).cloned() } else { None }) {
-        return Some(bytes);
-    }
     match crate::pictures::want(blob, crate::pictures::Then::ReadsAgain) {
         crate::pictures::Want::Held(bytes) => Some(bytes),
         crate::pictures::Want::Coming | crate::pictures::Want::Missing => {
@@ -371,25 +377,23 @@ pub(super) fn wait_for_board_pictures(src: &str) {
     WAITING_BOARD.with(|w| w.borrow_mut().insert(src.to_string()));
 }
 
-/// Render a board, off the UI thread on the desktop.
-pub(super) fn draw(src: String, snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Picture>>, area: Option<Rect>) {
-    let width = text_width();
+/// Render a board at `scale` pixels per unit, off the UI thread on the
+/// desktop.
+pub(super) fn draw(src: String, snapshot: BoardSnapshot, pictures: HashMap<String, Arc<Picture>>, area: Option<Rect>, scale: f32, width: f32) {
+    if let Some(rect) = area.or_else(|| snapshot.render_rect()) {
+        drawn(&src, &rect, scale, width);
+    }
     // Paint layers draw from the app's one tile cache, so a picture in text
     // keeps its tiles from one render to the next (each render's snapshot is
     // new) and shares them with a board pane showing the same canvas.
     let snapshot = snapshot.with_paint_cache(crate::boards::shared_paint_cache());
     let work = move || -> Option<Vec<u8>> {
-        let fit = |rect: &Rect| TEXT_SCALE.min(MAX_TEXT_PX / rect.w.max(rect.h).max(1.0)).min(width / rect.w.max(1.0));
         let rendered = match area {
             Some(rect) => {
-                let scale = fit(&rect);
                 let fill = snapshot.page.as_ref().and_then(|p| p.fill).unwrap_or(Color::WHITE);
                 render_area(&snapshot, &pictures, rect, scale, Some(fill), None, false)
             }
-            None => {
-                let rect = snapshot.render_rect()?;
-                render_extent(&snapshot, &pictures, fit(&rect))
-            }
+            None => render_extent(&snapshot, &pictures, scale),
         }?;
         rendered.image.encode_png().ok()
     };

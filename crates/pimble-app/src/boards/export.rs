@@ -79,9 +79,28 @@ fn scope(pane: PaneId, all: bool) -> Option<Scope> {
     .flatten()
 }
 
-fn rendered(scope: &Scope) -> Option<Rendered> {
-    render_area(&scope.snapshot, &picture_source(), scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
+/// What `scope` covers, drawn from its pictures at full detail (decoded now
+/// where their bytes are here: a view may hold them coarser). `Err` is the
+/// sentence to say: a picture is not here (one let go of while scrolled
+/// off, fetched again now), or nothing shows.
+fn rendered(scope: &Scope) -> Result<Rendered, &'static str> {
+    all_pictures_here(&scope.snapshot)?;
+    render_area(&scope.snapshot, &FullPictures, scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
+        .ok_or(NOTHING_SHOWS)
 }
+
+/// [`pictures_ready`], as the sentence to say when one is not.
+fn all_pictures_here(snapshot: &BoardSnapshot) -> Result<(), &'static str> {
+    if pictures_ready(snapshot) {
+        Ok(())
+    } else {
+        Err(STILL_ARRIVING)
+    }
+}
+
+/// Said when an export of a canvas finds a picture it draws not here: it is
+/// being fetched, so the same export works in a moment.
+const STILL_ARRIVING: &str = "Some pictures on this canvas are still arriving. Try again in a moment.";
 
 /// The board's title, for file names.
 fn title(store: AppStore, pane: PaneId) -> String {
@@ -119,9 +138,12 @@ fn copy_scope(store: AppStore, scope: Option<Scope>) {
 /// again brings the canvas with its markup, not a flattened copy
 /// (`pictures::copied_html_for`).
 fn copy_scope_as(store: AppStore, scope: Option<Scope>, html: Option<String>) {
-    let Some(picture) = scope.and_then(|s| rendered(&s)) else {
-        crate::events::show_notice(store, NOTHING_SHOWS.to_string());
-        return;
+    let picture = match scope.ok_or(NOTHING_SHOWS).and_then(|s| rendered(&s)) {
+        Ok(picture) => picture,
+        Err(said) => {
+            crate::events::show_notice(store, said.to_string());
+            return;
+        }
     };
     let image = picture.image;
     if let Some(html) = html {
@@ -157,11 +179,20 @@ fn save_scope(store: AppStore, scope: Option<Scope>, format: Format, all: bool, 
         return;
     };
     let bytes = match format {
-        Format::Svg => render_svg(&scope.snapshot, scope.rect, scope.only.as_ref(), &|src: &str| picture_bytes(src)).into_bytes(),
-        Format::Png | Format::Jpeg => {
-            let Some(picture) = rendered(&scope) else {
-                crate::events::show_notice(store, NOTHING_SHOWS.to_string());
+        Format::Svg => {
+            if let Err(said) = all_pictures_here(&scope.snapshot) {
+                crate::events::show_notice(store, said.to_string());
                 return;
+            }
+            render_svg(&scope.snapshot, scope.rect, scope.only.as_ref(), &|src: &str| picture_bytes(src)).into_bytes()
+        }
+        Format::Png | Format::Jpeg => {
+            let picture = match rendered(&scope) {
+                Ok(picture) => picture,
+                Err(said) => {
+                    crate::events::show_notice(store, said.to_string());
+                    return;
+                }
             };
             let encoded = match format {
                 Format::Png => picture.image.encode_png(),
@@ -232,10 +263,19 @@ pub(super) fn flatten(store: AppStore, pane: PaneId) {
         let snapshot = with_session(pane, |s| BoardSnapshot::build_with(s.board.read(), options))?;
         let rect = snapshot.render_rect()?;
         let background = snapshot.page.as_ref().map(|p| p.fill.unwrap_or(Color::WHITE));
-        render_area(&snapshot, &picture_source(), rect, EXPORT_SCALE, background, None, background.is_none())
+        Some(all_pictures_here(&snapshot).and_then(|()| {
+            render_area(&snapshot, &FullPictures, rect, EXPORT_SCALE, background, None, background.is_none()).ok_or(NOTHING_SHOWS)
+        }))
     }) else {
         crate::events::show_notice(store, NOTHING_SHOWS.to_string());
         return;
+    };
+    let picture = match picture {
+        Ok(picture) => picture,
+        Err(said) => {
+            crate::events::show_notice(store, said.to_string());
+            return;
+        }
     };
     plant_flattened(store, held, picture, title(store, pane));
 }
@@ -289,10 +329,10 @@ pub(super) fn picked_raw(store: AppStore, picked: &Picked) -> Option<pimble_boar
 /// Decode now every picture `snapshot` names whose bytes this window holds;
 /// false (and they are asked for) when one is not here yet.
 fn pictures_ready(snapshot: &BoardSnapshot) -> bool {
-    let source = picture_source();
+    let source = FullPictures;
     let mut ready = true;
     for src in snapshot.picture_srcs() {
-        if source(&src).is_some() {
+        if pimble_board::PictureSource::picture(&source, &src).is_some() {
             continue;
         }
         match picture_bytes(&src).and_then(|bytes| Picture::decode(&bytes).ok().map(|p| (p, bytes))) {
@@ -434,9 +474,12 @@ pub(super) fn save_picked_original(store: AppStore, picked: &Picked) {
 pub(super) fn flatten_picked(store: AppStore, picked: &Picked) {
     let Some(held) = picked_host(store, picked) else { return };
     let Some(scope) = picked_scope_said(store, picked, false) else { return };
-    let Some(picture) = rendered(&scope) else {
-        crate::events::show_notice(store, NOTHING_SHOWS.to_string());
-        return;
+    let picture = match rendered(&scope) {
+        Ok(picture) => picture,
+        Err(said) => {
+            crate::events::show_notice(store, said.to_string());
+            return;
+        }
     };
     // Beside the canvas node an embed shows, or beside the note.
     let beside = picked.embed.as_ref().map(|u| (u.store, u.node)).unwrap_or(held);
