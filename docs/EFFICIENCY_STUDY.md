@@ -553,3 +553,68 @@ walk meets it (+6.8 MB). Reading the content of 400 distinct notes plateaus at a
 **Not measured here:** the vault link's reconnect (wave 0 tests that a synced reconnect
 encodes no diffs, but it was not measured on Personal), and the app's RSS after
 Properties, the theme picker and a query metanode.
+
+# Step 2, measured (2026-12-10)
+
+Step 2 is documents at rest (`docs/DOCS_AT_REST_CONTRACT.md`): the server keeps the
+structure index and at most 2 MiB of decoded documents beside what is open or dirty. These
+are the measurements its section 10 asks for, taken on branch `claude/docs-at-rest-825c0d`
+(`336ec9e`, built in a clean worktree) against `develop` at `3ffa02e` (Step 1 merged).
+
+**How.** Each build ran as a test instance: a release build, its own port, scratch XDG
+directories, fresh copies of Personal (696 documents) and Family Management (638) for every
+run, `sync.json` and `index/` left out of the copies (the search index rebuilt, semantic
+included). Footprint is `RssAnon` plus `VmSwap` of the app process; "idle" is after the CPU
+stayed under 3% of a core for 15 s. One MCP session of one agent (editor on both stores, over
+`/mcp`) walked both stores with `list_children` (Personal child by child, depth 5, because a
+mount into a store the agent has no grant for refuses the whole walk; that mount's subtree
+was skipped in both builds), then read the same 400 notes (200 per store) with `get_node`
+twice, then appended a line to 10 notes none of those reads touched. Each step was read 3 s
+after it ended. Two runs per build; both are reported.
+
+| step | before (`3ffa02e`), runs 1 / 2 | after (`336ec9e`), runs 1 / 2 |
+|---|---|---|
+| idle, both stores open | 505.7 / 491.9 MB | 192.0 / 210.6 MB |
+| `list_children` walk of both stores | 509.4 / 498.1 MB | 197.5 / 216.7 MB |
+| `get_node` on 400 distinct notes | 573.8 / 538.9 MB | 263.4 / 279.6 MB |
+| the same 400 again | 603.1 / 576.6 MB | 233.1 / 246.2 MB |
+| append to 10 notes | 549.5 / 555.2 MB | 274.7 / 264.9 MB |
+| idle again | 549.2 / 554.8 MB | 234.7 / 249.2 MB |
+| peak resident (`VmHWM`, file pages included) for the whole run | 853.4 / 917.9 MB | 547.7 / 583.9 MB |
+| store open, both stores in parallel (log: "Opening store at" to the last "Opened local store") | 1,255 / 829 ms | 810 / 716 ms |
+| store open, Family Management alone | 285 ms | 264 ms |
+| first edit, a note at rest (the `append` call's round trip) | 2.7 / 2.3 ms | 2.9 / 2.6 ms |
+| the 10 edits, fastest to slowest | 1.0 to 6.0 / 1.0 to 6.9 ms | 1.2 to 8.9 / 1.3 to 9.8 ms |
+
+**A full reconcile.** A test instance holding only Family Management took Personal as a
+replica (`add-remote-store`) from a `pimble-cli server` on another loopback port holding a
+copy of it; footprint sampled every 50 ms. One run per build.
+
+| | before | after |
+|---|---|---|
+| idle, Family Management only | 290.2 MB | 160.8 MB |
+| peak during the reconcile and the replica's search backfill | 853.5 MB | 598.7 MB |
+| idle after (Personal now open as a replica) | 588.3 MB | 329.0 MB |
+| time to `Synced` (701 documents in the replica) | 6.4 s | 6.5 s |
+
+- **Idle** fell by about 300 MB with both stores open: 492 to 506 MB before, 192 to 211 MB
+  after. Section 10's target ("the index plus what is open") was read as the drop; what of
+  the 192 MB is the index, the search databases, the embedding model and the UI was not
+  split out here.
+- **An agent's reads** rise and fall back: 400 notes read twice leave the after build 41 and
+  36 MB above idle, against 97 and 85 MB before; the documents woken go back to rest under
+  the budget, and what remains above idle was not attributed.
+- **Edits** cost what they did: the first edit of a note at rest is within a few tenths of
+  a millisecond of the same edit before; the slowest of the ten (the same note in all four
+  runs) is a few milliseconds slower.
+- **The reconcile** peaks 255 MB lower, and the peak includes the replica's search
+  backfill, which this method does not separate from the merge. After it settles, Personal
+  as a replica sits 168 MB above the Family-only idle, more than Personal adds when it opens
+  from its folder (about 30 to 50 MB); whether that is held allocator memory after the burst
+  or documents still resident was not measured.
+
+**Not measured here:** `StoreManager::resident_footprint` (no log line or RPC exposes it in
+the app), memory after `malloc_trim`, Joe's third store (Apex), notes opened and typed in
+panes rather than edited through the MCP, the vault link's reconnect and reconcile (both
+runs were plain links), and the reconcile's peak split between the merge and the search
+backfill.
