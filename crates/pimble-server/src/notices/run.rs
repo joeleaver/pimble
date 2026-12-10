@@ -144,7 +144,7 @@ pub(crate) async fn chain_of(handler: &RpcHandler, store_id: StoreId, node: Node
     let Ok(tree) = manager.tree(store_id) else { return chain };
     let mut at = node;
     while chain.len() < 1000 {
-        let Some(fields) = tree.doc(at).and_then(|d| d.fields().ok()) else { break };
+        let Some(fields) = tree.entry(at).and_then(|e| e.fields.as_ref()) else { break };
         let Some(up) = fields.parent_id.or(fields.attached_to) else { break };
         if chain.contains(&up) {
             break;

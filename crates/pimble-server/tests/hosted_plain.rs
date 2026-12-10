@@ -148,7 +148,7 @@ async fn a_reader_pushes_nothing_until_the_owner_makes_them_an_editor() {
     let replica = added.local_path().unwrap().clone();
     {
         let mut on_disk = pimble_store::LocalStore::open(&replica).await.expect("the replica opens on its own");
-        on_disk.node_doc(fx.tomatoes).unwrap().append_markdown("slipped in while off").unwrap();
+        on_disk.node_doc(fx.tomatoes).await.unwrap().append_markdown("slipped in while off").unwrap();
         on_disk.flush().await.unwrap();
     }
     let (_b, bob) = device(b_dir.path()).await;

@@ -112,12 +112,6 @@ fn invalid_params(message: impl Into<String>) -> ErrorObjectOwned {
     ErrorObjectOwned::owned(jsonrpsee::types::error::INVALID_PARAMS_CODE, message.into(), None::<()>)
 }
 
-/// The timestamp the server's own edits carry (a `modified_at` stamp),
-/// rfc3339 like the store's.
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
-}
-
 /// Whether an `applyEdit`'s `client_id` is a link of another server
 /// relaying a peer's edit (`crate::sync_link`, `crate::vault_link`) rather
 /// than a person editing here. The id is the one thing a relayed edit

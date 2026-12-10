@@ -406,6 +406,7 @@ pub(super) async fn doc_diff(handler: &RpcHandler, store_id: StoreId, doc_id: &V
         .map_err(|e| anyhow::anyhow!("node document unavailable: {}", e))?;
     let diff = manager
         .node_diff_since(store_id, *node_id, known)
+        .await
         .map_err(|e| anyhow::anyhow!("node document diff failed: {}", e))?;
     Ok((state_vector, diff))
 }
@@ -429,8 +430,11 @@ pub(super) async fn full_doc_state(handler: &RpcHandler, store_id: StoreId, doc_
     };
     let manager = handler.store_manager_handle();
     let manager = manager.read().await;
-    let tree = manager.tree(store_id).map_err(|e| anyhow::anyhow!("store unavailable: {}", e))?;
-    let doc = tree.doc(*node_id).ok_or_else(|| anyhow::anyhow!("node document {} unavailable", node_id))?;
+    let doc = manager
+        .peek(store_id, *node_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("store unavailable: {}", e))?
+        .ok_or_else(|| anyhow::anyhow!("node document {} unavailable", node_id))?;
     Ok((doc.state_vector(), doc.save()))
 }
 

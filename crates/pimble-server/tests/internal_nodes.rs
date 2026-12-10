@@ -228,7 +228,7 @@ async fn apply_edit_refuses_an_update_that_puts_a_child_under_a_theme() {
     // each other's repair for as long as both are connected), so the note
     // is a live node no list names: in "Recently Deleted..." with a Put
     // Back to the root, never lost.
-    let repaired = fx.manager.write().await.repair_tree(store).unwrap();
+    let repaired = fx.manager.write().await.repair_tree(store).await.unwrap();
     assert!(repaired.is_none(), "repair leaves the old parent's update as it is: {repaired:?}");
     assert!(!fx.children(store, root).await.contains(&note));
     let deleted = fx.handler.list_deleted(&service_extensions(), ListDeletedRequest { store_id: store }).await.unwrap();
@@ -374,10 +374,11 @@ async fn racing_edits_never_put_a_node_inside_a_theme() {
 
         let manager = fx.manager.read().await;
         let tree = manager.tree(store).unwrap();
-        let fields = tree.doc(folder).unwrap().stored_fields().unwrap();
+        let held = manager.peek(store, folder).await.unwrap().unwrap();
+        let fields = held.stored_fields().unwrap();
         assert_eq!(fields.node_type == node_types::THEME, type_taken, "round {round}");
         if type_taken {
-            assert!(tree.doc(folder).unwrap().children().is_empty(), "round {round}: the theme lists nothing");
+            assert!(held.children().is_empty(), "round {round}: the theme lists nothing");
             assert!(tree.documents_under(&HashSet::from([folder])).is_empty(), "round {round}: no document names the theme as its parent");
         }
     }
@@ -441,14 +442,14 @@ async fn apply_edit_refuses_a_forged_update_that_lists_a_child_once_saved() {
     let forged = encoder.to_vec();
     {
         let manager = fx.manager.read().await;
-        assert!(manager.tree(store).unwrap().doc(theme).unwrap().may_place(&forged).unwrap(), "judged, not let through");
+        assert!(manager.peek(store, theme).await.unwrap().unwrap().may_place(&forged).unwrap(), "judged, not let through");
     }
 
     let err = fx.apply(store, theme, "older-client", &forged).await.expect_err("the forged update must be refused");
     assert!(err.message().contains(pimble_crdt::READS_DIFFERENTLY_ONCE_SAVED), "{err:?}");
     assert_eq!(fx.children(store, theme).await, vec![note]);
     let manager = fx.manager.read().await;
-    let held = manager.tree(store).unwrap().doc(theme).unwrap();
+    let held = manager.peek(store, theme).await.unwrap().unwrap();
     assert_eq!(held.children(), vec![note]);
     assert_eq!(NodeDoc::load(&held.save()).unwrap().children(), vec![note], "nor once saved and loaded");
 }

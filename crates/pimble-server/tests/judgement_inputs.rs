@@ -40,13 +40,13 @@ async fn stores_in(dir: &std::path::Path) -> Stores {
     let owner_path = dir.join("owner.pimble");
     let mut owner = LocalStore::create(&owner_path, "Owner").await.unwrap();
     let root = owner.root_node_id();
-    let (folder, _) = owner.create_node(Node::folder("Shared"), Some(root)).unwrap();
-    let (doc, _) = owner.create_node(Node::document("Doc"), Some(folder)).unwrap();
+    let (folder, _) = owner.create_node(Node::folder("Shared"), Some(root)).await.unwrap();
+    let (doc, _) = owner.create_node(Node::document("Doc"), Some(folder)).await.unwrap();
     owner.flush().await.unwrap();
     let partial = dir.join("partial.pimble");
     let mut replica = LocalStore::create_replica_with_scope(&partial, owner.id, "Shared", root, vec![folder]).await.unwrap();
     for id in [folder, doc] {
-        replica.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+        replica.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
     }
     replica.flush().await.unwrap();
     Stores { store_id: owner.id, owner: owner_path, partial, folder, doc }

@@ -180,6 +180,28 @@ pub(super) async fn full_reconcile(
     Ok(())
 }
 
+/// Read `ids`' logs again from the start and apply them (a file written over
+/// with an older copy, `ShareCommand::ReadAgain`), then repair the tree once.
+/// A document the remote does not hold has nothing to give back. Asked while
+/// the link was down, this runs once the next connection is up.
+pub(super) async fn read_again(handler: &RpcHandler, client: &PimbleClient, store_id: StoreId, link_id: &str, ids: &[NodeId], progress: &mut Progress) -> anyhow::Result<()> {
+    let mut pulled = false;
+    for id in ids {
+        let doc_id = VaultDocId::Node(*id);
+        if !progress.keyring.remote_docs.contains(&doc_id.as_str()) {
+            debug!("Vault link for store {}: node {} is not on the remote; nothing to read again", store_id, id);
+            continue;
+        }
+        progress.read_again(&doc_id).await;
+        pull_doc(handler, client, store_id, &doc_id, link_id, progress).await?;
+        pulled = true;
+    }
+    if pulled {
+        handler.repair_store_tree(store_id).await;
+    }
+    Ok(())
+}
+
 /// Fetch and apply everything `doc_id` has beyond what this device has read
 /// without a gap. Only what was applied moves the cursor: a blob that would not
 /// decrypt stays in front of it, to be asked for again. No repair here: the

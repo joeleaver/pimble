@@ -207,16 +207,21 @@ impl RpcHandler {
     /// Announce what merges from the folder changed, as `apply_node_update_from`
     /// announces a peer's update.
     pub(crate) async fn announce_folder_merges(&self, store_id: StoreId) {
-        let (merges, root) = {
+        let (merges, root, regressed) = {
             let manager = self.store_manager_handle();
             if !manager.read().await.has_folder_merges(store_id) {
                 return;
             }
             let mut manager = manager.write().await;
             let merges = manager.take_folder_merges(store_id);
+            // Every regressed document came with a folder merge of its own.
+            let regressed = manager.take_regressed(store_id);
             let Ok(tree) = manager.tree(store_id) else { return };
-            (merges, tree.root())
+            (merges, tree.root(), regressed)
         };
+        if !regressed.is_empty() {
+            self.restore_regressed(store_id, &regressed).await;
+        }
         let source = folder_source(store_id);
         let mut structure = false;
         for merge in merges {

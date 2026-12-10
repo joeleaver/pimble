@@ -54,8 +54,8 @@ async fn snapshot(server: &PimbleServer, store_id: StoreId, ids: &[NodeId]) -> (
     let placed = ids
         .iter()
         .map(|&id| {
-            let parent = tree.node(id).ok()?.parent_id;
-            Some((parent, tree.doc(id)?.state_vector()))
+            let parent = tree.node_without_content(id).ok()?.parent_id;
+            Some((parent, tree.entry(id)?.state_vector.clone()))
         })
         .collect();
     (tree.validate_tree(), placed)
@@ -261,13 +261,13 @@ async fn partial_replica_with_shared_child(dir: &std::path::Path) -> (StoreId, N
         url: "https://pimble.app".into(),
         name: "Shared".into(),
     }));
-    let (scope_root, _) = owner.create_node(folder, Some(root)).unwrap();
-    let (child, _) = owner.create_node(Node::document("Child"), Some(scope_root)).unwrap();
+    let (scope_root, _) = owner.create_node(folder, Some(root)).await.unwrap();
+    let (child, _) = owner.create_node(Node::document("Child"), Some(scope_root)).await.unwrap();
 
     let path = dir.join("partial.pimble");
     let mut partial = LocalStore::create_replica_with_scope(&path, owner.id, "Shared", scope_root, vec![scope_root]).await.unwrap();
     for id in [scope_root, child] {
-        partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+        partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
     }
     partial.flush().await.unwrap();
     (owner.id, scope_root, child)

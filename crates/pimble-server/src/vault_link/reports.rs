@@ -7,7 +7,7 @@ pub(super) async fn report_of(handler: &RpcHandler, store_id: StoreId, node_id: 
     let manager = handler.store_manager_handle();
     let manager = manager.read().await;
     let tree = manager.tree(store_id).ok()?;
-    tree.doc(node_id).map(protocol::Report::of)
+    tree.entry(node_id).map(protocol::Report::of_entry)
 }
 
 /// The documents this replica holds that the remote holds too: the ones it

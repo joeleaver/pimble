@@ -74,9 +74,8 @@ impl RpcHandler {
         self.runtime.spawn(async move {
             let after = {
                 let manager = handler.store_manager.read().await;
-                let Ok(tree) = manager.tree(store_id) else { return };
-                let Some(doc) = tree.doc(node_id) else { return };
-                doc.save()
+                let Ok(after) = manager.node_doc_bytes(store_id, node_id).await else { return };
+                after
             };
             let found = handler.runtime.run_heavy(move || crate::notices::candidates(node_id, before.as_deref(), &after)).await.unwrap_or_default();
             if !found.is_empty() {

@@ -188,7 +188,7 @@ impl StoreIndexer {
     pub(super) async fn upsert_now(&self, node_id: NodeId) -> pimble_search::Result<()> {
         let node = {
             let manager = self.store_manager.read().await;
-            match manager.get_node(self.store_id, node_id) {
+            match manager.get_node(self.store_id, node_id).await {
                 Ok(node) => node,
                 Err(_) => return Ok(()),
             }
@@ -370,7 +370,7 @@ mod tests {
         let x = NodeId::new();
         tree.add_node(x, Some(root), pimble_core::Place::Last, "document", "Garden", T0).unwrap();
         tree.set_tags(x, &["Outdoors".into()], T0).unwrap();
-        let mut doc = NodeDoc::load(&tree.doc(x).unwrap().save()).unwrap();
+        let mut doc = NodeDoc::load(&tree.resident(x).unwrap().save()).unwrap();
         let update = doc.replace_content_markdown("Plant #marigold and #outdoors, not `#code`.").unwrap();
         tree.apply_update(x, &update).unwrap();
         let indexed = build_index_node(StoreId::new(), &tree.node(x).unwrap());

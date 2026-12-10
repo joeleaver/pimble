@@ -71,10 +71,28 @@ pub struct SyncLinkHandle {
     /// at [`SyncLink::start`], so a link that has never yet connected since
     /// the store reopened still knows when it last did.
     last_sync: Arc<Mutex<Option<DateTime<Utc>>>>,
+    /// Documents to reconcile with the remote again (see
+    /// [`SyncLinkHandle::reconcile_again`]).
+    again_tx: mpsc::UnboundedSender<NodeId>,
     join: Task,
 }
 
 impl SyncLinkHandle {
+    /// Reconcile `ids` with the remote again, as a reconnect would: their
+    /// files here were written over with older copies
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 5), and the remote, which
+    /// learned this side's newer state at its last connect, would otherwise
+    /// send back nothing of what was lost until the next one. While the link
+    /// is down they wait for the next connect, whose full reconcile covers
+    /// them.
+    pub fn reconcile_again(&self, ids: &[NodeId]) {
+        for id in ids {
+            // The task holds the receiver until it is stopped; a stopped
+            // link reconciles nothing.
+            let _ = self.again_tx.send(*id);
+        }
+    }
+
     /// The link's current state.
     pub fn state(&self) -> SyncState {
         self.state_rx.borrow().clone()
@@ -123,10 +141,11 @@ impl SyncLink {
         let last_sync = Arc::new(Mutex::new(last_sync));
 
         let link = LinkState { store_id, state_tx, last_sync: Arc::clone(&last_sync) };
+        let (again_tx, again_rx) = mpsc::unbounded_channel();
         let runtime = handler.runtime().clone();
-        let join = runtime.spawn(run_loop(handler, remote, link_id, link));
+        let join = runtime.spawn(run_loop(handler, remote, link_id, link, again_rx));
 
-        SyncLinkHandle { state_rx, last_sync, join }
+        SyncLinkHandle { state_rx, last_sync, again_tx, join }
     }
 }
 
@@ -231,13 +250,13 @@ async fn persist_last_sync(handler: &RpcHandler, store_id: StoreId, last_sync: O
     }
 }
 
-async fn run_loop(handler: RpcHandler, remote: RemoteEndpoint, link_id: String, link: LinkState) {
+async fn run_loop(handler: RpcHandler, remote: RemoteEndpoint, link_id: String, link: LinkState, mut again_rx: mpsc::UnboundedReceiver<NodeId>) {
     let store_id = link.store_id;
     // Retry backoff on a dropped or failed connection (decision 6), longer
     // while Pimble Cloud cannot mint the account's token (`crate::link_retry`).
     let mut backoff = crate::link_retry::Backoff::new(handler.link_retry());
     loop {
-        let result = connect_and_sync(&handler, &remote, &link_id, &link).await;
+        let result = connect_and_sync(&handler, &remote, &link_id, &link, &mut again_rx).await;
         // Each cycle starts at `Syncing`, so `Synced` now means this one
         // connected: the waits start over, and a later outage is news again.
         let reached_synced = matches!(*link.state_tx.borrow(), SyncState::Synced { .. });
@@ -290,6 +309,7 @@ async fn connect_and_sync(
     remote: &RemoteEndpoint,
     link_id: &str,
     link: &LinkState,
+    again_rx: &mut mpsc::UnboundedReceiver<NodeId>,
 ) -> anyhow::Result<()> {
     let store_id = link.store_id;
     set_state(handler, link, SyncState::Syncing).await;
@@ -341,6 +361,9 @@ async fn connect_and_sync(
     let (reconcile_tx, mut reconcile_rx) = mpsc::unbounded_channel::<NodeId>();
     let mut channels = Channels { remote_sub, local_rx, debouncer: Arc::new(ReconcileDebouncer::new(handler.runtime().clone())), reconcile_tx };
 
+    // What was asked to be reconciled again before this connect is part of
+    // the full reconcile below.
+    while again_rx.try_recv().is_ok() {}
     reconcile::full_reconcile(handler, &client, store_id, link_id, &mut channels).await?;
 
     set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
@@ -398,6 +421,12 @@ async fn connect_and_sync(
                         return Ok(());
                     }
                 }
+            }
+            // A document whose file was written over with an older copy
+            // (`SyncLinkHandle::reconcile_again`).
+            Some(node_id) = again_rx.recv() => {
+                reconcile::reconcile_node(handler, &client, store_id, node_id, link_id).await?;
+                set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
             }
             trigger = reconcile_rx.recv() => {
                 match trigger {

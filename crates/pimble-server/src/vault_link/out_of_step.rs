@@ -9,7 +9,7 @@ use super::*;
 /// hold it (`pushed_sv`) or a send of it was refused (marked).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reason_for(
-    doc: &pimble_crdt::HeldDoc,
+    entry: &pimble_crdt::Entry,
     heard: Option<&HashMap<String, Heard>>,
     progress: &Progress,
     doc_id: &VaultDocId,
@@ -17,11 +17,11 @@ pub(super) fn reason_for(
     names: &dyn Fn(Option<&str>) -> protocol::Whose,
     now: DateTime<Utc>,
 ) -> Option<(pimble_core::OutOfStepKind, String)> {
-    let local = protocol::Report::of(doc);
+    let local = protocol::Report::of_entry(entry);
     let doc_key = doc_id.as_str();
     let unsent = progress.is_dirty(doc_id) || pimble_crdt::state_vector_exceeds(&local.state_vector, &progress.known(doc_id)).unwrap_or(true);
     let heard = heard.into_iter().flatten().map(|(device, h)| (device.as_str(), &h.report, h.account.as_deref(), (now - h.at).num_days()));
-    protocol::out_of_step_reason(&progress.device, &doc_key, &local, doc.missing().is_some(), heard, &progress.answered, unsent, pushes, names)
+    protocol::out_of_step_reason(&progress.device, &doc_key, &local, entry.parked.is_some(), heard, &progress.answered, unsent, pushes, names)
 }
 
 /// Judge every document again, `elapsed` after the last time, with the
@@ -45,9 +45,9 @@ pub(super) async fn judge_steps(handler: &RpcHandler, store_id: StoreId, progres
         let mut reasons: HashMap<NodeId, (pimble_core::OutOfStepKind, String)> = HashMap::new();
         // Every document held, tombstones too: what is set aside is judged
         // over all of them (`settle_parked`).
-        let parked: HashMap<NodeId, Vec<u8>> = manager.doc_ids(store_id).unwrap_or_default().into_iter().filter_map(|id| tree.doc(id).and_then(|d| d.missing()).map(|m| (id, m))).collect();
+        let parked: HashMap<NodeId, Vec<u8>> = manager.doc_ids(store_id).unwrap_or_default().into_iter().filter_map(|id| tree.entry(id).and_then(|e| e.parked.clone()).map(|m| (id, m))).collect();
         for node_id in tree.list_node_ids() {
-            let Some(doc) = tree.doc(node_id) else { continue };
+            let Some(doc) = tree.entry(node_id) else { continue };
             let doc_id = VaultDocId::Node(node_id);
             let pushes = access.allows_write() || (access.allows_comment() && manager.is_discussion(store_id, node_id));
             if let Some(reason) = reason_for(doc, progress.heard.get(&doc_id.as_str()), progress, &doc_id, pushes, &names, now) {
@@ -135,7 +135,7 @@ pub(super) async fn settle_parked(handler: &RpcHandler, client: &PimbleClient, s
         let manager = handler.store_manager_handle();
         let manager = manager.read().await;
         let Ok(tree) = manager.tree(store_id) else { return Ok(()) };
-        manager.doc_ids(store_id).unwrap_or_default().into_iter().filter_map(|id| tree.doc(id).and_then(|d| d.missing()).map(|m| (id, m))).collect()
+        manager.doc_ids(store_id).unwrap_or_default().into_iter().filter_map(|id| tree.entry(id).and_then(|e| e.parked.clone()).map(|m| (id, m))).collect()
     };
     for (node_id, missing) in parked {
         let doc_id = VaultDocId::Node(node_id);
@@ -162,11 +162,7 @@ pub(super) async fn settle_parked(handler: &RpcHandler, client: &PimbleClient, s
         let dropped = {
             let manager = handler.store_manager_handle();
             let mut manager = manager.write().await;
-            let dropped = manager.tree_mut(store_id).ok().and_then(|tree| tree.doc_mut(node_id)).and_then(|mut d| d.set_aside_parked());
-            if dropped.is_some() {
-                let _ = manager.mark_dirty(store_id, node_id);
-            }
-            dropped
+            manager.set_aside_parked(store_id, node_id).await.ok().flatten()
         };
         let Some(dropped) = dropped else { continue };
         handler.schedule_content_flush(store_id);

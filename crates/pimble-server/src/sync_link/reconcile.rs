@@ -80,7 +80,8 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
         for node_id in chunk {
             let whole = {
                 let manager = manager.read().await;
-                match manager.tree(store_id)?.doc(*node_id) {
+                // Peeked: read whole, at rest or not, and not kept.
+                match manager.peek(store_id, *node_id).await? {
                     Some(doc) => doc.save(),
                     None => continue,
                 }
@@ -134,8 +135,7 @@ async fn push_node_diff(
     let local_push = {
         let manager = handler.store_manager_handle();
         let manager = manager.read().await;
-        let tree = manager.tree(store_id)?;
-        match tree.doc(node_id) {
+        match manager.peek(store_id, node_id).await? {
             Some(doc) => doc.diff_if_peer_lacks_it(remote_sv, remote_diff)?,
             None => None,
         }

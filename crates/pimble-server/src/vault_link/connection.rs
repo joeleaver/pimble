@@ -375,6 +375,10 @@ pub(super) async fn connect_and_sync(
                 }
             }
             command = shares.next_command() => {
+                if let ShareCommand::ReadAgain(ids) = command {
+                    read_again(handler, &client, store_id, link_id, &ids, progress).await?;
+                    continue;
+                }
                 if let ShareCommand::Resend(ids) = command {
                     // Whole states as fresh appends: whatever part of them a
                     // device missed, it merges now.

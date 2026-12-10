@@ -135,7 +135,7 @@ async fn sync_nodes_hands_a_fresh_replica_the_whole_tree() {
     assert_eq!(replica.get_children(folder_id).unwrap(), vec![doc_id]);
     assert_eq!(replica.get_node_info(doc_id).unwrap().title, "Doc");
     assert!(!replica.has_node(doomed), "the tombstone arrived as one");
-    assert!(replica.doc(doomed).unwrap().fields().unwrap().deleted_at.is_some());
+    assert!(replica.resident(doomed).unwrap().fields().unwrap().deleted_at.is_some());
 }
 
 /// Naming a document with the state vector one already holds gets a diff

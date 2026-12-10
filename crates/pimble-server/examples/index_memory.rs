@@ -131,9 +131,13 @@ async fn main() {
     println!("open_in: {}", times.join(", "));
 
     // ── Index bytes ──────────────────────────────────────────────────────
-    let held = store.tree();
-    let root = held.root();
-    let docs: HashMap<NodeId, NodeDoc> = held.ids().into_iter().map(|id| (id, NodeDoc::load(&held.doc(id).unwrap().save()).unwrap())).collect();
+    // Every document decoded, read from its file when it is at rest, so the
+    // tree built below holds them all as the index did before Step 2.
+    let root = store.tree().root();
+    let mut docs: HashMap<NodeId, NodeDoc> = HashMap::new();
+    for id in store.tree().ids() {
+        docs.insert(id, NodeDoc::load(&store.node_doc_bytes(id).await.unwrap()).unwrap());
+    }
     let documents = docs.len();
     drop(store);
     let before = live();
@@ -144,7 +148,7 @@ async fn main() {
     // ── Refresh per merge ────────────────────────────────────────────────
     let mut whole = Vec::new();
     for id in tree.ids() {
-        let guard = tree.doc_mut(id).unwrap();
+        let guard = tree.resident_mut(id).unwrap();
         let started = Instant::now();
         drop(guard);
         whole.push(us(started.elapsed()));
@@ -156,7 +160,7 @@ async fn main() {
     let (mut with, mut alone, mut refresh) = (Vec::new(), Vec::new(), Vec::new());
     let mut by_kind: [Vec<f64>; 3] = Default::default();
     for (n, id) in notes.iter().enumerate() {
-        let mut writer = NodeDoc::load(&tree.doc(*id).unwrap().save()).unwrap();
+        let mut writer = NodeDoc::load(&tree.resident(*id).unwrap().save()).unwrap();
         let mut twin = NodeDoc::load(&writer.save()).unwrap();
         let mut updates = vec![writer.append_markdown(&format!("One more line #measured{n}")).unwrap()];
         for edit in [0, 1] {

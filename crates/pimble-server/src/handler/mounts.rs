@@ -325,6 +325,7 @@ impl RpcHandler {
 
         let (node_id, edit) = manager
             .create_node(request.store_id, node, Some(request.parent_id))
+            .await
             .map_err(to_rpc_error)?;
 
         manager

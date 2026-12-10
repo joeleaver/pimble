@@ -72,6 +72,13 @@ impl Report {
         Self { state_vector: doc.state_vector(), deletes: Some(doc.delete_set_digest()), missing: doc.missing(), aside: Vec::new() }
     }
 
+    /// What a held document holds now, read off its entry in the structure
+    /// index: the same report as [`Report::of`] its document, at rest or not
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 6).
+    pub fn of_entry(entry: &pimble_crdt::Entry) -> Self {
+        Self { state_vector: entry.state_vector.clone(), deletes: Some(entry.deletes), missing: entry.parked.clone(), aside: Vec::new() }
+    }
+
     /// The same, saying what this device set aside of the document.
     pub fn with_aside(mut self, aside: impl IntoIterator<Item = Vec<u8>>) -> Self {
         self.aside = aside.into_iter().collect();

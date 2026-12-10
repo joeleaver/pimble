@@ -283,6 +283,17 @@ impl Progress {
         }
     }
 
+    /// `doc_id`'s log is to be read again from the start: its file here was
+    /// written over with an older copy, and its entries before the read
+    /// position hold what was lost. Forgotten on the disk at once, so a
+    /// restart before the read reads from the start too.
+    pub(super) async fn read_again(&mut self, doc_id: &VaultDocId) {
+        let key = doc_id.as_str();
+        self.cursors.remove(&key);
+        self.last_seq.remove(&key);
+        self.save_if_unsaved().await;
+    }
+
     /// `doc_id`'s cursor moved: what it has been read through is kept, and
     /// written a moment from now (after its document is on the disk).
     pub(super) fn note_cursor(&mut self, doc_id: &VaultDocId) {

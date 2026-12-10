@@ -84,6 +84,7 @@ impl RpcHandler {
         require_in_scope(&reach, request.node_id, Access::Read)?;
         let mut node = manager
             .get_node(request.store_id, request.node_id)
+            .await
             .map_err(to_rpc_error)?;
         node.access = judge_access(&manager, &principal, &reach, request.store_id, node.id);
         node.attachments = manager
@@ -118,7 +119,7 @@ impl RpcHandler {
             if require_in_scope(&reach, node_id, Access::Read).is_err() {
                 continue;
             }
-            match manager.get_node(request.store_id, node_id) {
+            match manager.get_node(request.store_id, node_id).await {
                 Ok(mut node) => {
                     node.access = judge_access(&manager, &principal, &reach, request.store_id, node.id);
                     nodes.push(node);
@@ -156,7 +157,7 @@ impl RpcHandler {
             if require_in_scope(&reach, id, Access::Read).is_err() {
                 continue;
             }
-            if let Ok(mut node) = manager.get_node(request.store_id, id) {
+            if let Ok(mut node) = manager.get_node(request.store_id, id).await {
                 node.access = judge_access(&manager, &principal, &reach, request.store_id, id);
                 nodes.push(node);
             }
@@ -178,7 +179,7 @@ impl RpcHandler {
         let ids = manager.tree(request.store_id).map_err(to_rpc_error)?.attachments_of(request.node_id);
         let mut nodes = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Ok(mut node) = manager.get_node(request.store_id, id) {
+            if let Ok(mut node) = manager.get_node(request.store_id, id).await {
                 node.access = judge_access(&manager, &principal, &reach, request.store_id, id);
                 nodes.push(node);
             }
@@ -226,7 +227,7 @@ impl RpcHandler {
         let mut entries: Vec<pimble_core::DeletedNode> = Vec::new();
         for entry in tree.deleted(root, &scope_roots, shown, ended) {
             // A tombstone's fields; a live node whole, as `getNode` reads it.
-            let node = if entry.deleted_at.is_some() { manager.get_node_any(request.store_id, entry.id) } else { manager.get_node(request.store_id, entry.id) };
+            let node = if entry.deleted_at.is_some() { manager.get_node_any(request.store_id, entry.id) } else { manager.get_node(request.store_id, entry.id).await };
             let Ok(node) = node else { continue };
             entries.push(pimble_core::DeletedNode { node, parent_title: entry.parent_title, deleted_at: entry.deleted_at, put_back_under: entry.put_back_under });
         }

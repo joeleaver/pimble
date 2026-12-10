@@ -97,8 +97,15 @@ async fn a_reader_is_refused_in_process() {
     }
     // The refused edit changed nothing the reader hears.
     service.apply_edit(store_id, note, "service", edit_of("allowed")).await.unwrap();
-    let notif = tokio::time::timeout(Duration::from_secs(5), changes.next()).await.expect("the service's edit").unwrap().unwrap();
-    assert_eq!(notif.source_client_id.as_deref(), Some("service"));
+    // The store's index says it is ready on its own time (a detached open,
+    // late on a loaded machine); that is not an edit, and is passed over.
+    let notif = loop {
+        let notif = tokio::time::timeout(Duration::from_secs(5), changes.next()).await.expect("the service's edit").unwrap().unwrap();
+        if !matches!(notif.change_kind, StoreChangeKind::IndexStateChanged { .. }) {
+            break notif;
+        }
+    };
+    assert_eq!(notif.source_client_id.as_deref(), Some("service"), "{notif:?}");
 
     drop((service, reader, changes));
     server.stop().await.unwrap();

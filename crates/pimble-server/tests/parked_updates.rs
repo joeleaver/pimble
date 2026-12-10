@@ -6,6 +6,7 @@
 //! turn, for ever (a shared note showed a member's first edits and none of
 //! what followed).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -131,15 +132,17 @@ async fn a_repair_another_device_keeps_undoing_slows_down() {
     // the deletion that follows.
     let mut peer = {
         let m = manager.read().await;
-        let tree = m.tree(store.store_id).unwrap();
-        let docs = tree.ids().into_iter().map(|id| (id, NodeDoc::load(&tree.doc(id).unwrap().save()).unwrap())).collect();
+        let mut docs = HashMap::new();
+        for id in m.tree(store.store_id).unwrap().ids() {
+            docs.insert(id, NodeDoc::load(&m.node_doc_bytes(store.store_id, id).await.unwrap()).unwrap());
+        }
         pimble_crdt::Tree::from_docs(store.root_node_id, docs)
     };
     handler.delete_node(&ext, pimble_rpc::DeleteNodeRequest { store_id: store.store_id, node_id: child }).await.unwrap();
 
     let listed_here = || async {
         let m = manager.read().await;
-        m.tree(store.store_id).unwrap().doc(folder).unwrap().children().contains(&child)
+        NodeDoc::load(&m.node_doc_bytes(store.store_id, folder).await.unwrap()).unwrap().children().contains(&child)
     };
     let mut slowed = false;
     let mut rounds = 0;
@@ -148,9 +151,9 @@ async fn a_repair_another_device_keeps_undoing_slows_down() {
         // The peer hears this server's list and puts the note back, as a
         // device from before 0.28.5 did (it ignores the `left:` record this
         // version's repair heeds): an entry appended by hand.
-        let list = manager.read().await.tree(store.store_id).unwrap().doc(folder).unwrap().save();
+        let list = manager.read().await.node_doc_bytes(store.store_id, folder).await.unwrap();
         peer.apply_update(folder, &list).unwrap();
-        let doc = peer.doc(folder).unwrap();
+        let doc = peer.resident(folder).unwrap();
         let mut copy = NodeDoc::load(&doc.save()).unwrap();
         let before = copy.state_vector();
         let at = copy.children().len();

@@ -10,7 +10,7 @@ use pimble_crdt::TreeEdit;
 use pimble_rpc::StoreChangeKind;
 use tracing::warn;
 
-use super::{now, RpcHandler};
+use super::RpcHandler;
 
 /// How long to wait after a content edit before flushing it to disk. A burst
 /// of keystrokes coalesces into at most one flush per window, instead of one
@@ -101,16 +101,12 @@ impl RpcHandler {
         let mut stamped: Vec<(StoreId, NodeId, TreeEdit)> = Vec::new();
         {
             let mut manager = self.store_manager.write().await;
-            let now = now();
             for (store_id, node_id) in stamps {
                 // A node deleted, or a store closed, since the edit: nothing
                 // to stamp, and nothing to say about it.
-                let Some(edit) = manager.tree_mut(store_id).ok().and_then(|tree| tree.touch_modified(node_id, &now).ok()) else {
+                let Ok(edit) = manager.touch_modified(store_id, node_id).await else {
                     continue;
                 };
-                for id in edit.node_ids() {
-                    let _ = manager.mark_dirty(store_id, id);
-                }
                 stamped.push((store_id, node_id, edit));
             }
             for store_id in stores {

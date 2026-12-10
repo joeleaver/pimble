@@ -10,7 +10,7 @@
 //! the hub sends a goodbye in its name so nobody waits for the timeout.
 //! Nothing here touches a store's files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -59,6 +59,10 @@ pub(crate) struct PresenceHub {
     subs: tokio::sync::Mutex<HashMap<StoreId, Vec<PresenceSub>>>,
     local: broadcast::Sender<Relayed>,
     sweeping: AtomicBool,
+    /// Per store, the documents last given to the store's cache as open
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 4): what the live sessions
+    /// have open, recomputed whenever a session changes.
+    pinned: Mutex<HashMap<StoreId, HashSet<NodeId>>>,
     /// The clock sessions expire by, and what the sweep runs on.
     runtime: Runtime,
 }
@@ -72,7 +76,7 @@ impl Default for PresenceHub {
 impl PresenceHub {
     pub(crate) fn new(runtime: Runtime) -> Self {
         let (local, _) = broadcast::channel(1024);
-        Self { held: Mutex::new(HashMap::new()), subs: tokio::sync::Mutex::new(HashMap::new()), local, sweeping: AtomicBool::new(false), runtime }
+        Self { held: Mutex::new(HashMap::new()), subs: tokio::sync::Mutex::new(HashMap::new()), local, sweeping: AtomicBool::new(false), pinned: Mutex::new(HashMap::new()), runtime }
     }
 
     /// Take `frame` in from `origin`. Answers whether it is news: a frame not
@@ -125,6 +129,23 @@ impl PresenceHub {
         let mut held = self.held.lock().unwrap();
         let ended: Vec<Key> = held.iter().filter(|(_, h)| h.expires <= now).map(|(k, _)| k.clone()).collect();
         ended.into_iter().filter_map(|k| held.remove(&k)).map(|h| Relayed { frame: goodbye(&h.frame), origin: h.origin }).collect()
+    }
+
+    /// The documents of `store_id` the live sessions have open, when they
+    /// differ from what was last pinned (and are pinned now); `None` when
+    /// nothing changed.
+    pub(crate) fn open_changed(&self, store_id: StoreId) -> Option<HashSet<NodeId>> {
+        let open: HashSet<NodeId> = self.held_in(store_id).into_iter().map(|r| r.frame.doc_id).collect();
+        let mut pinned = self.pinned.lock().unwrap();
+        if pinned.get(&store_id).is_some_and(|p| *p == open) || (open.is_empty() && !pinned.contains_key(&store_id)) {
+            return None;
+        }
+        if open.is_empty() {
+            pinned.remove(&store_id);
+        } else {
+            pinned.insert(store_id, open.clone());
+        }
+        Some(open)
     }
 
     pub(crate) async fn add_sub(&self, store_id: StoreId, sub: PresenceSub) {
@@ -208,6 +229,21 @@ mod tests {
     }
 
     #[test]
+    fn open_documents_change_only_when_sessions_do() {
+        let hub = PresenceHub::default();
+        let store = frame(1, "a:0").store_id;
+        assert_eq!(hub.open_changed(store), None, "nothing open, nothing pinned");
+        hub.accept(&frame(1, "a:0"), "a");
+        let open = hub.open_changed(store).expect("a session opened a document");
+        assert_eq!(open.len(), 1);
+        hub.accept(&frame(2, "a:0"), "a");
+        assert_eq!(hub.open_changed(store), None, "a caret move changes nothing pinned");
+        hub.end_sessions_of(None, "a");
+        assert_eq!(hub.open_changed(store), Some(HashSet::new()), "the pin goes with the session");
+        assert_eq!(hub.open_changed(store), None);
+    }
+
+    #[test]
     fn a_quiet_session_expires() {
         let hub = PresenceHub::default();
         hub.accept(&PresenceFrame { ttl_ms: 0, ..frame(1, "a:0") }, "a");
@@ -221,6 +257,12 @@ mod tests {
 /// except the one it came from. A free function over the hub and the store
 /// manager so the sweep can hold neither alive.
 pub(crate) async fn deliver(hub: &PresenceHub, manager: &tokio::sync::RwLock<pimble_store::StoreManager>, frame: &PresenceFrame, origin: &str) {
+    // What is open pins it in the store's cache, a session's document as
+    // long as the session lives (docs/DOCS_AT_REST_CONTRACT.md section 4).
+    // The write lock only when the set changed, not per caret move.
+    if let Some(open) = hub.open_changed(frame.store_id) {
+        let _ = manager.write().await.set_open(frame.store_id, open);
+    }
     let subs = hub.subs_of(frame.store_id).await;
     if subs.is_empty() {
         return;

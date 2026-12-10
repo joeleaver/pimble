@@ -47,7 +47,7 @@ pub(crate) fn plain_scope(tree: &Tree, roots: &[NodeId]) -> HashSet<NodeId> {
     for root in roots {
         if let Ok(ids) = tree.subtree_ids(*root) {
             scope.extend(ids);
-        } else if tree.doc(*root).is_some() {
+        } else if tree.is_held(*root) {
             // A tombstoned root is still the member's document.
             scope.insert(*root);
         }

@@ -211,16 +211,20 @@ impl RpcHandler {
         let (effect, kinds, released, entry) = {
             let mut manager = self.store_manager.write().await;
             if placement == Placement::Judged {
-                manager.judge_placement(store_id, node_id, update).map_err(to_rpc_error)?;
+                manager.judge_placement(store_id, node_id, update).await.map_err(to_rpc_error)?;
             }
+            // A document at rest is woken before "before" is taken: a file
+            // another process changed meanwhile is its own folder merge, not
+            // part of this one (docs/DOCS_AT_REST_CONTRACT.md section 5).
+            manager.wake(store_id, &[node_id]).await.map_err(to_rpc_error)?;
             let tree = manager.tree(store_id).map_err(to_rpc_error)?;
             let before = tree.entry(node_id).cloned();
             // A document holding a parked update: what was held back before
             // this merge, and where the document stood.
-            let waited = tree.doc(node_id).and_then(|d| d.missing().map(|missing| (missing, d.state_vector())));
-            let effect = manager.apply_node_update(store_id, node_id, update).map_err(to_rpc_error)?;
+            let waited = before.as_ref().and_then(|e| e.parked.clone().map(|missing| (missing, e.state_vector.clone())));
+            let effect = manager.apply_node_update(store_id, node_id, update).await.map_err(to_rpc_error)?;
             let tree = manager.tree(store_id).map_err(to_rpc_error)?;
-            let missing = tree.doc(node_id).and_then(|d| d.missing());
+            let missing = tree.entry(node_id).and_then(|e| e.parked.clone());
             if missing.is_some() && missing != waited.as_ref().map(|(m, _)| m.clone()) {
                 // Visible in the log, never silent: the document shows the
                 // edits after the gap only once what is missing arrives.
@@ -246,7 +250,8 @@ impl RpcHandler {
             // reached nobody: a share's member saw a note's later edits wait
             // for ever on twelve that never left the device that had them.
             let released = match &waited {
-                Some((missing_before, sv_before)) if missing.as_ref() != Some(missing_before) => tree.doc(node_id).and_then(|d| d.diff_since(sv_before).ok()),
+                // Changed, so dirty, so resident.
+                Some((missing_before, sv_before)) if missing.as_ref() != Some(missing_before) => tree.resident(node_id).and_then(|d| d.diff_since(sv_before).ok()),
                 _ => None,
             };
             let after = tree.entry(node_id).cloned();
@@ -338,7 +343,10 @@ impl RpcHandler {
             let client_sv = b64
                 .decode(&entry.state_vector)
                 .map_err(|e| to_rpc_error(format!("Invalid base64: {}", e)))?;
-            let diff = match manager.node_diff_since(request.store_id, entry.node_id, &client_sv) {
+            // Peeked, at rest or not: an equal vector is no proof the caller
+            // lacks nothing (a delete moves no vector), so every named
+            // document is diffed (docs/DOCS_AT_REST_CONTRACT.md section 6).
+            let diff = match manager.node_diff_since(request.store_id, entry.node_id, &client_sv).await {
                 Ok(diff) => diff,
                 Err(StoreError::NodeNotFound(_)) => continue,
                 Err(e) => return Err(to_rpc_error(e)),
@@ -396,9 +404,10 @@ impl RpcHandler {
         let mut notice_before: Option<Option<Vec<u8>>> = None;
         {
             let manager = self.store_manager.read().await;
-            let held = manager.tree(request.store_id).is_ok_and(|tree| tree.doc(request.node_id).is_some());
+            // Held means it has an entry, at rest or not.
+            let held = manager.tree(request.store_id).is_ok_and(|tree| tree.is_held(request.node_id));
             if writes_here(ext, &principal) && !is_link_client(&request.client_id) && (crate::notices::may_mention(&bytes) || (held && manager.is_discussion(request.store_id, request.node_id))) {
-                notice_before = Some(manager.tree(request.store_id).ok().and_then(|tree| tree.doc(request.node_id)).map(|doc| doc.save()));
+                notice_before = Some(manager.node_doc_bytes(request.store_id, request.node_id).await.ok());
             }
             // A document the store holds is judged by where it is; one it
             // does not hold yet, by the parent its first update names (a
@@ -478,7 +487,7 @@ mod tests {
     const T1: &str = "2026-09-18T10:00:01Z";
 
     fn replica_of(tree: &Tree) -> Tree {
-        let docs = tree.ids().into_iter().map(|id| (id, NodeDoc::load(&tree.doc(id).unwrap().save()).unwrap())).collect();
+        let docs = tree.ids().into_iter().map(|id| (id, NodeDoc::load(&tree.resident(id).unwrap().save()).unwrap())).collect();
         Tree::from_docs(tree.root(), docs)
     }
 
@@ -510,13 +519,13 @@ mod tests {
         }
 
         for id in [x, root] {
-            let a = by_turns.doc(id).unwrap();
-            let b = merged.doc(id).unwrap();
+            let a = by_turns.resident(id).unwrap();
+            let b = merged.resident(id).unwrap();
             assert_eq!(a.fields().ok(), b.fields().ok(), "document {id}");
             assert_eq!(a.children(), b.children(), "document {id}");
             assert_eq!(a.state_vector(), b.state_vector(), "document {id}");
         }
-        let fields = merged.doc(x).unwrap().fields().unwrap();
+        let fields = merged.resident(x).unwrap().fields().unwrap();
         assert_eq!(fields.title, "Renamed");
         assert_eq!(fields.tags, vec!["a", "b"]);
         assert_eq!(fields.custom.get("icon"), Some(&serde_json::json!("star")));

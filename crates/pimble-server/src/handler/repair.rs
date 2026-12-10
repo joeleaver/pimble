@@ -151,7 +151,7 @@ impl RpcHandler {
     pub(crate) async fn repair_store_tree(&self, store_id: StoreId) {
         let repair = {
             let mut manager = self.store_manager.write().await;
-            match manager.repair_tree(store_id) {
+            match manager.repair_tree(store_id).await {
                 Ok(repair) => repair,
                 Err(e) => {
                     warn!("Tree repair failed for store {}: {}", store_id, e);
