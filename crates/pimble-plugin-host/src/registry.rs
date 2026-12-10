@@ -93,6 +93,21 @@ pub fn id_from_file(path: &std::path::Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().replace('_', "-")).unwrap_or_default()
 }
 
+/// Say in the log what loading the file at `path` came to: the plugin and
+/// its version, or the sentence refusing it.
+pub fn log_load<P: Loaded>(path: &std::path::Path, loaded: &Result<P, NotLoaded>) {
+    match loaded {
+        Ok(plugin) => {
+            let m = plugin.manifest();
+            if m.rinch != crate::HOST_RINCH_REVISION {
+                tracing::info!("plugin {} was built against rinch {}; this app runs rinch {}", m.id, m.rinch, crate::HOST_RINCH_REVISION);
+            }
+            tracing::info!("plugin {} {} loaded from {}", m.id, m.version, path.display());
+        }
+        Err(refusal) => tracing::warn!("{}", refusal.sentence),
+    }
+}
+
 /// What the app has for a viewer id.
 pub enum ViewerLookup<'a, P> {
     Ready(&'a P),
@@ -103,16 +118,15 @@ pub enum ViewerLookup<'a, P> {
 
 impl<P: Loaded> Registry<P> {
     /// Take what loading one file came to: the plugin, or why it is refused (with
-    /// what it said it is when it could say). One plugin is one id: a second
+    /// what it said it is when it could say). The loading itself is logged where
+    /// it happens ([`log_load`]): a folder looked at again takes every file and
+    /// loads only those that changed. One plugin is one id: a second
     /// file of a loaded plugin keeps the later version of the two, and a
     /// refused file of a plugin that loaded is set aside (both said in the log).
     pub fn take(&mut self, path: PathBuf, loaded: Result<P, NotLoaded>) {
         match loaded {
             Ok(plugin) => {
                 let m = plugin.manifest();
-                if m.rinch != crate::HOST_RINCH_REVISION {
-                    tracing::info!("plugin {} was built against rinch {}; this app runs rinch {}", m.id, m.rinch, crate::HOST_RINCH_REVISION);
-                }
                 if let Some(at) = self.plugins.iter().position(|p| p.manifest().id == m.id) {
                     let had = self.plugins[at].manifest();
                     tracing::warn!("plugin {} is in two files ({} loaded first, {} in {}); only the later version runs", m.id, had.version, m.version, path.display());
@@ -121,13 +135,11 @@ impl<P: Loaded> Registry<P> {
                     }
                     return;
                 }
-                tracing::info!("plugin {} {} loaded from {}", m.id, m.version, path.display());
                 let id = m.id.clone();
                 self.refused.retain(|r| r.id() != id);
                 self.plugins.push(plugin);
             }
             Err(refusal) => {
-                tracing::warn!("{}", refusal.sentence);
                 let viewers = refusal
                     .manifest
                     .map(|m| m.viewers().map(|v| v.id.clone()).chain(m.child_viewers().map(|c| c.id.clone())).collect())
