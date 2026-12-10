@@ -32,6 +32,11 @@ pub(crate) enum ShareCommand {
     /// a tree repair that keeps undoing another device's, see
     /// `RepairLoops` in the handler).
     Resend(Vec<NodeId>),
+    /// Read these documents' logs again from the start (the link serves
+    /// this itself too): their files here were written over with older
+    /// copies (docs/DOCS_AT_REST_CONTRACT.md section 5), and what the logs
+    /// hold before this device's read position is what was lost.
+    ReadAgain(Vec<NodeId>),
 }
 
 /// Resolves when `due` comes on `runtime`'s clock; never, without one.
@@ -442,7 +447,7 @@ impl Upkeep {
                 result
             }
             // The link answers this before it reaches the upkeep.
-            ShareCommand::Resend(_) => Ok(()),
+            ShareCommand::Resend(_) | ShareCommand::ReadAgain(_) => Ok(()),
             ShareCommand::Retire { root, done } => {
                 // Asked while no connection was up and given up on since:
                 // the RPC told its caller nothing was changed, so nothing is.

@@ -49,12 +49,12 @@ fn a_device_without_the_tombstone_leaves_the_deleted_child_out_of_its_list() {
     let delete = a.remove_node(note, T2).unwrap();
     deliver_only(&delete, &mut b, &[folder]);
     assert!(b.has_node(note), "b still holds the note as live");
-    assert!(!b.doc(folder).unwrap().children().contains(&note));
+    assert!(!b.resident(folder).unwrap().children().contains(&note));
     // b's repair puts nothing back, and a's has nothing to take out.
     if let Some(edit) = b.repair(T3).unwrap() {
         apply_edit(&mut a, &edit);
     }
-    assert!(!a.doc(folder).unwrap().children().contains(&note), "the deleted note stays out of the list");
+    assert!(!a.resident(folder).unwrap().children().contains(&note), "the deleted note stays out of the list");
     assert!(a.repair(T3).unwrap().is_none() && b.repair(T3).unwrap().is_none(), "nothing for either to do: no loop");
     // The tombstone arrives at last: the same tree on both.
     sync_and_repair_round(&mut a, &mut b);
@@ -77,8 +77,8 @@ fn a_device_without_the_move_leaves_the_moved_child_where_it_went() {
     if let Some(edit) = b.repair(T3).unwrap() {
         apply_edit(&mut a, &edit);
     }
-    assert_eq!(a.doc(to).unwrap().children(), vec![note], "b took nothing out of `to`");
-    assert!(a.doc(from).unwrap().children().is_empty(), "and put nothing back in `from`");
+    assert_eq!(a.resident(to).unwrap().children(), vec![note], "b took nothing out of `to`");
+    assert!(a.resident(from).unwrap().children().is_empty(), "and put nothing back in `from`");
     sync_and_repair_round(&mut a, &mut b);
     assert_converged(&mut a, &mut b);
     assert_eq!(b.get_node_info(note).unwrap().parent_id, Some(to));
@@ -167,7 +167,7 @@ fn deleting_a_node_while_the_other_side_moves_it_converges() {
     assert!(!a.has_node(child));
     assert!(!b.has_node(child));
     assert!(!a.get_children(fb).unwrap().contains(&child));
-    assert!(!a.doc(fb).unwrap().children().contains(&child));
+    assert!(!a.resident(fb).unwrap().children().contains(&child));
 }
 
 #[test]
@@ -183,8 +183,8 @@ fn both_sides_repairing_the_same_merged_state_concurrently_converge() {
     // before either sees the other's repair.
     a.move_node(child, fb, Place::Last, T2).unwrap();
     b.move_node(child, root, Place::Last, T2).unwrap();
-    a.doc_mut(fa).unwrap().set_parent_id(Some(fb), T2).unwrap();
-    b.doc_mut(fb).unwrap().set_parent_id(Some(fa), T2).unwrap();
+    a.resident_mut(fa).unwrap().set_parent_id(Some(fb), T2).unwrap();
+    b.resident_mut(fb).unwrap().set_parent_id(Some(fa), T2).unwrap();
     sync(&mut a, &mut b);
     assert_same(&a, &b);
     let ra = a.repair(T3).unwrap().expect("damage on a");
@@ -213,7 +213,7 @@ fn a_rename_concurrent_with_a_delete_lands_in_the_tombstoned_document() {
     sync_and_repair_round(&mut a, &mut b);
     assert_converged(&mut a, &mut b);
     assert!(!a.has_node(x) && !b.has_node(x), "the node stays deleted");
-    assert_eq!(a.doc(x).unwrap().fields().unwrap().title, "New", "the rename is in its document");
+    assert_eq!(a.resident(x).unwrap().fields().unwrap().title, "New", "the rename is in its document");
     assert!(a.get_children(root).unwrap().is_empty());
 }
 

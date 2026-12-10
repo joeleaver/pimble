@@ -49,6 +49,14 @@ pub struct Entry {
     pub data_kinds: DataKinds,
     /// `NodeDoc::state_vector`, encoded.
     pub state_vector: Vec<u8>,
+    /// `NodeDoc::delete_set_digest`: with the state vector, what a convergence
+    /// report says of the document (docs/DOCS_AT_REST_CONTRACT.md section 3),
+    /// so a report over the store reads no document.
+    pub deletes: [u8; 32],
+    /// `NodeDoc::missing`: what a parked update waits for, `None` when nothing
+    /// is parked. Read again after every merge, even one that integrated
+    /// nothing, since a merge that only parks changes this and nothing else.
+    pub parked: Option<Vec<u8>>,
     /// When the document part of this entry last changed
     /// (docs/STRUCTURE_INDEX_FRESHNESS.md). Not derived from the document:
     /// the index stamps it.
@@ -69,8 +77,17 @@ impl Entry {
             first_line: plan::first_line(&doc.text()),
             data_kinds: data_kinds_of(doc),
             state_vector: doc.state_vector(),
+            deletes: doc.delete_set_digest(),
+            parked: doc.missing(),
             version,
         }
+    }
+
+    /// Everything derived from `doc`, for a tree built from entries
+    /// ([`crate::Tree::from_entries`], which stamps the version): what an open
+    /// that does not keep its documents derives from each as it reads it.
+    pub fn derive(doc: &NodeDoc) -> Entry {
+        Entry::of(doc, EntryVersion::default())
     }
 
     /// This entry after a merge into `doc` that changed what `effect` says:
@@ -101,6 +118,8 @@ impl Entry {
             next.data_kinds = data_kinds_of(doc);
         }
         next.state_vector = doc.state_vector();
+        next.deletes = doc.delete_set_digest();
+        next.parked = doc.missing();
         next
     }
 
@@ -114,6 +133,8 @@ impl Entry {
             && self.first_line == other.first_line
             && self.data_kinds == other.data_kinds
             && self.state_vector == other.state_vector
+            && self.deletes == other.deletes
+            && self.parked == other.parked
     }
 
     /// Whether a client would see a difference between the two (every part of
@@ -376,8 +397,11 @@ impl StructureIndex {
     /// [`StructureIndex::refresh`] after a merge, reading again only what the
     /// merge's `effect` says changed.
     pub(crate) fn refresh_after(&mut self, id: NodeId, doc: &NodeDoc, effect: NodeUpdateEffect) {
-        match self.entries.get(&id) {
-            Some(_) if !effect.changed => {}
+        match self.entries.get_mut(&id) {
+            // Nothing integrated, but an update may have parked (or a parked
+            // one may still wait): only `parked` can differ, and no client
+            // sees it, so the version stays.
+            Some(held) if !effect.changed => held.parked = doc.missing(),
             Some(held) => {
                 let next = held.refreshed(doc, effect);
                 self.settle(id, next);

@@ -163,11 +163,11 @@ impl RpcHandler {
             if !seen.insert(node_id) {
                 continue;
             }
-            let Some(doc) = tree.doc(node_id) else { continue };
+            let Some(entry) = tree.entry(node_id) else { continue };
             ids.push(node_id);
-            let is_mount = doc.fields().is_ok_and(|f| f.node_type == pimble_core::node_types::MOUNT);
+            let is_mount = entry.fields.as_ref().is_some_and(|f| f.node_type == pimble_core::node_types::MOUNT);
             if !is_mount {
-                let mut children = doc.children();
+                let mut children: Vec<NodeId> = entry.raw_children.iter().flatten().copied().collect();
                 children.reverse();
                 stack.extend(children);
             }
@@ -200,8 +200,16 @@ impl RpcHandler {
                 return Ok(None);
             }
             let nodes: Vec<IndexNode> = {
+                // Each document at rest is read, indexed and dropped: the
+                // backfill passes over the store one document at a time.
                 let manager = self.store_manager.read().await;
-                batch.iter().filter_map(|id| manager.get_node(store_id, *id).ok()).map(|node| build_index_node(store_id, &node)).collect()
+                let mut nodes = Vec::with_capacity(batch.len());
+                for id in batch {
+                    if let Ok(node) = manager.get_node(store_id, *id).await {
+                        nodes.push(build_index_node(store_id, &node));
+                    }
+                }
+                nodes
             };
             let index = Arc::clone(index);
             self.runtime

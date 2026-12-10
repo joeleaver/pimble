@@ -94,21 +94,26 @@ pub async fn import_scrivener(scriv_path: &std::path::Path, output_path: &std::p
     tracing::info!("Creating Pimble store: {}", output_path.display());
     let mut store = LocalStore::create(output_path, store_name).await?;
     let root_id = store.root_node_id();
-    for item in &project.children {
-        write_node(&mut store, root_id, item)?;
+    // Depth first, each list's items in their order: a stack of
+    // (parent, item) with each list pushed reversed.
+    let mut pending: Vec<(pimble_core::NodeId, &Imported)> = project.children.iter().rev().map(|item| (root_id, item)).collect();
+    while let Some((parent_id, item)) = pending.pop() {
+        let node_id = write_node(&mut store, parent_id, item).await?;
+        pending.extend(item.children.iter().rev().map(|child| (node_id, child)));
     }
     store.flush().await?;
     tracing::info!("Import complete: {} nodes", project.count() - 1);
     Ok(())
 }
 
-/// Create `item` and what is under it in a store that nothing else has open.
+/// Create `item` (not what is under it) in a store that nothing else has open,
+/// answering its id.
 /// The content goes into the node before it is placed: `create_node` merges
 /// `node.content` into the new document as its first update, which is the one
 /// way content reaches a document, and right here because nothing else holds
 /// any of it yet.
 #[cfg(feature = "store")]
-fn write_node(store: &mut pimble_store::LocalStore, parent_id: pimble_core::NodeId, item: &Imported) -> Result<()> {
+async fn write_node(store: &mut pimble_store::LocalStore, parent_id: pimble_core::NodeId, item: &Imported) -> Result<pimble_core::NodeId> {
     use pimble_core::Node;
     use pimble_crdt::NodeDoc;
 
@@ -125,11 +130,8 @@ fn write_node(store: &mut pimble_store::LocalStore, parent_id: pimble_core::Node
             .with_context(|| format!("building content for {}", item.title))?
             .save();
     }
-    let (node_id, _edit) = store.create_node(node, Some(parent_id))?;
-    for child in &item.children {
-        write_node(store, node_id, child)?;
-    }
-    Ok(())
+    let (node_id, _edit) = store.create_node(node, Some(parent_id)).await?;
+    Ok(node_id)
 }
 
 #[derive(Default)]
@@ -596,11 +598,11 @@ mod tests {
         // in-memory store looking right.
         let store = LocalStore::open(&output_path).await.unwrap();
         let root_id = store.root_node_id();
-        let root_node = store.get_node(root_id).unwrap();
+        let root_node = store.get_node(root_id).await.unwrap();
         assert_eq!(root_node.children.len(), 1, "expected one imported document");
 
         let child_id = root_node.children[0];
-        let child = store.get_node(child_id).unwrap();
+        let child = store.get_node(child_id).await.unwrap();
         assert_eq!(child.metadata.title, "Chapter One");
         assert_eq!(
             child.metadata.custom.get(pimble_core::custom_keys::EXPLICIT_TITLE),

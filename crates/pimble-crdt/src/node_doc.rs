@@ -229,7 +229,14 @@ pub fn parse_timestamp(raw: &str) -> DateTime<Utc> {
 /// when every part of the update was already reflected here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct NodeUpdateEffect {
+    /// Something integrated: what a client sees, and what is announced.
     pub changed: bool,
+    /// What [`NodeDoc::save`] encodes changed: `changed`, or what waits
+    /// unintegrated (a parked update, deletes that arrived before what they
+    /// delete) changed. A merge that only parks is `stored` and not
+    /// `changed`: nothing is announced, but the document has to reach its
+    /// file before it can rest (docs/DOCS_AT_REST_CONTRACT.md section 4).
+    pub stored: bool,
     /// The `node` or `children` root changed.
     pub structure: bool,
     /// The `content` root changed.
@@ -363,8 +370,12 @@ impl NodeDoc {
     /// something under it changed, however deep. An update yrs parks because
     /// it depends on structs not seen yet reports nothing now; its changes are
     /// reported by the transaction that finally integrates it.
+    ///
+    /// `stored` also compares what waits unintegrated before and after, so a
+    /// merge that only parks says it changed the saved document.
     pub fn apply_update(&mut self, update: &[u8]) -> Result<NodeUpdateEffect> {
         let update = decode_update(update)?;
+        let waiting_before = self.waiting_digest();
         let mut txn = self.doc.transact_mut();
         txn.apply_update(update).map_err(|e| CrdtError::Yrs(e.to_string()))?;
         txn.commit();
@@ -379,6 +390,8 @@ impl NodeDoc {
                 }
             }
         }
+        drop(txn);
+        effect.stored = effect.changed || self.waiting_digest() != waiting_before;
         Ok(effect)
     }
 
@@ -390,6 +403,19 @@ impl NodeDoc {
         let txn = self.doc.transact();
         let pending = txn.store().pending_update()?;
         Some(crate::sync_util::canonical_state_vector(&pending.missing))
+    }
+
+    /// True when this document holds nothing at all: nothing integrated,
+    /// no parked update and no deletes waiting for structs it has not seen.
+    /// A delete that arrives before what it deletes waits apart from a
+    /// parked update ([`NodeDoc::missing`] does not see it), so this is the
+    /// check for "a merge left nothing worth keeping".
+    pub fn is_blank(&self) -> bool {
+        let txn = self.doc.transact();
+        let store = txn.store();
+        txn.state_vector().is_empty()
+            && store.pending_update().is_none()
+            && store.pending_ds().is_none_or(|deletes| deletes.is_empty())
     }
 
     /// Set aside what waits parked in this document
@@ -427,27 +453,43 @@ impl NodeDoc {
         use sha2::{Digest, Sha256};
         let snapshot = self.doc.transact().snapshot();
         let mut hasher = Sha256::new();
-        for (client, ranges) in snapshot.delete_set.iter() {
-            let mut spans: Vec<(u32, u32)> = ranges.iter().map(|r| (r.start, r.end)).filter(|(s, e)| s < e).collect();
-            spans.sort_unstable();
-            let mut joined: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
-            for (start, end) in spans {
-                match joined.last_mut() {
-                    Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                    _ => joined.push((start, end)),
-                }
-            }
-            if joined.is_empty() {
-                continue;
-            }
-            hasher.update(client.get().to_le_bytes());
-            hasher.update((joined.len() as u32).to_le_bytes());
-            for (start, end) in joined {
-                hasher.update(start.to_le_bytes());
-                hasher.update(end.to_le_bytes());
-            }
-        }
+        hash_id_set(&mut hasher, &snapshot.delete_set);
         hasher.finalize().into()
+    }
+
+    /// A digest of what waits unintegrated in this document, the part of
+    /// [`NodeDoc::save`] that neither the state vector nor
+    /// [`NodeDoc::delete_set_digest`] shows: the parked update (encoded) and
+    /// the deletes that arrived before what they delete, hashed as
+    /// `delete_set_digest` hashes a delete set. `None` when nothing waits,
+    /// which is the usual case and costs no encoding. Two documents holding
+    /// the same unintegrated parts give the same digest (yrs encodes an
+    /// update's clients in order). What [`NodeUpdateEffect::stored`] and the
+    /// store's "does the file hold all of this" checks compare.
+    pub fn waiting_digest(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        use yrs::updates::encoder::Encode;
+        let txn = self.doc.transact();
+        let store = txn.store();
+        let update = store.pending_update();
+        let deletes = store.pending_ds().filter(|deletes| !deletes.is_empty());
+        if update.is_none() && deletes.is_none() {
+            return None;
+        }
+        let mut hasher = Sha256::new();
+        match update {
+            Some(pending) => {
+                let bytes = pending.update.encode_v1();
+                hasher.update([1u8]);
+                hasher.update((bytes.len() as u64).to_le_bytes());
+                hasher.update(&bytes);
+            }
+            None => hasher.update([0u8]),
+        }
+        if let Some(deletes) = deletes {
+            hash_id_set(&mut hasher, deletes);
+        }
+        Some(hasher.finalize().into())
     }
 
     /// Whether the peer lacks something of ours, given its state vector and
@@ -483,9 +525,37 @@ fn string_value(out: Option<Out>) -> Option<String> {
     }
 }
 
+/// Feed `set` to `hasher` as [`NodeDoc::delete_set_digest`] describes: the
+/// clients in order, each one's clock ranges sorted and joined where they
+/// touch, so how the ranges happen to be split changes nothing.
+fn hash_id_set(hasher: &mut sha2::Sha256, set: &yrs::IdSet) {
+    use sha2::Digest;
+    for (client, ranges) in set.iter() {
+        let mut spans: Vec<(u32, u32)> = ranges.iter().map(|r| (r.start, r.end)).filter(|(s, e)| s < e).collect();
+        spans.sort_unstable();
+        let mut joined: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
+        for (start, end) in spans {
+            match joined.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => joined.push((start, end)),
+            }
+        }
+        if joined.is_empty() {
+            continue;
+        }
+        hasher.update(client.get().to_le_bytes());
+        hasher.update((joined.len() as u32).to_le_bytes());
+        for (start, end) in joined {
+            hasher.update(start.to_le_bytes());
+            hasher.update(end.to_le_bytes());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod editor_tests;
+

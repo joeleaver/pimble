@@ -114,7 +114,7 @@ impl RpcHandler {
         let mut results = Vec::with_capacity(hits.len());
         for (store_id, hit) in &hits {
             let node_type = manager
-                .get_node(*store_id, hit.node_id)
+                .get_node_without_content(*store_id, hit.node_id)
                 .map(|n| n.node_type)
                 .unwrap_or_default();
             results.push(SearchResultItem {
@@ -175,9 +175,14 @@ impl RpcHandler {
             if manager.under_ended_root(request.store_id, id) {
                 continue;
             }
-            let Some(doc) = tree.doc(id) else { continue };
-            let live = doc.fields().is_ok_and(|f| f.deleted_at.is_none() && f.attached_to.is_none());
-            if live && doc.links().iter().any(|link| link.target.store == request.store_id && link.target.node == request.node_id) {
+            let Some(entry) = tree.entry(id) else { continue };
+            let live = entry.fields.as_ref().is_some_and(|f| f.deleted_at.is_none() && f.attached_to.is_none());
+            if !live {
+                continue;
+            }
+            // The links are in the text: peeked, at rest or not.
+            let Ok(Some(doc)) = manager.peek(request.store_id, id).await else { continue };
+            if doc.links().iter().any(|link| link.target.store == request.store_id && link.target.node == request.node_id) {
                 nodes.push(id);
             }
         }

@@ -46,6 +46,6 @@ pub use node_doc::{DataEdit, DataStep, NodeDoc, NodeFields, NodeUpdateEffect, Ou
 pub use store_document::*;
 pub use links::{LinkRef, Resolved, Spot};
 pub use rules::{derive_changes, move_order, DeletedEntry, LinkHop, LinkWalk, MoveRefused, NodeChange};
-pub use tree::{Cutting, CuttingNode, Planted, Tree, TreeEdit};
+pub use tree::{Cutting, CuttingNode, Planted, Tree, TreeEdit, Woke};
 pub use index::{entry_of_node, DataKinds, DocMut, Entry, EntryVersion, HeldDoc, StructureIndex};
 pub use sync_util::{advance_state_vector, canonical_state_vector, continues_from, describe_state_vector, empty_state_vector, holds_any_of, state_vector_exceeds};

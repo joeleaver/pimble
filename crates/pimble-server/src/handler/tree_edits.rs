@@ -23,7 +23,7 @@ impl RpcHandler {
     pub(super) fn may_delete(manager: &StoreManager, principal: &Principal, store_id: StoreId, node_id: NodeId) -> Result<(), ErrorObjectOwned> {
         if let Some(reach) = Reach::of(manager, principal, store_id) {
             reach.require(node_id, Access::Write)?;
-            if let Some(parent_id) = manager.get_node(store_id, node_id).map_err(to_rpc_error)?.parent_id {
+            if let Some(parent_id) = manager.get_node_without_content(store_id, node_id).map_err(to_rpc_error)?.parent_id {
                 reach.require(parent_id, Access::Write)?;
             }
         }
@@ -44,9 +44,9 @@ impl RpcHandler {
         change: impl FnOnce(&mut pimble_core::NodeMetadata),
     ) -> Result<(), ErrorObjectOwned> {
         let mut manager = self.store_manager.write().await;
-        let mut metadata = manager.get_node(store_id, node_id).map_err(to_rpc_error)?.metadata;
+        let mut metadata = manager.get_node_without_content(store_id, node_id).map_err(to_rpc_error)?.metadata;
         change(&mut metadata);
-        let edit = manager.update_node_metadata(store_id, node_id, metadata).map_err(to_rpc_error)?;
+        let edit = manager.update_node_metadata(store_id, node_id, metadata).await.map_err(to_rpc_error)?;
         self.publish_metadata_edit(manager, store_id, node_id, edit).await
     }
 
@@ -113,6 +113,7 @@ impl RpcHandler {
         }
         let (node_id, edit) = manager
             .create_node_at(request.store_id, node, Some(parent_id), request.place)
+            .await
             .map_err(to_rpc_error)?;
 
         // A node that is created and never edited again has no other flush
@@ -172,7 +173,7 @@ impl RpcHandler {
         if refused {
             return Err(read_only_error());
         }
-        let (node_id, edit) = manager.create_attachment(request.store_id, node, host_id).map_err(to_rpc_error)?;
+        let (node_id, edit) = manager.create_attachment(request.store_id, node, host_id).await.map_err(to_rpc_error)?;
         manager.flush(request.store_id).await.map_err(to_rpc_error)?;
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::AttachmentChanged { node_id, host_id, live: true })], None).await;
@@ -214,6 +215,7 @@ impl RpcHandler {
         Self::may_delete(&manager, &principal, request.store_id, request.node_id)?;
         let (removal, edit) = manager
             .delete_node(request.store_id, request.node_id)
+            .await
             .map_err(to_rpc_error)?;
 
         // Flushed at once like every other tree RPC: until 2026-09-14 this
@@ -262,7 +264,7 @@ impl RpcHandler {
             // The tombstone and the list it goes back into, like a delete.
             if let Some(reach) = Reach::of(&manager, &principal, store_id) {
                 reach.require(node_id, Access::Write)?;
-                let stored_parent = manager.tree(store_id).ok().and_then(|tree| tree.doc(node_id)?.fields().ok()?.parent_id);
+                let stored_parent = manager.tree(store_id).ok().and_then(|tree| tree.entry(node_id)?.fields.as_ref()?.parent_id);
                 if let Some(parent_id) = stored_parent {
                     reach.require(parent_id, Access::Write)?;
                 }
@@ -270,8 +272,8 @@ impl RpcHandler {
             if manager.write_refused(store_id, &[node_id]) {
                 return Err(write_refusal(&manager, store_id, &[node_id]));
             }
-            let edit = manager.undelete_node(store_id, node_id).map_err(to_rpc_error)?;
-            let node = manager.get_node(store_id, node_id).map_err(to_rpc_error)?;
+            let edit = manager.undelete_node(store_id, node_id).await.map_err(to_rpc_error)?;
+            let node = manager.get_node_without_content(store_id, node_id).map_err(to_rpc_error)?;
             let parent_id = node.parent_id.unwrap_or_else(|| manager.root_node_id(store_id).unwrap_or(node_id));
             let restored = manager.tree(store_id).map_err(to_rpc_error)?.subtree_ids(node_id).unwrap_or_else(|_| vec![node_id]);
             manager.flush(store_id).await.map_err(to_rpc_error)?;

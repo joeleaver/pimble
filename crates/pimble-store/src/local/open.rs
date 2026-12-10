@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use pimble_core::{NodeId, StoreId, StoreManifest};
-use pimble_crdt::{NodeDoc, StoreDocument, Tree};
+use pimble_crdt::{Entry, NodeDoc, StoreDocument, Tree};
 use pimble_host::{Disk, Runtime};
 use tracing::{info, warn};
 
@@ -42,7 +42,15 @@ pub async fn peek_manifest_on(disk: &Disk, path: impl AsRef<Path>) -> Result<Sto
 /// What `load_node_docs` found in `nodes/`.
 #[derive(Default)]
 struct LoadedDocs {
+    /// The documents themselves, when the open keeps them (a migration
+    /// writes into every one); otherwise empty.
     docs: HashMap<NodeId, NodeDoc>,
+    /// What each document derives (`Entry::derive`), when the open does not
+    /// keep them: the document itself is dropped once read
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 7).
+    entries: HashMap<NodeId, Entry>,
+    /// Each document's file length: what the budget counts.
+    weights: HashMap<NodeId, usize>,
     /// The hash of each loaded document's bytes (`LocalStore::disk_hashes`).
     hashes: HashMap<NodeId, u64>,
     /// Conflict copies, each with the node it is a copy of.
@@ -55,7 +63,7 @@ const READS_AT_ONCE: usize = 16;
 impl LocalStore {
     /// Create a new local store at the given path, with a freshly generated id.
     pub async fn create(path: impl AsRef<Path>, name: impl Into<String>) -> Result<Self> {
-        Self::create_on(&Disk::default(), &Runtime::default(), path, name, None).await
+        Self::create_on(&Disk::default(), &Runtime::default(), path, name, None, None).await
     }
 
     /// Like [`LocalStore::create`], but under a chosen `id` rather than a
@@ -64,12 +72,21 @@ impl LocalStore {
     /// local store under the local store's own id). Refusing an id already
     /// open is the caller's job (`StoreManager`), same as for a fresh id.
     pub async fn create_with_id(path: impl AsRef<Path>, name: impl Into<String>, id: StoreId) -> Result<Self> {
-        Self::create_on(&Disk::default(), &Runtime::default(), path, name, Some(id)).await
+        Self::create_on(&Disk::default(), &Runtime::default(), path, name, Some(id), None).await
     }
 
     /// [`LocalStore::create`] (or, with `id`, [`LocalStore::create_with_id`])
-    /// on `disk`, timed by `runtime`.
-    pub async fn create_on(disk: &Disk, runtime: &Runtime, path: impl AsRef<Path>, name: impl Into<String>, id: Option<StoreId>) -> Result<Self> {
+    /// on `disk`, timed by `runtime`, keeping this computer's own state under
+    /// `state_root` (as [`LocalStore::open_in`]) from the first write on: the
+    /// root's first write leaves its private copy too.
+    pub async fn create_on(
+        disk: &Disk,
+        runtime: &Runtime,
+        path: impl AsRef<Path>,
+        name: impl Into<String>,
+        id: Option<StoreId>,
+        state_root: Option<&Path>,
+    ) -> Result<Self> {
         let disk = disk.clone();
         let path = path.as_ref().to_path_buf();
         let name = name.into();
@@ -99,6 +116,7 @@ impl LocalStore {
 
         // The root folder is the store's first document.
         let tree = Tree::new(root_node_id, &name, &now()).map_err(StoreError::from)?;
+        let state_dir = state_root.map(|root| root.join(manifest.id.to_string()));
 
         let mut store = Self {
             id: manifest.id,
@@ -111,9 +129,10 @@ impl LocalStore {
             tree,
             dirty: HashSet::from([root_node_id]),
             link_access: Default::default(),
-            state_dir: None,
+            state_dir,
             disk_hashes: HashMap::new(),
             folder_merges: Vec::new(),
+            cache: super::cache::Cache::new(runtime),
         };
 
         store.flush().await?;
@@ -216,6 +235,7 @@ impl LocalStore {
             state_dir: None,
             disk_hashes: HashMap::new(),
             folder_merges: Vec::new(),
+            cache: super::cache::Cache::new(runtime),
         };
 
         info!("Created replica store '{}' ({}) at {:?}", name, id, store.path);
@@ -281,14 +301,15 @@ impl LocalStore {
         let nodes_dir = path.join(Self::NODES_DIR);
         disk.create_dir_all(&nodes_dir).await?;
         folder::sweep_stale_temporaries(&disk, runtime, &nodes_dir).await;
-        let loaded = Self::load_node_docs(&disk, &nodes_dir).await?;
-        let mut docs = loaded.docs;
-
         // The previous layout's tree document, when it is still there, is
-        // written into the node documents before anything else happens.
+        // written into the node documents before anything else happens: that
+        // open keeps every document it reads. Every other open keeps none
+        // (docs/DOCS_AT_REST_CONTRACT.md section 7).
         let store_doc_path = path.join(Self::STORE_DOC_FILE);
-        let mut dirty = HashSet::new();
         let previous_tree_doc = disk.exists(&store_doc_path).await;
+        let loaded = Self::load_node_docs(&disk, &nodes_dir, previous_tree_doc).await?;
+        let mut docs = loaded.docs;
+        let mut dirty = HashSet::new();
         if previous_tree_doc {
             let bytes = disk.read(&store_doc_path).await?;
             let store_doc = StoreDocument::load(&bytes).map_err(StoreError::from)?;
@@ -317,7 +338,11 @@ impl LocalStore {
             blobs: BlobStore::new_on(&disk, runtime, manifest.id, &path),
             disk,
             path,
-            tree: Tree::from_docs(manifest.root_node_id, docs),
+            tree: if previous_tree_doc {
+                Tree::from_docs(manifest.root_node_id, docs)
+            } else {
+                Tree::from_entries(manifest.root_node_id, loaded.entries)
+            },
             manifest,
             dirty,
             link_access,
@@ -326,7 +351,12 @@ impl LocalStore {
             manifest_base,
             manifest_hash,
             folder_merges: Vec::new(),
+            cache: super::cache::Cache::new(runtime),
         };
+        for (id, length) in loaded.weights {
+            store.weigh(id, length);
+        }
+        store.note_all_resident();
 
         // What a sync tool could not reconcile and kept beside the document
         // (rule 4): merged in, the merged document written, the copy removed.
@@ -361,7 +391,7 @@ impl LocalStore {
             }
         }
 
-        if let Some(edit) = store.repair_tree()? {
+        if let Some(edit) = store.repair_tree().await? {
             warn!("Store {}: tree repaired at open, {} document(s) touched", store.id, edit.touched.len());
         }
         if !store.dirty.is_empty() || previous_layout {
@@ -370,6 +400,7 @@ impl LocalStore {
         // Nothing has seen this store yet, so nothing it merged at open is
         // news to anyone.
         store.folder_merges.clear();
+        store.trim();
 
         info!("Opened local store '{}' from {:?}", store.manifest.name, store.path);
         Ok(store)
@@ -382,7 +413,11 @@ impl LocalStore {
     /// on the next reconcile. A sync tool's conflict copy of a document
     /// (`classify_node_file`) is not loaded but named in `conflicts`, for
     /// `open` to merge once the documents are in place.
-    async fn load_node_docs(disk: &Disk, nodes_dir: &Path) -> Result<LoadedDocs> {
+    ///
+    /// With `keep`, the documents are kept; without, each is read, its entry
+    /// derived, and dropped, so an open never holds more than the reads in
+    /// flight decoded.
+    async fn load_node_docs(disk: &Disk, nodes_dir: &Path, keep: bool) -> Result<LoadedDocs> {
         use futures::StreamExt;
         let mut loaded = LoadedDocs::default();
         let mut documents = Vec::new();
@@ -423,7 +458,12 @@ impl LocalStore {
             match NodeDoc::load(&bytes) {
                 Ok(doc) => {
                     loaded.hashes.insert(id, content_hash(&bytes));
-                    loaded.docs.insert(id, doc);
+                    loaded.weights.insert(id, bytes.len());
+                    if keep {
+                        loaded.docs.insert(id, doc);
+                    } else {
+                        loaded.entries.insert(id, Entry::derive(&doc));
+                    }
                 }
                 Err(e) => warn!("Skipping node document {:?}: {}", file, e),
             }
@@ -468,7 +508,7 @@ mod tests {
 
         let store = LocalStore::open(&store_path).await.unwrap();
         assert_eq!(store.id, store_id);
-        assert_eq!(store.get_node(root_id).unwrap().metadata.title, "Test Store");
+        assert_eq!(store.get_node(root_id).await.unwrap().metadata.title, "Test Store");
     }
 
     #[tokio::test]
@@ -514,13 +554,13 @@ mod tests {
             let root_id = store.root_node_id();
 
             let doc = Node::document("Persistent Doc");
-            doc_id = store.create_node(doc, Some(root_id)).unwrap().0;
+            doc_id = store.create_node(doc, Some(root_id)).await.unwrap().0;
             store.flush().await.unwrap();
         }
 
         let store = LocalStore::open(&store_path).await.unwrap();
         assert_eq!(store.id, store_id);
-        let node = store.get_node(doc_id).unwrap();
+        let node = store.get_node(doc_id).await.unwrap();
         assert_eq!(node.metadata.title, "Persistent Doc");
     }
 
@@ -536,13 +576,13 @@ mod tests {
             let mut store = LocalStore::create(&store_path, "Test Store").await.unwrap();
             root_id = store.root_node_id();
 
-            folder_id = store.create_node(Node::folder("Folder"), Some(root_id)).unwrap().0;
+            folder_id = store.create_node(Node::folder("Folder"), Some(root_id)).await.unwrap().0;
 
             let mut doc = Node::document("Doc");
             doc.metadata.tags = vec!["x".into(), "y".into()];
             doc.metadata.custom.insert("explicit_title".into(), serde_json::json!(true));
             doc.content = NodeDoc::from_plain_text("body").unwrap().save();
-            doc_id = store.create_node(doc, Some(folder_id)).unwrap().0;
+            doc_id = store.create_node(doc, Some(folder_id)).await.unwrap().0;
 
             store.flush().await.unwrap();
         }
@@ -553,14 +593,14 @@ mod tests {
         assert_eq!(ids.len(), 3);
         assert!(ids.contains(&root_id) && ids.contains(&folder_id) && ids.contains(&doc_id));
 
-        let root = store.get_node(root_id).unwrap();
+        let root = store.get_node(root_id).await.unwrap();
         assert_eq!(root.children, vec![folder_id]);
 
-        let folder = store.get_node(folder_id).unwrap();
+        let folder = store.get_node(folder_id).await.unwrap();
         assert_eq!(folder.children, vec![doc_id]);
         assert_eq!(folder.parent_id, Some(root_id));
 
-        let doc = store.get_node(doc_id).unwrap();
+        let doc = store.get_node(doc_id).await.unwrap();
         assert_eq!(doc.parent_id, Some(folder_id));
         assert_eq!(doc.metadata.title, "Doc");
         assert_eq!(doc.metadata.tags, vec!["x".to_string(), "y".to_string()]);
@@ -578,10 +618,10 @@ mod tests {
         let runtime = Runtime::default();
         let path = Path::new("/pimble/replicas/s.pimble");
         disk.create_dir_all(path.parent().unwrap()).await.unwrap();
-        let mut store = LocalStore::create_on(&disk, &runtime, path, "Store", None).await.unwrap();
+        let mut store = LocalStore::create_on(&disk, &runtime, path, "Store", None, None).await.unwrap();
         let root_id = store.root_node_id();
-        let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).unwrap();
-        let (b_id, _) = store.create_node(Node::document("B"), Some(root_id)).unwrap();
+        let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).await.unwrap();
+        let (b_id, _) = store.create_node(Node::document("B"), Some(root_id)).await.unwrap();
         store.flush().await.unwrap();
         drop(store);
         // Half of the file, as a write killed midway leaves it.
@@ -590,7 +630,7 @@ mod tests {
         let sealed = raw.read(&file).await.unwrap();
         raw.write(&file, &sealed[..sealed.len() / 2]).await.unwrap();
         let store = LocalStore::open_on(&disk, &runtime, path, None).await.unwrap();
-        assert!(store.tree.doc(a_id).is_none(), "the half-written document is left out");
-        assert!(store.tree.doc(b_id).is_some(), "the rest opens");
+        assert!(!store.tree.is_held(a_id), "the half-written document is left out");
+        assert!(store.tree.is_held(b_id), "the rest opens");
     }
 }

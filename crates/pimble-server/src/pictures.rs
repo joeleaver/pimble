@@ -82,17 +82,27 @@ impl RpcHandler {
                 Some(nodes) => nodes.to_vec(),
                 None => tree.ids(),
             };
-            let cache = self.picture_refs().by_doc.lock().unwrap();
-            for id in ids {
-                let Some(doc) = tree.doc(id) else { continue };
-                let sv = doc.state_vector();
-                match cache.get(&(store_id, id)) {
-                    Some((held, blobs)) if *held == sv => {
-                        for blob in blobs {
-                            named.entry(*blob).or_default().push(id);
+            // What the cache holds is judged by the entry's state vector;
+            // only a document the cache does not hold as it is now is read
+            // (peeked: at rest, it stays at rest).
+            let mut unread: Vec<(NodeId, Vec<u8>)> = Vec::new();
+            {
+                let cache = self.picture_refs().by_doc.lock().unwrap();
+                for id in ids {
+                    let Some(entry) = tree.entry(id) else { continue };
+                    match cache.get(&(store_id, id)) {
+                        Some((held, blobs)) if *held == entry.state_vector => {
+                            for blob in blobs {
+                                named.entry(*blob).or_default().push(id);
+                            }
                         }
+                        _ => unread.push((id, entry.state_vector.clone())),
                     }
-                    _ => stale.push((id, sv, doc.save())),
+                }
+            }
+            for (id, sv) in unread {
+                if let Ok(Some(doc)) = manager.peek(store_id, id).await {
+                    stale.push((id, sv, doc.save()));
                 }
             }
         }

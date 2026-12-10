@@ -161,6 +161,7 @@ forward! {
         fn diff_since(&self, state_vector: &[u8]) -> Result<Vec<u8>>;
         fn missing(&self) -> Option<Vec<u8>>;
         fn delete_set_digest(&self) -> [u8; 32];
+        fn waiting_digest(&self) -> Option<[u8; 32]>;
         fn diff_if_peer_lacks_it(&self, remote_sv: &[u8], remote_diff: &[u8]) -> Result<Option<Vec<u8>>>;
         fn attached_to(&self) -> Option<NodeId>;
         fn is_initialised(&self) -> bool;

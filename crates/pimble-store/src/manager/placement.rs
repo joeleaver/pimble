@@ -52,9 +52,14 @@ impl StoreManager {
     /// document is not touched. One whose merge reads differently from that
     /// reload is refused outright: merged here it would leave the live
     /// document disagreeing with its own file and with every peer.
-    pub fn judge_placement(&self, store_id: StoreId, node_id: NodeId, update: &[u8]) -> Result<()> {
-        let tree = self.local(store_id)?.tree();
-        let held = tree.doc(node_id);
+    ///
+    /// A document at rest is read from its file for this and not kept
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 4, "Reading without waking").
+    pub async fn judge_placement(&self, store_id: StoreId, node_id: NodeId, update: &[u8]) -> Result<()> {
+        let store = self.local(store_id)?;
+        let tree = store.tree();
+        let peeked = store.peek(node_id).await?;
+        let held = peeked.as_deref();
         if let Some(doc) = held {
             if !doc.may_place(update)? {
                 return Ok(());

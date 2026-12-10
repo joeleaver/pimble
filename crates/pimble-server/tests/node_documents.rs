@@ -301,7 +301,7 @@ async fn an_empty_replica_adopts_its_root_from_the_documents_that_arrive() {
 
     // The documents arrive child first, root last, each as a whole.
     for id in [inner, folder, root_id] {
-        let whole = source.doc(id).unwrap().save();
+        let whole = source.resident(id).unwrap().save();
         handler
             .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest {
                 store_id: replica_id,

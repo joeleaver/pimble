@@ -51,6 +51,54 @@ fn a_parked_update_rides_in_save_until_it_is_set_aside() {
     assert_eq!(here.missing(), None);
 }
 
+/// A merge that only parks integrates nothing a client sees (`changed` is
+/// false, so nothing is announced) but changes what `save` encodes, and
+/// says so (`stored`): the store marks the document dirty on it, so a
+/// document is never put to rest with what waits in it unwritten
+/// (docs/DOCS_AT_REST_CONTRACT.md section 4). Deletes that arrive before
+/// what they delete wait apart from a parked update: `missing` does not see
+/// them, `waiting_digest` does.
+#[test]
+fn a_merge_that_only_parks_reports_a_stored_change() {
+    let mut maker = NodeDoc::new();
+    maker.init("document", "Doc", None, T0).unwrap();
+    maker.insert_child(0, id()).unwrap();
+    let whole = maker.save();
+    let sv = maker.state_vector();
+    maker.remove_child_at(0).unwrap();
+    let deletes = maker.diff_since(&sv).unwrap();
+
+    // Deletes only, of items this document has not seen.
+    let mut here = NodeDoc::new();
+    let effect = here.apply_update(&deletes).unwrap();
+    assert_eq!(effect, NodeUpdateEffect { changed: false, stored: true, structure: false, content: false, data: false });
+    assert_eq!(here.missing(), None, "no parked update: the deletes wait apart");
+    let waiting = here.waiting_digest().expect("the deletes wait");
+    assert!(!here.is_blank());
+    // The same deletes again change nothing, saved or seen.
+    assert_eq!(here.apply_update(&deletes).unwrap(), NodeUpdateEffect::default());
+    assert_eq!(here.waiting_digest(), Some(waiting));
+
+    // `save` carries them: a document loaded from it applies them when what
+    // they delete arrives.
+    let mut reread = NodeDoc::load(&here.save()).unwrap();
+    assert_eq!(reread.waiting_digest(), Some(waiting), "the same deletes wait in the saved bytes");
+    let effect = reread.apply_update(&whole).unwrap();
+    assert!(effect.changed && effect.stored && effect.structure);
+    assert_eq!(reread.raw_children(), Vec::<Option<NodeId>>::new(), "the waiting delete took effect");
+    assert_eq!(reread.waiting_digest(), None);
+
+    // An update parked behind a gap is a stored change too, once.
+    let mut text = NodeDoc::from_plain_text("one").unwrap();
+    let base = text.save();
+    let _lost = text.append_markdown("NOBODY HOLDS THIS").unwrap();
+    let waits = text.append_markdown("WAITS FOR IT").unwrap();
+    let mut behind = NodeDoc::load(&base).unwrap();
+    let effect = behind.apply_update(&waits).unwrap();
+    assert!(!effect.changed && effect.stored);
+    assert_eq!(behind.apply_update(&waits).unwrap(), NodeUpdateEffect::default(), "parking it again changes nothing");
+}
+
 /// A note with a canvas in its text is rewritten through Markdown with the
 /// picture kept (docs/MCP_CONTRACT.md: pictures go back in by their
 /// `#canvas=` URL), and a picture naming a canvas the note lacks is refused.
@@ -309,27 +357,27 @@ fn apply_update_reports_the_roots_an_update_changed() {
     // A content-only edit.
     let delta = a.replace_plain_text("two").unwrap();
     let effect = b.apply_update(&delta).unwrap();
-    assert_eq!(effect, NodeUpdateEffect { changed: true, structure: false, content: true, data: false });
+    assert_eq!(effect, NodeUpdateEffect { changed: true, stored: true, structure: false, content: true, data: false });
     assert_eq!(b.text(), "two");
 
     // A rename.
     let sv = b.state_vector();
     a.set_title("Renamed", T1).unwrap();
     let effect = b.apply_update(&a.diff_since(&sv).unwrap()).unwrap();
-    assert_eq!(effect, NodeUpdateEffect { changed: true, structure: true, content: false, data: false });
+    assert_eq!(effect, NodeUpdateEffect { changed: true, stored: true, structure: true, content: false, data: false });
 
     // A child list change.
     let sv = b.state_vector();
     a.insert_child(0, id()).unwrap();
     let effect = b.apply_update(&a.diff_since(&sv).unwrap()).unwrap();
-    assert_eq!(effect, NodeUpdateEffect { changed: true, structure: true, content: false, data: false });
+    assert_eq!(effect, NodeUpdateEffect { changed: true, stored: true, structure: true, content: false, data: false });
 
     // A plugin's write.
     let sv = b.state_vector();
     a.set_data("k", &json!({"v": "text"})).unwrap();
     let diff = a.diff_since(&sv).unwrap();
     let effect = b.apply_update(&diff).unwrap();
-    assert_eq!(effect, NodeUpdateEffect { changed: true, structure: false, content: false, data: true });
+    assert_eq!(effect, NodeUpdateEffect { changed: true, stored: true, structure: false, content: false, data: true });
 
     // The same bytes again change nothing and name no root.
     assert_eq!(b.apply_update(&diff).unwrap(), NodeUpdateEffect::default());

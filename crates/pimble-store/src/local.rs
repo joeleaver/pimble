@@ -16,12 +16,15 @@ use pimble_host::{Disk, TmpName};
 use crate::blobs::BlobStore;
 use crate::error::Result;
 
+mod cache;
 mod folder;
+pub use cache::Peeked;
 pub use folder::{classify_node_file, conflict_copy_name, ConflictStyle, FolderMerge, NodeFile};
 mod documents;
 mod edits;
 mod migration;
 mod open;
+mod private_copy;
 mod scopes;
 mod sync_config;
 #[cfg(test)]
@@ -97,9 +100,10 @@ fn extend(edit: &mut TreeEdit, more: TreeEdit) {
 /// (docs/STORE_FOLDERS_CONTRACT.md rule 1): a store opened with a state root
 /// keeps it in `<state root>/<store id>/` (`<data dir>/pimble/stores/<id>/`
 /// for the server): `sync-state.json` (the link's state, one record:
-/// `crate::sync_state`), `people.json` and `index/`. A store opened without one
-/// (a bare `LocalStore`: the importer, a test) keeps the single-file layout of
-/// before 2026-11-19.
+/// `crate::sync_state`), `people.json`, `index/`, and `docs/`, a private
+/// copy of every document this computer writes (`private_copy.rs`). A store
+/// opened without one (a bare `LocalStore`: the importer, a test) keeps the
+/// single-file layout of before 2026-11-19, and no private copies.
 pub struct LocalStore {
     /// Store ID
     pub id: StoreId,
@@ -115,18 +119,16 @@ pub struct LocalStore {
     /// Store manifest
     manifest: StoreManifest,
 
-    /// Every node document of the store, tombstones included, loaded at open
-    /// and held for the life of the store. That is one yrs document per node
-    /// ever created, resident at once, with its whole edit history (a yrs
-    /// document keeps its tombstoned structs), and it grows with the store:
-    /// the memory cost of this layout, where the previous one held the tree
-    /// in one document and loaded content on demand. Nothing is loaded on
-    /// demand here because no document says which nodes exist without
-    /// reading them all, and because sync names every held document
-    /// (`doc_ids`) and a peer's update can land on any of them. A purge of
-    /// old tombstones (docs/NODE_DOCUMENT_CONTRACT.md section 2) is the
-    /// housekeeping that bounds it later.
+    /// Every node document of the store, tombstones included: an entry each
+    /// in the tree's index, read from its file at open, and decoded only
+    /// while something needs it (docs/DOCS_AT_REST_CONTRACT.md). A document
+    /// at rest is its entry and its file; `cache` says which are resident and
+    /// moves them.
     tree: Tree,
+
+    /// Which documents are resident and why (`cache.rs`): the open ones, the
+    /// ticks of their last use, their files' weights, the budget.
+    cache: cache::Cache,
 
     /// Documents with changes not yet written to `nodes/{id}.yrs`.
     dirty: HashSet<NodeId>,
@@ -175,6 +177,9 @@ impl LocalStore {
     const NODES_DIR: &'static str = "nodes";
     const ASSETS_DIR: &'static str = "assets";
     const INDEX_DIR: &'static str = "index";
+    /// This computer's private copies of the documents it writes, in the
+    /// state directory (docs/DOCS_AT_REST_CONTRACT.md section 5).
+    const PRIVATE_COPIES_DIR: &'static str = "docs";
     const MANIFEST_FILE: &'static str = "manifest.json";
     const SYNC_CONFIG_FILE: &'static str = "sync.json";
     /// The folder's record of the computers that open it
@@ -289,7 +294,7 @@ mod tests {
         assert_eq!(store.id, store_id);
         assert_eq!(store.root_node_id(), root_id);
         assert!(store.doc_ids().is_empty(), "no document at all");
-        assert!(store.get_node(root_id).is_err());
+        assert!(store.get_node(root_id).await.is_err());
         assert_eq!(store.document_root(), None);
         assert!(!tfs::exists(&node_file(&store_path, root_id)));
         drop(store);
@@ -308,11 +313,11 @@ mod tests {
         let child_id = NodeId::new();
         origin.add_node(child_id, Some(root_id), Place::Last, "document", "Doc", &now()).unwrap();
         for id in origin.ids() {
-            store.apply_node_update(id, &origin.doc(id).unwrap().save()).unwrap();
+            store.apply_node_update(id, &origin.resident(id).unwrap().save()).await.unwrap();
         }
-        assert!(store.repair_tree().unwrap().is_none());
+        assert!(store.repair_tree().await.unwrap().is_none());
         assert_eq!(store.document_root(), Some(root_id));
-        let root = store.get_node(root_id).unwrap();
+        let root = store.get_node(root_id).await.unwrap();
         assert_eq!(root.metadata.title, "Origin");
         assert_eq!(root.metadata.tags, vec!["shared".to_string()]);
         assert_eq!(root.metadata.custom.get("icon"), Some(&serde_json::json!("home")));
@@ -333,7 +338,7 @@ mod tests {
         let child_id = NodeId::new();
         origin.add_node(child_id, Some(real_root), Place::Last, "document", "Doc", &now()).unwrap();
         for id in origin.ids() {
-            store.apply_node_update(id, &origin.doc(id).unwrap().save()).unwrap();
+            store.apply_node_update(id, &origin.resident(id).unwrap().save()).await.unwrap();
         }
         assert_eq!(store.document_root(), Some(real_root));
         assert_ne!(store.root_node_id(), real_root, "the manifest still says the placeholder");
@@ -342,8 +347,8 @@ mod tests {
         // Explicitly, as the vault link does.
         store.set_root_node_id(real_root).await.unwrap();
         assert_eq!(store.root_node_id(), real_root);
-        assert_eq!(store.get_node(real_root).unwrap().children, vec![child_id]);
-        assert!(store.repair_tree().unwrap().is_none());
+        assert_eq!(store.get_node(real_root).await.unwrap().children, vec![child_id]);
+        assert!(store.repair_tree().await.unwrap().is_none());
 
         // And at open, from a manifest that still says the placeholder.
         let mut manifest = store.manifest().clone();
@@ -352,6 +357,6 @@ mod tests {
         let store = LocalStore::open(&store_path).await.unwrap();
         assert_eq!(store.root_node_id(), real_root);
         assert_eq!(store.manifest().root_node_id, real_root);
-        assert_eq!(store.get_node(real_root).unwrap().children, vec![child_id]);
+        assert_eq!(store.get_node(real_root).await.unwrap().children, vec![child_id]);
     }
 }

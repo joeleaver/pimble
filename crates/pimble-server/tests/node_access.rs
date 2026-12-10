@@ -42,17 +42,17 @@ struct Replica {
 async fn replica_in(dir: &std::path::Path) -> Replica {
     let mut owner = LocalStore::create(dir.join("owner.pimble"), "Owner").await.unwrap();
     let root = owner.root_node_id();
-    let (edited, _) = owner.create_node(Node::folder("Edited"), Some(root)).unwrap();
-    let (read, _) = owner.create_node(Node::folder("Read"), Some(root)).unwrap();
-    let (under_edited, _) = owner.create_node(Node::document("E"), Some(edited)).unwrap();
-    let (under_read, _) = owner.create_node(Node::document("R"), Some(read)).unwrap();
-    let (read_inside_edited, _) = owner.create_node(Node::folder("Read inside"), Some(edited)).unwrap();
-    let (deep, _) = owner.create_node(Node::document("Deep"), Some(read_inside_edited)).unwrap();
+    let (edited, _) = owner.create_node(Node::folder("Edited"), Some(root)).await.unwrap();
+    let (read, _) = owner.create_node(Node::folder("Read"), Some(root)).await.unwrap();
+    let (under_edited, _) = owner.create_node(Node::document("E"), Some(edited)).await.unwrap();
+    let (under_read, _) = owner.create_node(Node::document("R"), Some(read)).await.unwrap();
+    let (read_inside_edited, _) = owner.create_node(Node::folder("Read inside"), Some(edited)).await.unwrap();
+    let (deep, _) = owner.create_node(Node::document("Deep"), Some(read_inside_edited)).await.unwrap();
 
     let path = dir.join("partial.pimble");
     let mut partial = LocalStore::create_replica_with_scope(&path, owner.id, "Shares", root, vec![edited, read, read_inside_edited]).await.unwrap();
     for id in [edited, read, under_edited, under_read, read_inside_edited, deep] {
-        partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+        partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
     }
     partial.flush().await.unwrap();
     Replica { store_id: owner.id, path, edited, read, under_edited, under_read, read_inside_edited, deep }

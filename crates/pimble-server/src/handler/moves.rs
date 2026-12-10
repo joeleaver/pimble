@@ -34,7 +34,7 @@ use super::RpcHandler;
 /// edits, whatever `get_children` would filter out of it. Usually empty or
 /// one entry; more than one only while concurrent edits are still merging.
 pub(super) fn lists_naming(tree: &Tree, node_id: NodeId) -> Vec<NodeId> {
-    tree.ids().into_iter().filter(|&owner| tree.doc(owner).is_some_and(|doc| doc.children().contains(&node_id))).collect()
+    tree.ids().into_iter().filter(|&owner| tree.entry(owner).is_some_and(|entry| entry.raw_children.contains(&Some(node_id)))).collect()
 }
 
 /// The second half of a transplant's pictures: see `transplant_node`.
@@ -45,9 +45,9 @@ pub(super) async fn move_pictures_planted(manager: &mut StoreManager, from: Stor
         edit.node_ids().into_iter().filter(|id| seen.insert(*id)).collect()
     };
     for id in planted {
-        let named: Vec<BlobUrl> = match manager.tree(to).ok().and_then(|tree| tree.doc(id)) {
-            Some(doc) => doc.pictures().into_iter().filter(|url| url.store == from).collect(),
-            None => continue,
+        let named: Vec<BlobUrl> = match manager.peek(to, id).await {
+            Ok(Some(doc)) => doc.pictures().into_iter().filter(|url| url.store == from).collect(),
+            _ => continue,
         };
         if named.is_empty() {
             continue;
@@ -67,7 +67,7 @@ pub(super) async fn move_pictures_planted(manager: &mut StoreManager, from: Stor
         if !all_here {
             continue;
         }
-        let Ok(mut doc) = manager.node_doc(to, id) else { continue };
+        let Ok(mut doc) = manager.node_doc(to, id).await else { continue };
         let moved = doc.move_pictures(from, to);
         drop(doc);
         match moved {
@@ -97,7 +97,7 @@ pub(super) async fn move_pictures_planted(manager: &mut StoreManager, from: Stor
 pub(super) fn judge_move_source(manager: &StoreManager, reach: &Option<Reach>, store_id: StoreId, node_id: NodeId) -> Result<NodeId, ErrorObjectOwned> {
     require_in_scope(reach, node_id, Access::Write)?;
     let stored_parent_id = manager
-        .get_node(store_id, node_id)
+        .get_node_without_content(store_id, node_id)
         .map_err(to_rpc_error)?
         .parent_id
         .ok_or_else(|| to_rpc_error("Cannot move the root node"))?;
@@ -151,6 +151,7 @@ impl RpcHandler {
 
         let (new_node_id, left_shares, edit) = manager
             .move_node(request.store_id, request.node_id, request.new_parent_id, request.place)
+            .await
             .map_err(to_rpc_error)?;
 
         manager
@@ -311,6 +312,7 @@ impl RpcHandler {
 
         let mut outcome = manager
             .transplant_node(request.from_store_id, request.node_id, request.to_store_id, request.new_parent_id, request.place)
+            .await
             .map_err(to_rpc_error)?;
         // The copy's pictures go with it (docs/IMAGES_CONTRACT.md "The
         // shape"): every blob of the source store a planted document names

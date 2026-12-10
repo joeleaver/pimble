@@ -28,12 +28,12 @@ async fn make_store(path: &Path, name: &str) -> StoreId {
     let mut folder = root;
     for i in 0..NOTES {
         if i % 50 == 0 {
-            folder = manager.create_node(store_id, Node::folder(format!("Folder {}", i / 50)), Some(root)).unwrap().0;
+            folder = manager.create_node(store_id, Node::folder(format!("Folder {}", i / 50)), Some(root)).await.unwrap().0;
         }
         let mut node = Node::document(format!("{name} note {i}"));
         let text = format!("Note {i} of {name}: the lighthouse keeper wrote about tides, weather, ships number {i}, and the lamp. {}", "More words follow here. ".repeat(10));
         node.content = NodeDoc::from_plain_text(&text).unwrap().save();
-        manager.create_node(store_id, node, Some(folder)).unwrap();
+        manager.create_node(store_id, node, Some(folder)).await.unwrap();
     }
     manager.flush_all().await.unwrap();
     manager.close_store(store_id).await.unwrap();

@@ -291,6 +291,7 @@ impl RpcHandler {
             .map_err(to_rpc_error)?;
         drop(manager);
         self.pictures.forget_store(request.store_id);
+        self.presence.forget_store(request.store_id);
         self.record_stores_soon();
 
         // Clean up subscriptions for this store

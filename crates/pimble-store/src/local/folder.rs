@@ -272,13 +272,16 @@ pub(crate) async fn sweep_stale_temporaries(disk: &Disk, runtime: &pimble_host::
 impl LocalStore {
     /// Merge `bytes` (a node document's file, or any update to it) into
     /// `node_id`'s document, queueing what it changed as a [`FolderMerge`].
-    /// The one way bytes from the folder reach a held document after open.
+    /// The one way bytes from the folder reach a resident document after
+    /// open; the caller wakes one at rest first (or wakes it with the bytes,
+    /// `wake_with`, which queues the same).
     fn merge_from_folder(&mut self, node_id: NodeId, bytes: &[u8]) -> Result<NodeUpdateEffect> {
         let before = self.tree.entry(node_id).cloned();
         let sv_before = before.as_ref().map(|entry| entry.state_vector.clone());
         let effect = self.tree.apply_update(node_id, bytes).map_err(StoreError::from)?;
+        self.note_resident(node_id);
         if effect.changed {
-            let doc = self.tree.doc(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
+            let doc = self.tree.resident(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
             let update = match &sv_before {
                 Some(sv) => doc.diff_since(sv).map_err(StoreError::from)?,
                 None => doc.save(),
@@ -292,7 +295,9 @@ impl LocalStore {
     /// Write `node_id`'s document to `nodes/<id>.yrs`, merging first whatever
     /// the file holds that this process did not put there (rule 2). A file
     /// that does not load (half written by a tool that writes in place) is
-    /// written over with a warning: there is nothing in it to merge.
+    /// written over with a warning: there is nothing in it to merge. The same
+    /// bytes then go to this computer's private copy
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 5).
     pub(super) async fn write_node(&mut self, node_id: NodeId) -> Result<()> {
         let path = self.node_doc_path(node_id);
         match self.disk.read(&path).await {
@@ -306,10 +311,13 @@ impl LocalStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        let Some(doc) = self.tree.doc(node_id) else { return Ok(()) };
+        let Some(doc) = self.tree.resident(node_id) else { return Ok(()) };
         let bytes = doc.save();
         atomic_write(&self.disk, &path, &bytes).await?;
+        self.write_private_copy(node_id, &bytes).await;
         self.disk_hashes.insert(node_id, content_hash(&bytes));
+        self.weigh(node_id, bytes.len());
+        self.note_resident(node_id);
         Ok(())
     }
 
@@ -410,6 +418,8 @@ impl LocalStore {
         if manifest_seen {
             self.absorb_manifest().await?;
         }
+        // A document at rest that a file woke stays only as the budget allows.
+        self.trim();
         Ok(())
     }
 
@@ -443,10 +453,22 @@ impl LocalStore {
                 return Ok(());
             }
         };
+        if self.tree.is_held(node_id) && !self.tree.is_resident(node_id) {
+            // At rest: woken from these bytes and this computer's private
+            // copy, with what they changed queued (section 5 of
+            // docs/DOCS_AT_REST_CONTRACT.md). The wake marks it dirty when
+            // the copy held what the file lacks, so the file gets it back.
+            let copy = self.read_private_copy(node_id).await;
+            return self.wake_with(node_id, &bytes, on_disk, copy.as_deref());
+        }
         self.merge_from_folder(node_id, &bytes)?;
         self.disk_hashes.insert(node_id, hash);
-        let doc = self.tree.doc(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
-        if doc.state_vector() == on_disk.state_vector() && doc.delete_set_digest() == on_disk.delete_set_digest() {
+        self.weigh(node_id, bytes.len());
+        let doc = self.tree.resident(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
+        if doc.state_vector() == on_disk.state_vector()
+            && doc.delete_set_digest() == on_disk.delete_set_digest()
+            && doc.waiting_digest() == on_disk.waiting_digest()
+        {
             // The file holds everything held here: nothing to write back.
             self.dirty.remove(&node_id);
         } else {
@@ -469,6 +491,7 @@ impl LocalStore {
             warn!("Store {}: {} looks like a conflict copy but is not a document ({}); left alone", self.id, path.display(), e);
             return Ok(());
         }
+        self.wake(&[node_id]).await?;
         self.merge_from_folder(node_id, &bytes)?;
         self.write_node(node_id).await?;
         self.dirty.remove(&node_id);

@@ -47,7 +47,7 @@ fn add_node_places_a_child_and_names_both_documents() {
 fn a_new_node_copies_nothing_from_its_parent() {
     use pimble_core::custom_keys::{PARAGRAPHS, THEME};
     let spaced = serde_json::json!(pimble_core::SPACED_PARAGRAPHS);
-    let custom = |t: &Tree, n: NodeId| t.doc(n).unwrap().fields().unwrap().custom;
+    let custom = |t: &Tree, n: NodeId| t.resident(n).unwrap().fields().unwrap().custom;
     let (mut a, _) = tree();
     let (novel, chapter, notes) = (id(), id(), id());
     a.add_node(novel, None, Place::Last, "folder", "Novel", T1).unwrap();
@@ -100,7 +100,7 @@ fn add_node_initialises_a_held_content_only_document() {
     let edit = a.add_node(child, None, Place::Last, "document", "Doc", T1).unwrap();
     assert_eq!(ids_of(&edit), HashSet::from([child, root]));
     assert!(a.has_node(child));
-    assert_eq!(a.doc(child).unwrap().text(), "arrived first");
+    assert_eq!(a.resident(child).unwrap().text(), "arrived first");
     assert_eq!(a.get_children(root).unwrap(), vec![child]);
 }
 
@@ -112,12 +112,12 @@ fn add_node_with_doc_keeps_the_content_and_sends_the_whole_document() {
     let doc = NodeDoc::from_plain_text("imported").unwrap();
     let edit = a.add_node_with_doc(child, doc, None, Place::Last, "document", "Imported", T1).unwrap();
     assert_eq!(ids_of(&edit), HashSet::from([child, root]));
-    assert_eq!(a.doc(child).unwrap().text(), "imported");
+    assert_eq!(a.resident(child).unwrap().text(), "imported");
     assert_eq!(a.get_node_info(child).unwrap().title, "Imported");
 
     apply_edit(&mut b, &edit);
     assert_same(&a, &b);
-    assert_eq!(b.doc(child).unwrap().text(), "imported");
+    assert_eq!(b.resident(child).unwrap().text(), "imported");
 
     let again = NodeDoc::from_plain_text("twice").unwrap();
     assert!(a.add_node_with_doc(child, again, None, Place::Last, "document", "Twice", T1).is_err());
@@ -236,14 +236,14 @@ fn remove_node_tombstones_the_subtree_and_keeps_lists_below() {
         assert!(!a.has_node(n));
         assert!(a.get_node_info(n).is_err());
         assert!(a.get_children(n).is_err());
-        assert_eq!(a.doc(n).unwrap().fields().unwrap().deleted_at.as_deref(), Some(T2));
+        assert_eq!(a.resident(n).unwrap().fields().unwrap().deleted_at.as_deref(), Some(T2));
     }
     assert_eq!(a.get_children(root).unwrap(), vec![other]);
     assert_eq!(a.list_node_ids().len(), 2);
     // The lists below the deletion are untouched; the parent's lost the entry.
-    assert_eq!(a.doc(f).unwrap().children(), vec![x]);
-    assert_eq!(a.doc(x).unwrap().children(), vec![y]);
-    assert_eq!(a.doc(root).unwrap().children(), vec![other]);
+    assert_eq!(a.resident(f).unwrap().children(), vec![x]);
+    assert_eq!(a.resident(x).unwrap().children(), vec![y]);
+    assert_eq!(a.resident(root).unwrap().children(), vec![other]);
     assert!(a.validate_tree().is_empty());
     assert!(a.remove_node(root, T2).is_err());
     assert!(a.remove_node(f, T2).is_err(), "already deleted");
@@ -295,7 +295,7 @@ fn undelete_goes_under_the_root_when_the_parent_is_gone() {
     assert_eq!(a.get_node_info(x).unwrap().parent_id, Some(root));
     assert_eq!(a.get_children(root).unwrap(), vec![x]);
     assert!(!a.has_node(f));
-    assert!(a.doc(f).unwrap().children().is_empty());
+    assert!(a.resident(f).unwrap().children().is_empty());
     assert!(a.validate_tree().is_empty());
 
     // Undeleting the folder now brings only itself back: `x` left it.
@@ -373,7 +373,7 @@ fn get_children_filters_and_dedups_the_stored_list() {
     let content_only = id();
     a.apply_update(content_only, &NodeDoc::from_plain_text("c").unwrap().save()).unwrap();
     {
-        let mut root_doc = a.doc_mut(root).unwrap();
+        let mut root_doc = a.resident_mut(root).unwrap();
         root_doc.insert_child(0, x).unwrap();
         root_doc.insert_child(99, unknown).unwrap();
         root_doc.insert_child(99, content_only).unwrap();
@@ -390,7 +390,7 @@ fn get_children_filters_and_dedups_the_stored_list() {
 }
 
 fn root_doc_insert(tree: &mut Tree, owner: NodeId, child: NodeId) {
-    tree.doc_mut(owner).unwrap().insert_child(99, child).unwrap();
+    tree.resident_mut(owner).unwrap().insert_child(99, child).unwrap();
 }
 
 #[test]
@@ -401,13 +401,13 @@ fn subtree_ids_counts_a_child_only_where_list_and_parent_agree() {
     a.add_node(q, Some(root), Place::Last, "folder", "Q", T1).unwrap();
     a.add_node(x, Some(p), Place::Last, "document", "x", T1).unwrap();
     // Half a move: Q lists x, but x still says P.
-    a.doc_mut(q).unwrap().insert_child(0, x).unwrap();
+    a.resident_mut(q).unwrap().insert_child(0, x).unwrap();
     assert_eq!(a.subtree_ids(q).unwrap(), vec![q]);
     assert_eq!(a.subtree_ids(p).unwrap(), vec![p, x]);
     assert_eq!(a.subtree_ids(root).unwrap(), vec![root, p, x, q]);
     // The other half: x says Q, but only P lists it.
-    a.doc_mut(q).unwrap().remove_child(x).unwrap();
-    a.doc_mut(x).unwrap().set_parent_id(Some(q), T2).unwrap();
+    a.resident_mut(q).unwrap().remove_child(x).unwrap();
+    a.resident_mut(x).unwrap().set_parent_id(Some(q), T2).unwrap();
     assert_eq!(a.subtree_ids(p).unwrap(), vec![p]);
     assert_eq!(a.subtree_ids(q).unwrap(), vec![q]);
 }
@@ -421,6 +421,6 @@ fn apply_update_creates_an_unknown_document() {
     // b knows neither the root nor x; it holds both afterwards.
     let effects: Vec<_> = edit.touched.iter().map(|(id, u)| b.apply_update(*id, u).unwrap()).collect();
     assert!(effects.iter().all(|e| e.changed && e.structure && !e.content));
-    assert!(b.doc(x).unwrap().is_initialised());
-    assert_eq!(b.doc(root).unwrap().children(), vec![x]);
+    assert!(b.resident(x).unwrap().is_initialised());
+    assert_eq!(b.resident(root).unwrap().children(), vec![x]);
 }

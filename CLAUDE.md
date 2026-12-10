@@ -65,7 +65,7 @@ the hosted server to this version together.
 | `pimble-core` | Node, Store, Workspace, MountRef types | Complete |
 | `pimble-crdt` | `NodeDoc` (one node: content, fields, children, plugin data) and `Tree` (the documents of a store as a tree, with their structure index: one derived `Entry` per document, `index/`); `StoreDocument` survives only for the migration to read | Complete |
 | `pimble-api` | the one API every client uses (`Pimble`, docs/API_CONTRACT.md): per held store, the entries it has heard of (`held::entries`, kept fresh by docs/STRUCTURE_INDEX_FRESHNESS.md) and at most 64 decoded documents (`held::doc_cache`, least recently used out); the one write, names and links, recipes, presence | Complete |
-| `pimble-store` | `LocalStore` (`nodes/{id}.yrs`, migration at open, partial replicas), vault stores (logs, snapshots, per-document keys, scope sets), `StoreManager` | Complete |
+| `pimble-store` | `LocalStore` (`nodes/{id}.yrs`, migration at open, partial replicas, the document cache: documents at rest), vault stores (logs, snapshots, per-document keys, scope sets), `StoreManager` | Complete |
 | `pimble-rpc` / `pimble-server` / `pimble-client` | RPC protocol, embedded server, WebSocket client | Complete |
 | `pimble-search` | rhypedb index per store: keyword (`@fulltext`, BM25), chunked embeddings behind `semantic`, backlinks | Complete |
 | `pimble-plugins` | `index_units_for`: search units per built-in node type; the WASM host (`docs/PLUGINS_CONTRACT.md`) to come behind the `wasm-host` feature, which pulls in wasmtime and is off by default | Search units done; host not started |
@@ -141,6 +141,26 @@ rows, the MCP, the CLI, plugins at ABI 8) hold entries; a document is fetched on
 show, edit or read its content, into a cache of at most 64 per store. Measured in
 `docs/EFFICIENCY_STUDY.md`, "Step 1, measured" (`cargo run -p pimble-server --release
 --example index_memory -- <copy of a store>`).
+
+### Documents at rest (Step 2 of docs/EFFICIENCY_STUDY.md, built 2026-12-10)
+
+Contract: `docs/DOCS_AT_REST_CONTRACT.md`. A server holds every document's entry and only a
+bounded working set of decoded documents. A held document is **resident** (decoded) or
+**at rest** (its entry alone, the document in its file). Opening a store streams
+`nodes/` into entries and decodes nothing (`Tree::from_entries`). `LocalStore`'s cache
+(`local/cache.rs`) pins what is dirty and what presence says is open, and trims the rest
+least recently used against `pimble_store::DOC_BUDGET` (2 MiB of file bytes per server,
+across its stores). A write wakes what it needs: a `Tree` operation that would touch a
+document at rest refuses with `CrdtError::AtRest(ids)` before changing anything, and
+`LocalStore::resident` wakes those and runs it again. Reads that need fields or structure
+read entries; reads of content `peek` (decode, read, drop). Never read `tree.resident(id)`
+as "does the store hold it": that is `is_held`. Each computer keeps a private copy of every
+document it writes in `<data dir>/pimble/stores/<id>/docs/`, merged in when a document is
+read from its file, so a sync tool putting an older file over a newer one loses nothing;
+it is never the store's truth (Joe, 2026-12-10). A document whose file and copy both lack
+what its entry said is "regressed", and the server asks the store's link for it again.
+Tests run at a zero budget (`pimble-store` feature `test-budget`;
+`PIMBLE_TEST_DOC_BUDGET=unlimited` keeps everything).
 
 ### Mounts (local, done 2026-09-14)
 

@@ -184,7 +184,7 @@ async fn apply_edit_incremental_changes_is_flushed_to_disk_after_debounce() {
     let text = loop {
         let mut fresh_manager = StoreManager::new();
         fresh_manager.open_local_store(&store_path).await.unwrap();
-        let text = NodeDoc::text_of(&fresh_manager.get_node(store_id, node_id).unwrap().content);
+        let text = NodeDoc::text_of(&fresh_manager.get_node(store_id, node_id).await.unwrap().content);
         if text.contains("World") || tokio::time::Instant::now() >= deadline {
             break text;
         }

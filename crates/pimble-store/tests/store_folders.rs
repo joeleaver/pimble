@@ -27,8 +27,8 @@ fn text_in_file(store: &Path, id: NodeId) -> String {
     NodeDoc::load(&tfs::read(node_file(store, id)).unwrap()).unwrap().text()
 }
 
-fn text_held(store: &LocalStore, id: NodeId) -> String {
-    store.tree().doc(id).unwrap().text()
+async fn text_held(store: &LocalStore, id: NodeId) -> String {
+    store.peek(id).await.unwrap().unwrap().text()
 }
 
 /// A store created at `<dir>/s.pimble`, with one note, written and closed.
@@ -36,8 +36,8 @@ async fn made_store(dir: &Path) -> (PathBuf, NodeId) {
     let path = dir.join("s.pimble");
     let mut store = LocalStore::create(&path, "Folder").await.unwrap();
     let root = store.root_node_id();
-    let (note, _) = store.create_node(Node::document("Note"), Some(root)).unwrap();
-    store.node_doc(note).unwrap().append_markdown("start").unwrap();
+    let (note, _) = store.create_node(Node::document("Note"), Some(root)).await.unwrap();
+    store.node_doc(note).await.unwrap().append_markdown("start").unwrap();
     store.flush().await.unwrap();
     (path, note)
 }
@@ -74,14 +74,14 @@ async fn a_write_never_loses_what_another_computer_wrote() {
     let mut a = LocalStore::open_in(&path, Some(&dir.path().join("state-a"))).await.unwrap();
     let mut b = LocalStore::open_in(&path, Some(&dir.path().join("state-b"))).await.unwrap();
 
-    a.node_doc(note).unwrap().append_markdown("from a").unwrap();
+    a.node_doc(note).await.unwrap().append_markdown("from a").unwrap();
     a.flush().await.unwrap();
-    b.node_doc(note).unwrap().append_markdown("from b").unwrap();
+    b.node_doc(note).await.unwrap().append_markdown("from b").unwrap();
     b.flush().await.unwrap();
 
     let on_disk = text_in_file(&path, note);
     assert!(on_disk.contains("from a") && on_disk.contains("from b"), "both edits are in the file: {on_disk:?}");
-    assert!(text_held(&b, note).contains("from a"), "the writer took the other's edit in before writing");
+    assert!(text_held(&b, note).await.contains("from a"), "the writer took the other's edit in before writing");
     let merges = b.take_folder_merges();
     assert_eq!(merges.len(), 1, "what the merge brought in waits to be announced");
     assert!(merges[0].node_id == note && merges[0].effect.content);
@@ -124,11 +124,11 @@ async fn an_external_change_is_merged_once_and_own_writes_are_not() {
     let mut a = LocalStore::open_in(&path, Some(&dir.path().join("state-a"))).await.unwrap();
     let mut b = LocalStore::open_in(&path, Some(&dir.path().join("state-b"))).await.unwrap();
 
-    a.node_doc(note).unwrap().append_markdown("news").unwrap();
+    a.node_doc(note).await.unwrap().append_markdown("news").unwrap();
     a.flush().await.unwrap();
 
     b.absorb_folder().await.unwrap();
-    assert!(text_held(&b, note).contains("news"));
+    assert!(text_held(&b, note).await.contains("news"));
     let merges = b.take_folder_merges();
     assert_eq!(merges.len(), 1);
     assert!(merges[0].effect.content && !merges[0].effect.structure);
@@ -137,7 +137,7 @@ async fn an_external_change_is_merged_once_and_own_writes_are_not() {
     b.absorb_folder().await.unwrap();
     assert!(b.take_folder_merges().is_empty(), "the same file again is nothing new");
 
-    b.node_doc(note).unwrap().append_markdown("b's own").unwrap();
+    b.node_doc(note).await.unwrap().append_markdown("b's own").unwrap();
     b.flush().await.unwrap();
     b.absorb_folder().await.unwrap();
     assert!(b.take_folder_merges().is_empty(), "b's own write is not merged back");
@@ -145,20 +145,54 @@ async fn an_external_change_is_merged_once_and_own_writes_are_not() {
     // A new node another computer made joins the tree, and a document older
     // than what is held (a sync tool's stale copy) is written back.
     let root = a.root_node_id();
-    let (made, _) = a.create_node(Node::document("Made on a"), Some(root)).unwrap();
+    let (made, _) = a.create_node(Node::document("Made on a"), Some(root)).await.unwrap();
     a.flush().await.unwrap();
     b.absorb_folder().await.unwrap();
-    assert!(b.get_node(made).is_ok(), "the new node is in b's tree");
+    assert!(b.get_node(made).await.is_ok(), "the new node is in b's tree");
     assert!(b.take_folder_merges().iter().any(|m| m.node_id == made && m.effect.structure));
 
+    // Held resident (someone has it open), the newer document survives the
+    // stale copy and is written back.
+    b.set_open(HashSet::from([note]));
     let stale = tfs::read(node_file(&path, note)).unwrap();
-    b.node_doc(note).unwrap().append_markdown("newer").unwrap();
+    b.node_doc(note).await.unwrap().append_markdown("newer").unwrap();
     b.flush().await.unwrap();
     tfs::write(node_file(&path, note), &stale).unwrap();
     b.absorb_folder().await.unwrap();
     assert!(b.has_unwritten(), "b holds more than the stale file");
     b.flush().await.unwrap();
     assert!(text_in_file(&path, note).contains("newer"), "written back");
+    assert!(b.take_regressed().is_empty());
+
+    // At rest, this computer's private copy holds what it wrote: the wake
+    // merges it back in, and the file is written back
+    // (docs/DOCS_AT_REST_CONTRACT.md section 5, "The private copy").
+    b.set_open(HashSet::new());
+    b.set_doc_budget(0);
+    let stale = tfs::read(node_file(&path, note)).unwrap();
+    b.node_doc(note).await.unwrap().append_markdown("newest").unwrap();
+    b.flush().await.unwrap();
+    assert!(!b.tree().is_resident(note));
+    tfs::write(node_file(&path, note), &stale).unwrap();
+    b.absorb_folder().await.unwrap();
+    assert!(b.take_regressed().is_empty());
+    assert!(b.has_unwritten(), "b holds more than the stale file");
+    b.flush().await.unwrap();
+    assert!(text_in_file(&path, note).contains("newest"), "written back");
+
+    // With no copy as well (a cleared data directory), the stale file is
+    // taken as it is and the document reported regressed, for the store's
+    // links to reconcile.
+    let stale = tfs::read(node_file(&path, note)).unwrap();
+    b.node_doc(note).await.unwrap().append_markdown("latest").unwrap();
+    b.flush().await.unwrap();
+    assert!(!b.tree().is_resident(note));
+    tfs::remove_dir_all(b.private_copies_dir().unwrap()).unwrap();
+    tfs::write(node_file(&path, note), &stale).unwrap();
+    b.absorb_folder().await.unwrap();
+    assert_eq!(b.take_regressed(), vec![note]);
+    assert!(!b.has_unwritten(), "nothing held beyond the file");
+    assert!(!text_held(&b, note).await.contains("latest"));
 }
 
 // ── Rule 4: conflict copies ──────────────────────────────────────────────
@@ -199,7 +233,7 @@ async fn conflict_copies_are_merged_and_removed() {
         store.absorb_folder().await.unwrap();
         assert!(!tfs::exists(&copy), "{style:?}: the copy is removed");
         assert!(tfs::exists(&junk), "{style:?}: a file that is not a document is left alone");
-        assert!(text_held(&store, note).contains("kept as a conflict copy"), "{style:?}");
+        assert!(text_held(&store, note).await.contains("kept as a conflict copy"), "{style:?}");
         assert!(text_in_file(&path, note).contains("kept as a conflict copy"), "{style:?}: the merged document is written");
         drop(store);
 
@@ -210,7 +244,7 @@ async fn conflict_copies_are_merged_and_removed() {
         tfs::write(&copy, later.save()).unwrap();
         let store = LocalStore::open_in(&path, Some(&dir.path().join("state"))).await.unwrap();
         assert!(!tfs::exists(&copy), "{style:?}: removed at open");
-        assert!(text_held(&store, note).contains("found at open"));
+        assert!(text_held(&store, note).await.contains("found at open"));
         assert!(text_in_file(&path, note).contains("found at open"));
     }
 }
@@ -423,7 +457,7 @@ fn fresh_id(rng: &mut Rng) -> NodeId {
 }
 
 /// One random edit through the store's own API, as the server makes them.
-fn random_edit(store: &mut LocalStore, rng: &mut Rng, step: usize) {
+async fn random_edit(store: &mut LocalStore, rng: &mut Rng, step: usize) {
     let live = live_ids(store);
     let root = store.root_node_id();
     let movable: Vec<NodeId> = live.iter().copied().filter(|id| *id != root).collect();
@@ -432,52 +466,50 @@ fn random_edit(store: &mut LocalStore, rng: &mut Rng, step: usize) {
             let Some(parent) = rng.pick(&live) else { return };
             let mut node = Node::document(format!("n{step}"));
             node.id = fresh_id(rng);
-            let _ = store.create_node(node, Some(parent));
+            let _ = store.create_node(node, Some(parent)).await;
         }
         1 => {
             let Some(id) = rng.pick(&live) else { return };
-            let Ok(node) = store.get_node(id) else { return };
+            let Ok(node) = store.get_node(id).await else { return };
             let mut metadata = node.metadata.clone();
             metadata.title = format!("t{step}");
-            let _ = store.update_node_metadata(id, &metadata);
+            let _ = store.update_node_metadata(id, &metadata).await;
         }
         2 | 3 => {
             let Some(id) = rng.pick(&live) else { return };
-            let _ = store.node_doc(id).and_then(|mut doc| doc.append_markdown(&format!("w{step}")).map_err(Into::into));
+            let _ = store.node_doc(id).await.and_then(|mut doc| doc.append_markdown(&format!("w{step}")).map_err(Into::into));
         }
         4 => {
             let (Some(id), Some(parent)) = (rng.pick(&movable), rng.pick(&live)) else { return };
             let place = if rng.chance(50) { Place::First } else { Place::Last };
-            let _ = store.move_node(id, parent, place);
+            let _ = store.move_node(id, parent, place).await;
         }
         _ => {
             if rng.chance(50) {
                 if let Some(id) = rng.pick(&movable) {
-                    let _ = store.delete_node(id);
+                    let _ = store.delete_node(id).await;
                 }
             }
         }
     }
-    store.repair_tree().unwrap();
+    store.repair_tree().await.unwrap();
 }
 
 /// What a store holds, document by document: its state vector, delete
 /// digest, fields and text. Two stores that compare equal hold the same.
-fn holdings(store: &LocalStore) -> BTreeMap<String, (Vec<u8>, [u8; 32], String, String)> {
-    store
-        .doc_ids()
-        .into_iter()
-        .map(|id| {
-            let doc = store.tree().doc(id).unwrap();
-            (id.to_string(), (doc.state_vector(), doc.delete_set_digest(), format!("{:?}", doc.fields().ok()), doc.text()))
-        })
-        .collect()
+async fn holdings(store: &LocalStore) -> BTreeMap<String, (Vec<u8>, [u8; 32], String, String)> {
+    let mut held = BTreeMap::new();
+    for id in store.doc_ids() {
+        let doc = store.peek(id).await.unwrap().unwrap();
+        held.insert(id.to_string(), (doc.state_vector(), doc.delete_set_digest(), format!("{:?}", doc.fields().ok()), doc.text()));
+    }
+    held
 }
 
 async fn absorb_and_repair(store: &mut LocalStore) -> usize {
     store.absorb_folder().await.unwrap();
     let merged = store.take_folder_merges().len();
-    store.repair_tree().unwrap();
+    store.repair_tree().await.unwrap();
     merged
 }
 
@@ -507,7 +539,7 @@ async fn run_seed(seed: u64) -> Provoked {
         let side = rng.below(2);
         tool.log.push(format!("step {step} side {side}"));
         match rng.below(100) {
-            0..=39 => random_edit(&mut stores[side], &mut rng, step),
+            0..=39 => random_edit(&mut stores[side], &mut rng, step).await,
             40..=54 => {
                 stores[side].flush().await.unwrap();
                 tool.log.push(format!("flush {side}"));
@@ -549,7 +581,7 @@ async fn run_seed(seed: u64) -> Provoked {
     }
     assert!(settled, "seed {seed}: the folders never settled");
 
-    let (a, b) = (holdings(&stores[0]), holdings(&stores[1]));
+    let (a, b) = (holdings(&stores[0]).await, holdings(&stores[1]).await);
     let only_a: HashSet<_> = a.keys().filter(|k| !b.contains_key(*k)).collect();
     let only_b: HashSet<_> = b.keys().filter(|k| !a.contains_key(*k)).collect();
     assert!(only_a.is_empty() && only_b.is_empty(), "seed {seed}: documents held on one side only: {only_a:?} {only_b:?}");
@@ -570,7 +602,9 @@ async fn run_seed(seed: u64) -> Provoked {
         assert_eq!(names, expected, "seed {seed}: side {side}'s folder holds exactly one file per document and no conflict copies");
         for id in store.doc_ids() {
             let file = NodeDoc::load(&tfs::read(node_file(&store.path, id)).unwrap()).unwrap();
-            let doc = store.tree().doc(id).unwrap();
+            let entry = store.tree().entry(id).unwrap();
+            assert_eq!((file.state_vector(), file.delete_set_digest()), (entry.state_vector.clone(), entry.deletes), "seed {seed}: side {side}'s entry of {id} is its file's");
+            let doc = store.peek(id).await.unwrap().unwrap();
             assert_eq!((file.state_vector(), file.delete_set_digest()), (doc.state_vector(), doc.delete_set_digest()), "seed {seed}: side {side}'s file of {id} holds what it holds");
         }
     }

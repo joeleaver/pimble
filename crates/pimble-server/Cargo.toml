@@ -128,6 +128,9 @@ axum = "0.8"
 # replicas and shares included: `Tree::check_index` and the repair oracle
 # (docs/STRUCTURE_INDEX_CONTRACT.md section 5).
 pimble-crdt = { workspace = true, features = ["index-check"] }
+# Every server test runs against documents at rest: a zero budget unless
+# PIMBLE_TEST_DOC_BUDGET says otherwise (docs/DOCS_AT_REST_CONTRACT.md section 10).
+pimble-store = { workspace = true, features = ["test-budget"] }
 # tests/relay.rs's stand-in for Pimble Cloud's relay upgrades two of the
 # accounts stub's routes to WebSockets by hand with the hyper and
 # tokio-tungstenite above, so axum's own `ws` feature, which would bring a

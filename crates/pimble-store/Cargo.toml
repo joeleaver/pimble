@@ -38,6 +38,12 @@ sha2 = "0.10"
 tokio = { workspace = true }
 notify = { workspace = true }
 
+[features]
+# Tests' document budget from `PIMBLE_TEST_DOC_BUDGET` (zero when unset), so
+# a dependent crate's tests run against documents at rest
+# (docs/DOCS_AT_REST_CONTRACT.md section 10).
+test-budget = []
+
 [dev-dependencies]
 tempfile = "3"
 # A disk that counts what it reads, in the test of ranged blob reads.

@@ -47,9 +47,9 @@ fn transplant_makes_the_subtree_again_and_tombstones_the_original() {
     s.tree.set_tags(s.x, &["one".into(), "two".into()], T1).unwrap();
     s.tree.set_custom(s.x, "icon", &serde_json::json!("star"), T1).unwrap();
     s.tree.set_custom(s.x, "explicit_title", &serde_json::json!(true), T1).unwrap();
-    s.tree.doc_mut(s.x).unwrap().set_data("plugin", &serde_json::json!({ "n": 3, "list": ["a", { "b": null }] })).unwrap();
-    s.tree.doc_mut(s.x).unwrap().replace_plain_text("first line\nsecond line").unwrap();
-    s.tree.doc_mut(s.y).unwrap().replace_plain_text("inside the inner share").unwrap();
+    s.tree.resident_mut(s.x).unwrap().set_data("plugin", &serde_json::json!({ "n": 3, "list": ["a", { "b": null }] })).unwrap();
+    s.tree.resident_mut(s.x).unwrap().replace_plain_text("first line\nsecond line").unwrap();
+    s.tree.resident_mut(s.y).unwrap().replace_plain_text("inside the inner share").unwrap();
     sync(&mut s.tree, &mut replica);
 
     let before = s.tree.subtree_ids(s.a).unwrap();
@@ -65,7 +65,7 @@ fn transplant_makes_the_subtree_again_and_tombstones_the_original() {
 
     // Every original's tombstone names the node it became, in this store.
     for (&old, &new) in &new_of {
-        assert_eq!(s.tree.doc(old).unwrap().fields().unwrap().became, Some(PimbleUrl::node(HERE, new)));
+        assert_eq!(s.tree.resident(old).unwrap().fields().unwrap().became, Some(PimbleUrl::node(HERE, new)));
     }
 
     // The edit's order says what happened in what order: every new
@@ -81,7 +81,7 @@ fn transplant_makes_the_subtree_again_and_tombstones_the_original() {
     assert_eq!(s.tree.get_children(s.private).unwrap(), vec![new_a, s.own]);
     assert_eq!(s.tree.subtree_ids(new_a).unwrap(), made);
     for (&old, &new) in &new_of {
-        let (was, is) = (s.tree.doc(old).unwrap().fields().unwrap(), s.tree.get_node_info(new).unwrap());
+        let (was, is) = (s.tree.resident(old).unwrap().fields().unwrap(), s.tree.get_node_info(new).unwrap());
         assert_eq!((&is.node_type, &is.title, &is.tags), (&was.node_type, &was.title, &was.tags), "{}", was.title);
         assert_eq!(is.created_at, was.created_at, "created when the original was");
         assert_eq!(is.modified_at, T3, "modified now");
@@ -91,11 +91,11 @@ fn transplant_makes_the_subtree_again_and_tombstones_the_original() {
         let mut custom = was.custom.clone();
         custom.remove(SHARE);
         assert_eq!(is.custom, custom, "{}", was.title);
-        assert_eq!(s.tree.doc(new).unwrap().data_json(), s.tree.doc(old).unwrap().data_json());
-        assert_eq!(s.tree.doc(new).unwrap().text(), s.tree.doc(old).unwrap().text());
+        assert_eq!(s.tree.resident(new).unwrap().data_json(), s.tree.resident(old).unwrap().data_json());
+        assert_eq!(s.tree.resident(new).unwrap().text(), s.tree.resident(old).unwrap().text());
     }
     assert!(s.tree.shares(new_of[&s.y]).is_empty(), "no share marker survives: the new nodes are in no share");
-    assert_eq!(s.tree.doc(new_of[&s.x]).unwrap().text(), "first line\nsecond line");
+    assert_eq!(s.tree.resident(new_of[&s.x]).unwrap().text(), "first line\nsecond line");
     assert_eq!(s.tree.get_node_info(new_of[&s.x]).unwrap().custom.get("icon"), Some(&serde_json::json!("star")));
     // A mount is copied as the reference it is.
     let new_mount = s.tree.get_node_info(new_of[&mount]).unwrap();
@@ -107,11 +107,11 @@ fn transplant_makes_the_subtree_again_and_tombstones_the_original() {
     // note deleted earlier neither copied nor restamped.
     for &old in &before {
         assert!(!s.tree.has_node(old));
-        assert_eq!(s.tree.doc(old).unwrap().fields().unwrap().deleted_at.as_deref(), Some(T3));
+        assert_eq!(s.tree.resident(old).unwrap().fields().unwrap().deleted_at.as_deref(), Some(T3));
     }
-    assert_eq!(s.tree.doc(dead).unwrap().fields().unwrap().deleted_at.as_deref(), Some(T1));
-    assert!(s.tree.doc(s.r2).unwrap().fields().unwrap().custom.contains_key(SHARE));
-    assert_eq!(s.tree.doc(s.a).unwrap().children(), vec![s.x, s.r2, mount], "an undelete finds the subtree again");
+    assert_eq!(s.tree.resident(dead).unwrap().fields().unwrap().deleted_at.as_deref(), Some(T1));
+    assert!(s.tree.resident(s.r2).unwrap().fields().unwrap().custom.contains_key(SHARE));
+    assert_eq!(s.tree.resident(s.a).unwrap().children(), vec![s.x, s.r2, mount], "an undelete finds the subtree again");
     assert_eq!(s.tree.get_children(s.r0).unwrap(), vec![s.b]);
     assert_eq!(s.tree.list_node_ids().len(), 5 + before.len(), "root, private, own, r0, b and the new nodes");
     assert!(s.tree.validate_tree().is_empty());
@@ -126,7 +126,7 @@ fn transplant_makes_the_subtree_again_and_tombstones_the_original() {
 #[test]
 fn undeleting_the_original_after_a_transplant_leaves_both() {
     let mut s = shared();
-    s.tree.doc_mut(s.y).unwrap().replace_plain_text("kept").unwrap();
+    s.tree.resident_mut(s.y).unwrap().replace_plain_text("kept").unwrap();
     let mut made = Vec::new();
     let (new_a, _) = s.tree.transplant(HERE, s.a, s.private, Place::Last, T2, &mut fresh_ids(&mut made)).unwrap();
 
@@ -154,7 +154,7 @@ fn transplant_keeps_the_shapes_of_data() {
     {
         // Written past the tree's own edits as a plugin writes: on a copy,
         // merged as an update.
-        let doc = s.tree.doc(s.x).unwrap().to_doc().unwrap();
+        let doc = s.tree.resident(s.x).unwrap().to_doc().unwrap();
         let since = doc.state_vector();
         let data = doc.data_root();
         let mut txn = doc.ydoc().transact_mut();
@@ -172,7 +172,7 @@ fn transplant_keeps_the_shapes_of_data() {
     let mut made = Vec::new();
     let (new_a, _) = s.tree.transplant(HERE, s.a, s.private, Place::Last, T3, &mut fresh_ids(&mut made)).unwrap();
     let new_x = s.tree.subtree_ids(new_a).unwrap()[1];
-    let doc = s.tree.doc(new_x).unwrap().to_doc().unwrap();
+    let doc = s.tree.resident(new_x).unwrap().to_doc().unwrap();
     let txn = doc.ydoc().transact();
     let Some(Out::YMap(board)) = doc.data_root().get(&txn, "board:b1") else { panic!("no board") };
     assert!(matches!(board.get(&txn, "geom"), Some(Out::Any(Any::Map(_)))), "a value written whole stays one");
@@ -187,14 +187,14 @@ fn transplant_keeps_the_shapes_of_data() {
 fn transplant_keeps_a_metanode_and_its_fields() {
     let mut s = shared();
     {
-        let mut doc = s.tree.doc_mut(s.a).unwrap();
+        let mut doc = s.tree.resident_mut(s.a).unwrap();
         doc.set_metanode_viewer(Some("kanban"), T3).unwrap();
         doc.set_metanode_source(Some(&pimble_core::metanode::Source::subtree(2)), T3).unwrap();
         doc.set_field("Due", Some("Friday"), T3).unwrap();
     }
     let mut made = Vec::new();
     let (new_a, _) = s.tree.transplant(HERE, s.a, s.private, Place::Last, T3, &mut fresh_ids(&mut made)).unwrap();
-    let doc = s.tree.doc(new_a).unwrap();
+    let doc = s.tree.resident(new_a).unwrap();
     let spec = doc.metanode().expect("still a metanode");
     assert_eq!(spec.viewer, "kanban");
     assert_eq!(spec.source.depth(), 2);
@@ -219,7 +219,7 @@ fn transplant_refuses_before_it_writes_anything() {
     let mut same = || twice;
     assert!(s.tree.transplant(HERE, s.a, s.private, Place::Last, T2, &mut same).is_err());
     assert_eq!(snapshot(&s.tree), before, "refused means untouched");
-    assert!(s.tree.doc(twice).is_none());
+    assert!(s.tree.resident(twice).is_none());
 
     // Deleted already: not a node.
     s.tree.remove_node(s.x, T2).unwrap();
@@ -257,7 +257,7 @@ fn content_that_cannot_be_projected_refuses_the_transplant() {
 #[test]
 fn a_transplant_between_two_trees_is_a_cutting_planted_and_a_delete() {
     let mut s = shared();
-    s.tree.doc_mut(s.y).unwrap().replace_plain_text("carried across").unwrap();
+    s.tree.resident_mut(s.y).unwrap().replace_plain_text("carried across").unwrap();
     s.tree.set_tags(s.y, &["t".into()], T1).unwrap();
     let (mut other, other_root) = tree();
     let landing = folder(&mut other, other_root, "Landing");
@@ -293,7 +293,7 @@ fn a_transplant_between_two_trees_is_a_cutting_planted_and_a_delete() {
     assert_eq!(other.subtree_ids(new_a).unwrap(), made);
     let new_y = other.get_node_info(made[3]).unwrap();
     assert_eq!((new_y.title.as_str(), new_y.parent_id, new_y.tags.clone()), ("Y", Some(made[2]), vec!["t".to_string()]));
-    assert_eq!(other.doc(made[3]).unwrap().text(), "carried across");
+    assert_eq!(other.resident(made[3]).unwrap().text(), "carried across");
     assert!(other.shares(made[3]).is_empty());
     assert!(other.validate_tree().is_empty() && s.tree.validate_tree().is_empty());
     assert!(!s.tree.has_node(s.y));
@@ -327,17 +327,17 @@ fn a_transplanted_document_has_its_own_history_and_nothing_that_was_deleted() {
     // deleted, a custom field that was removed, plugin data replaced.
     s.tree.set_title(s.r2, "WITHDRAWN-TITLE", T1).unwrap();
     s.tree.set_title(s.r2, "Recipes", T1).unwrap();
-    s.tree.doc_mut(s.r2).unwrap().replace_plain_text("keep this\nand the REDACTED-PARAGRAPH").unwrap();
-    s.tree.doc_mut(s.r2).unwrap().replace_plain_text("keep this").unwrap();
+    s.tree.resident_mut(s.r2).unwrap().replace_plain_text("keep this\nand the REDACTED-PARAGRAPH").unwrap();
+    s.tree.resident_mut(s.r2).unwrap().replace_plain_text("keep this").unwrap();
     s.tree.set_custom(s.r2, "note", &serde_json::json!("RETRACTED-FIELD"), T1).unwrap();
     s.tree.remove_custom(s.r2, "note", T1).unwrap();
-    s.tree.doc_mut(s.r2).unwrap().set_data("k", &serde_json::json!("REPLACED-DATA")).unwrap();
-    s.tree.doc_mut(s.r2).unwrap().set_data("k", &serde_json::json!("data now")).unwrap();
-    assert!(contains(&s.tree.doc(s.r2).unwrap().save(), &key_id), "the original carries its marker");
+    s.tree.resident_mut(s.r2).unwrap().set_data("k", &serde_json::json!("REPLACED-DATA")).unwrap();
+    s.tree.resident_mut(s.r2).unwrap().set_data("k", &serde_json::json!("data now")).unwrap();
+    assert!(contains(&s.tree.resident(s.r2).unwrap().save(), &key_id), "the original carries its marker");
 
     let mut made = Vec::new();
     let (new_r2, _) = s.tree.transplant(HERE, s.r2, s.private, Place::Last, T2, &mut fresh_ids(&mut made)).unwrap();
-    let new_doc = s.tree.doc(new_r2).unwrap();
+    let new_doc = s.tree.resident(new_r2).unwrap();
     assert_eq!(new_doc.text(), "keep this");
     assert_eq!(new_doc.data_json(), serde_json::json!({ "k": "data now" }));
     let bytes = new_doc.save();
@@ -349,12 +349,12 @@ fn a_transplanted_document_has_its_own_history_and_nothing_that_was_deleted() {
     // document wrote any of it.
     let update = yrs::Update::decode_v1(&bytes).unwrap();
     assert!(update.delete_set().iter().all(|(_, ranges)| ranges.is_empty()), "a new document has no deletions");
-    assert!(clients_of(&new_doc.to_doc().unwrap()).is_disjoint(&clients_of(&s.tree.doc(s.r2).unwrap().to_doc().unwrap())));
+    assert!(clients_of(&new_doc.to_doc().unwrap()).is_disjoint(&clients_of(&s.tree.resident(s.r2).unwrap().to_doc().unwrap())));
 
     // So an edit of the one, misdirected at the other, merges into
     // nothing: it continues a history the other does not have.
     sync(&mut s.tree, &mut others);
-    let theirs = others.doc_mut(s.r2).unwrap().replace_plain_text("the members' text moves on").unwrap();
+    let theirs = others.resident_mut(s.r2).unwrap().replace_plain_text("the members' text moves on").unwrap();
     let mut misdirected = NodeDoc::load(&bytes).unwrap();
     misdirected.apply_update(&theirs).unwrap();
     assert_eq!(misdirected.text(), "keep this");
@@ -364,12 +364,12 @@ fn a_transplanted_document_has_its_own_history_and_nothing_that_was_deleted() {
 #[test]
 fn a_node_with_no_content_yet_is_transplanted_with_none() {
     let mut s = shared();
-    assert_eq!(s.tree.doc(s.x).unwrap().text(), "");
+    assert_eq!(s.tree.resident(s.x).unwrap().text(), "");
     let (new_x, _) = s.tree.transplant(HERE, s.x, s.private, Place::Last, T2, &mut NodeId::new).unwrap();
     // No projection was made up for it: its first edit seeds it, as for
     // any node whose content was never written.
-    let mut peer = NodeDoc::load(&s.tree.doc(new_x).unwrap().save()).unwrap();
-    let seed = s.tree.doc_mut(new_x).unwrap().replace_plain_text("first words").unwrap();
+    let mut peer = NodeDoc::load(&s.tree.resident(new_x).unwrap().save()).unwrap();
+    let seed = s.tree.resident_mut(new_x).unwrap().replace_plain_text("first words").unwrap();
     peer.apply_update(&seed).unwrap();
     assert_eq!(peer.text(), "first words");
 }

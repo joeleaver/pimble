@@ -98,10 +98,28 @@ impl Tree {
         if new_parent == id || self.is_under(new_parent, id) {
             return Err(CrdtError::Serialization(format!("cannot transplant node {id} under its own descendant {new_parent}")));
         }
+        // Every document the three steps touch is asked for before the first
+        // of them changes anything (docs/DOCS_AT_REST_CONTRACT.md section 3):
+        // were the tombstones' documents asked for only after `plant`, a
+        // refusal there would leave the new copy planted, and the retry after
+        // the wake would plant a second one.
+        self.require_node(id)?;
+        self.need(self.transplant_needs(id).into_iter().chain([new_parent]))?;
         let cutting = self.take_cutting(id)?;
         let (planted, mut edit) = self.plant(cutting, new_parent, place, now, new_id)?;
         edit.touched.extend(self.remove_transplanted(id, store, &planted, now)?.touched);
         Ok((planted.root, edit))
+    }
+
+    /// What a transplant of `id` within this tree needs beside the new
+    /// parent: its live subtree and their attachments (what
+    /// [`Tree::take_cutting`] reads) and the parent list the tombstones edit
+    /// (what [`Tree::remove_transplanted`] writes).
+    fn transplant_needs(&self, id: NodeId) -> Vec<NodeId> {
+        let members = self.collect_subtree(id, &|f| f.deleted_at.is_none());
+        let attachments: Vec<NodeId> = members.iter().flat_map(|&member| self.attachments_of(member)).collect();
+        let parent = self.fields_of(id).and_then(|f| f.parent_id).filter(|&p| self.is_held(p));
+        members.into_iter().chain(attachments).chain(parent).collect()
     }
 
     /// The first half of a transplant between two trees: `id` and its live
@@ -128,6 +146,8 @@ impl Tree {
         }
         self.require_node(id)?;
         let members = self.collect_subtree(id, &|f| f.deleted_at.is_none());
+        let attachments: Vec<Vec<NodeId>> = members.iter().map(|&member| self.attachments_of(member)).collect();
+        self.need(members.iter().copied().chain(attachments.iter().flatten().copied()))?;
         let index_of: HashMap<NodeId, usize> = members.iter().enumerate().map(|(index, member)| (*member, index)).collect();
         let mut nodes = Vec::with_capacity(members.len());
         for (index, &member) in members.iter().enumerate() {
@@ -165,8 +185,8 @@ impl Tree {
             });
         }
         // The attachments of every member travel with it, after the subtree.
-        for (index, &member) in members.iter().enumerate() {
-            for attachment in self.attachments_of(member) {
+        for (index, attached) in attachments.iter().enumerate() {
+            for &attachment in attached {
                 let doc = &self.docs[&attachment];
                 let fields = doc.stored_fields()?;
                 let mut custom = fields.custom;
@@ -211,13 +231,14 @@ impl Tree {
         new_id: &mut dyn FnMut() -> NodeId,
     ) -> Result<(Planted, TreeEdit)> {
         self.require_node(new_parent)?;
+        self.need([new_parent])?;
         if cutting.nodes.is_empty() {
             return Err(CrdtError::Serialization("an empty cutting cannot be planted".into()));
         }
         let ids: Vec<NodeId> = cutting.nodes.iter().map(|_| new_id()).collect();
         let mut distinct = HashSet::new();
         for id in &ids {
-            if self.docs.contains_key(id) || !distinct.insert(*id) {
+            if self.is_held(*id) || !distinct.insert(*id) {
                 return Err(CrdtError::Serialization(format!("node {id} is already held")));
             }
         }

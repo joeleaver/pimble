@@ -1,8 +1,9 @@
 //! `matchNodes` (docs/STRUCTURE_INDEX_CONTRACT.md section 8, D5): a query
 //! metanode's match evaluated here, over the structure index, with the one
 //! matcher the client judges with (`pimble_crdt::matching`). Conditions on
-//! tags, types and fields read entries; text and links-to read the resident
-//! document of a node every cheaper condition let through. What matches is
+//! tags, types and fields read entries; text and links-to read the document
+//! of a node every cheaper condition let through (the resident one, or one
+//! peeked from its file and dropped). What matches is
 //! exactly what a client walking the documents would find: no search index,
 //! no stemming, no lag.
 
@@ -12,9 +13,9 @@ use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::metanode::Query;
 use pimble_core::{NodeId, StoreId, StoreKind};
-use pimble_crdt::matching::{find_in_tree, rank, Hit, Matcher};
+use pimble_crdt::matching::{find_in_tree, judge_document, rank, Hit, Matcher};
 use pimble_rpc::{to_rpc_error, MatchHit, MatchNodesRequest, MatchNodesResponse, ScannedStore, MAX_MATCH_STORES};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::principal::{authorize, principal_of, scope_roots_of, Access};
 
@@ -67,7 +68,19 @@ impl RpcHandler {
             if !scanned.iter().any(|s| s.store_id == store) {
                 scanned.push(ScannedStore { store_id: store, epoch: judge.as_of.epoch, as_of: judge.as_of });
             }
-            hits.extend(find_in_tree(judge.tree, store, &tops, &matcher, order, &|id| judge.readable(id), &|id| skip.contains(&(store, id))));
+            let mut at_rest = Vec::new();
+            hits.extend(find_in_tree(judge.tree, store, &tops, &matcher, order, &|id| judge.readable(id), &|id| skip.contains(&(store, id)), &mut at_rest));
+            // What the entries could not settle is judged on each document
+            // read for a moment, never made resident
+            // (docs/DOCS_AT_REST_CONTRACT.md section 6).
+            for id in at_rest {
+                let Some(entry) = judge.tree.entry(id) else { continue };
+                match manager.peek(store, id).await {
+                    Ok(Some(doc)) => hits.extend(judge_document(store, id, entry, &doc, &matcher, order)),
+                    Ok(None) => {}
+                    Err(e) => warn!("matchNodes could not read document {id} of store {store}: {e}"),
+                }
+            }
         }
         rank(&mut hits, *descending, request.source.limit());
         let hits = hits

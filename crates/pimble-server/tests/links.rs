@@ -180,16 +180,16 @@ async fn on_a_members_replica_what_it_does_not_hold_and_what_ended_are_not_reach
     let dir = fx._dir.path();
     let mut owner = LocalStore::create(dir.join("owner.pimble"), "Owner").await.unwrap();
     let root = owner.root_node_id();
-    let (kept, _) = owner.create_node(Node::folder("Kept"), Some(root)).unwrap();
-    let (in_kept, _) = owner.create_node(Node::document("In kept"), Some(kept)).unwrap();
-    let (ended, _) = owner.create_node(Node::folder("Ended"), Some(root)).unwrap();
-    let (in_ended, _) = owner.create_node(Node::document("In ended"), Some(ended)).unwrap();
-    let (private, _) = owner.create_node(Node::document("Private"), Some(root)).unwrap();
+    let (kept, _) = owner.create_node(Node::folder("Kept"), Some(root)).await.unwrap();
+    let (in_kept, _) = owner.create_node(Node::document("In kept"), Some(kept)).await.unwrap();
+    let (ended, _) = owner.create_node(Node::folder("Ended"), Some(root)).await.unwrap();
+    let (in_ended, _) = owner.create_node(Node::document("In ended"), Some(ended)).await.unwrap();
+    let (private, _) = owner.create_node(Node::document("Private"), Some(root)).await.unwrap();
 
     let path = dir.join("member.pimble");
     let mut replica = LocalStore::create_replica_with_scope(&path, owner.id, "Shares", root, vec![kept, ended]).await.unwrap();
     for id in [kept, in_kept, ended, in_ended] {
-        replica.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+        replica.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
     }
     replica.set_ended_roots(vec![ended]).await.unwrap();
     replica.flush().await.unwrap();

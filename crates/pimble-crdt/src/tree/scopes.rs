@@ -85,40 +85,51 @@ impl Tree {
         }
         let groups = self.scope_groups(scope_roots);
         #[cfg(any(test, feature = "index-check"))]
-        self.check_scope_groups(scope_roots, &groups);
+        if self.all_resident() {
+            self.check_scope_groups(scope_roots, &groups);
+        }
+        let mut tops: Vec<NodeId> = groups.keys().copied().filter(|top| !awaits_a_document(&self.index, &groups[top])).collect();
+        tops.sort_by_key(|id| id.to_string());
+        for top in groups.keys().filter(|top| !tops.contains(top)) {
+            tracing::debug!("Scope {} lists a document not held yet; not repairing it now", top);
+        }
+
+        // Every scope's needs are asked before any scope is repaired: a
+        // refusal after the first scope's repair would lose its edit.
+        let mut needs = Vec::new();
+        for &top in &tops {
+            needs.extend(self.in_scope(top, &groups[&top], |scope| Ok(scope.repair_needs()))?);
+        }
+        self.need(needs)?;
 
         let mut edit = TreeEdit::default();
-        let mut tops: Vec<NodeId> = groups.keys().copied().collect();
-        tops.sort_by_key(|id| id.to_string());
-        for top in tops {
-            let group = &groups[&top];
-            let awaited = awaits_a_document(&self.index, group);
-            if awaited {
-                tracing::debug!("Scope {} lists a document not held yet; not repairing it now", top);
-                continue;
-            }
-
-            // The scope's documents move with their entries into a tree of
-            // the same history and back, so nothing is derived again and
-            // what its repair changed is stamped on this store's counter.
-            let mut scope_tree = Tree::continuing(self, top);
-            for id in group {
-                if let Some((doc, entry)) = self.take_held(*id) {
-                    scope_tree.hold_taken(*id, doc, entry);
-                }
-            }
-            let repaired = scope_tree.repair(now);
-            for id in group {
-                if let Some((doc, entry)) = scope_tree.take_held(*id) {
-                    self.hold_taken(*id, doc, entry);
-                }
-            }
-            self.catch_up(&scope_tree);
-            if let Some(scope_edit) = repaired? {
+        for &top in &tops {
+            if let Some(scope_edit) = self.in_scope(top, &groups[&top], |scope| scope.repair(now))? {
                 edit.touched.extend(scope_edit.touched);
             }
         }
         Ok((!edit.is_empty()).then_some(edit))
+    }
+
+    /// Run `f` over a tree rooted at `top` holding `group`: the scope's
+    /// documents (resident or at rest) move with their entries into a tree
+    /// of the same history and back, so nothing is derived again and what
+    /// `f` changed is stamped on this store's counter.
+    fn in_scope<T>(&mut self, top: NodeId, group: &[NodeId], f: impl FnOnce(&mut Tree) -> Result<T>) -> Result<T> {
+        let mut scope_tree = Tree::continuing(self, top);
+        for id in group {
+            if let Some((doc, entry)) = self.take_held(*id) {
+                scope_tree.hold_taken(*id, doc, entry);
+            }
+        }
+        let answer = f(&mut scope_tree);
+        for id in group {
+            if let Some((doc, entry)) = scope_tree.take_held(*id) {
+                self.hold_taken(*id, doc, entry);
+            }
+        }
+        self.catch_up(&scope_tree);
+        answer
     }
 
     /// Panic unless the scope groups and each group's "awaited" judgement

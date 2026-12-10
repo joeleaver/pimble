@@ -406,6 +406,7 @@ pub(super) async fn doc_diff(handler: &RpcHandler, store_id: StoreId, doc_id: &V
         .map_err(|e| anyhow::anyhow!("node document unavailable: {}", e))?;
     let diff = manager
         .node_diff_since(store_id, *node_id, known)
+        .await
         .map_err(|e| anyhow::anyhow!("node document diff failed: {}", e))?;
     Ok((state_vector, diff))
 }
@@ -429,8 +430,11 @@ pub(super) async fn full_doc_state(handler: &RpcHandler, store_id: StoreId, doc_
     };
     let manager = handler.store_manager_handle();
     let manager = manager.read().await;
-    let tree = manager.tree(store_id).map_err(|e| anyhow::anyhow!("store unavailable: {}", e))?;
-    let doc = tree.doc(*node_id).ok_or_else(|| anyhow::anyhow!("node document {} unavailable", node_id))?;
+    let doc = manager
+        .peek(store_id, *node_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("store unavailable: {}", e))?
+        .ok_or_else(|| anyhow::anyhow!("node document {} unavailable", node_id))?;
     Ok((doc.state_vector(), doc.save()))
 }
 
@@ -443,7 +447,16 @@ pub(super) async fn upload_snapshot(handler: &RpcHandler, client: &PimbleClient,
         return Ok(false);
     };
     let VaultDocId::Node(node_id) = doc_id else { return Ok(false) };
-    let (_, plaintext) = full_doc_state(handler, store_id, &doc_id).await?;
+    let plaintext = match full_doc_state(handler, store_id, &doc_id).await {
+        Ok((_, plaintext)) => plaintext,
+        // Its file is gone or broken here: no snapshot, and the log keeps
+        // everything (docs/DOCS_AT_REST_CONTRACT.md section 5).
+        Err(e) if pimble_store::StoreError::is_unreadable_message(&e.to_string()) => {
+            warn!("Vault link for store {} doc {:?}: no snapshot: {}", store_id, doc_id, e);
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
     // In parts when it is larger than a part and the remote takes them: the
     // remote replaces the snapshot it holds only when the last part lands.
     let sealed = protocol::seal_parts(store_id, node_id, key_id, &key, &plaintext, progress.parts_ok);

@@ -4,10 +4,10 @@
 
 use jsonrpsee::types::ErrorObjectOwned;
 use pimble_client::{describe_connect_error, PimbleClient};
-use pimble_core::{AuthMethod, RelaySide, RemoteEndpoint, StoreId, StoreKind, SyncState};
+use pimble_core::{AuthMethod, NodeId, RelaySide, RemoteEndpoint, StoreId, StoreKind, SyncState};
 use pimble_rpc::to_rpc_error;
 use pimble_store::{StoreManager, SyncConfig, SyncMode};
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::sync_link::SyncLink;
@@ -26,6 +26,23 @@ impl RpcHandler {
             return handle.state();
         }
         SyncState::Offline
+    }
+
+    /// Ask the store's link to send back what `regressed` lost: documents at
+    /// rest whose files were written over with older copies
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 5). A plain link reconciles each
+    /// with its remote again; a vault link reads each one's log again from
+    /// the start. With no link, nothing here can give it back.
+    pub(crate) async fn restore_regressed(&self, store_id: StoreId, regressed: &[NodeId]) {
+        let ids = regressed.iter().map(NodeId::to_string).collect::<Vec<_>>().join(", ");
+        if let Some(link) = self.links.read().await.get(&store_id) {
+            warn!("Store {}: asking its sync link to bring back what was lost of {}", store_id, ids);
+            link.reconcile_again(regressed);
+        } else if self.share_command(store_id, crate::share::ShareCommand::ReadAgain(regressed.to_vec())).await {
+            warn!("Store {}: asking its encrypted link to read the logs of {} again", store_id, ids);
+        } else {
+            error!("Store {}: {} lost what only this computer held of it: the store has no link to bring it back from", store_id, ids);
+        }
     }
 
     /// What `store_id` is currently linked to: `Plain` (unlinked, or an

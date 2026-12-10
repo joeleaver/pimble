@@ -28,7 +28,7 @@ impl RpcHandler {
                 return Err(invalid_params(format!("No store {} is open here.", g.store)));
             }
             if let Some(node) = g.node {
-                if manager.get_node(g.store, node).is_err() {
+                if manager.get_node_without_content(g.store, node).is_err() {
                     return Err(invalid_params(format!("No node {node} is in store {}.", g.store)));
                 }
             }
