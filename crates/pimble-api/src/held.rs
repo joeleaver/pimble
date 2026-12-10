@@ -17,6 +17,9 @@ use pimble_rpc::StoreChangeKind;
 
 use crate::backend::{document_of, StoreChange};
 
+pub mod doc_cache;
+pub mod entries;
+
 /// What the server said of a node when it handed it over, which its
 /// document cannot say: what this principal may do with it, and how many
 /// attachments it has. `stale` once something may have changed it (an
