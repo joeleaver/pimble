@@ -1586,7 +1586,7 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pimble-api"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-board"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-core"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-crdt"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "chrono",
  "pimble-core",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-crypto"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-discussion"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "chrono",
  "pimble-core",
@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-image"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "image",
  "jpeg-decoder",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-plugin-abi"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "base64 0.22.1",
  "pimble-api",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-rpc"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-rpc-macros"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-sheet"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "chrono",
  "pimble-core",
@@ -1775,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-ui"
-version = "0.37.0"
+version = "0.37.1"
 dependencies = [
  "pimble-core",
  "rinch",
