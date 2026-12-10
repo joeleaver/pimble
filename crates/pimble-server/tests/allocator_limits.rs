@@ -2,7 +2,7 @@
 //! `main`, it caps glibc's arenas however many threads allocate at once, and
 //! a large block is its own mapping (returned when freed) rather than room
 //! in an arena. A test binary of its own, with no libtest harness, because
-//! libtest's threads would allocate before the test and glibc would then
+//! libtest's threads would allocate before the test and glibc could then
 //! ignore the arena limit.
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -18,7 +18,9 @@ fn main() {
     tune_allocator();
 
     // 64 threads allocating at the same moment: with glibc's default (8 per
-    // core) they would make dozens of arenas.
+    // core) they make dozens of arenas on any machine with two or more cores
+    // (65 here without the call); on one core the default is 8 already and
+    // this check could not tell.
     const THREADS: usize = 64;
     let barrier = Arc::new(Barrier::new(THREADS));
     let threads: Vec<_> = (0..THREADS)

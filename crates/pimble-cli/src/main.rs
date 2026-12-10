@@ -15,7 +15,11 @@ fn main() -> Result<()> {
     // Before the runtime's threads exist: glibc ignores an arena limit set
     // after a second thread has allocated (`pimble_server::memory`).
     pimble_server::memory::tune_allocator();
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().context("start the tokio runtime")?.block_on(run())
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("start the tokio runtime")?
+        .block_on(run())
 }
 
 async fn run() -> Result<()> {

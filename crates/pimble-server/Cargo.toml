@@ -104,7 +104,7 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 libc = "0.2"
 
 # tests/allocator_limits.rs runs without libtest: libtest's own threads would
-# allocate before the test could set the limits, and glibc would ignore them.
+# allocate before the test could set the limits, and glibc could ignore them.
 [[test]]
 name = "allocator_limits"
 harness = false

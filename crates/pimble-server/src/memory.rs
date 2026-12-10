@@ -45,12 +45,14 @@ pub const TRIM_THRESHOLD: i32 = 1024 * 1024;
 
 /// Set the allocator's limits ([`ARENA_MAX`], [`MMAP_THRESHOLD`],
 /// [`TRIM_THRESHOLD`]). Call it first thing in `main`, before any other
-/// thread exists: glibc settles how many arenas it may make the first time
-/// a second thread allocates, and ignores a later limit. (So a binary with
+/// thread exists: once a process has more than a few arenas, glibc settles
+/// how many it may make and ignores a later limit. (So a binary with
 /// `#[tokio::main]` must build its runtime after calling this.)
 ///
-/// Settings someone gives the process (`MALLOC_ARENA_MAX`, or any
-/// `glibc.malloc` tunable in `GLIBC_TUNABLES`) win: then this does nothing.
+/// `MALLOC_ARENA_MAX`, or any `glibc.malloc` tunable in `GLIBC_TUNABLES`,
+/// turns all three settings off, so that someone measuring other settings
+/// gets exactly theirs. glibc's older `MALLOC_*_THRESHOLD_` variables are
+/// not looked at: ours replace them.
 pub fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
