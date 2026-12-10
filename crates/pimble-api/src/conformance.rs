@@ -32,9 +32,9 @@ fn document(title: &str) -> NodeInit {
 }
 
 async fn titles(b: &dyn Backend, fx: Fixture, parent: NodeId) -> Vec<String> {
-    let (at, nodes) = b.children(fx.store, parent).await.expect("children answer");
-    assert_eq!(at, fx.store, "children live in the store asked about");
-    nodes.into_iter().map(|n| n.metadata.title).collect()
+    let answer = b.child_entries(fx.store, parent).await.expect("children answer");
+    assert_eq!(answer.store, fx.store, "children live in the store asked about");
+    answer.entries.into_iter().map(|e| e.metadata.title).collect()
 }
 
 /// Run every check; answers the names of the checks that passed (all of
@@ -62,8 +62,8 @@ pub async fn run(b: &dyn Backend, fx: Fixture, capabilities: StoreCapabilities) 
     assert_eq!(node.parent_id, Some(root), "fetch: parent");
     assert_eq!(node.node_type, node_types::DOCUMENT);
     let missing = NodeId::new();
-    let fetched: std::collections::HashSet<NodeId> = b.fetch(store, vec![a, missing, c]).await.expect("fetch several").into_iter().map(|n| n.id).collect();
-    assert_eq!(fetched, [a, c].into_iter().collect(), "fetch: a node not there is left out");
+    let read: std::collections::HashSet<NodeId> = b.entries(store, vec![a, missing, c], false).await.expect("entries of several").entries.into_iter().map(|e| e.id).collect();
+    assert_eq!(read, [a, c].into_iter().collect(), "entries: a node not there is left out");
     assert_eq!(b.fetch_one(store, missing).await.expect_err("fetch a missing node"), ApiError::node_not_found(missing), "fetch: missing");
     passed.push("fetch");
 

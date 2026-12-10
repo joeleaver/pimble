@@ -141,12 +141,8 @@ impl View {
 
 impl Pimble {
     /// A node's entry as held, without asking anyone: `None` when it is not
-    /// held or not live. For a store whose backend holds the documents, that
-    /// backend's (in this process) answer.
+    /// held or not live.
     async fn held_now(&self, addr: Addr) -> Option<NodeEntry> {
-        if self.passes_through(addr.store) {
-            return self.backend().fetch_one(addr.store, addr.node).await.ok().map(|n| n.entry());
-        }
         self.drain();
         let held = self.held.lock().unwrap();
         held.store(addr.store)?.live_entry(addr.node)
@@ -198,18 +194,16 @@ impl Pimble {
     /// What the store's subscription says of it later is the same view
     /// again.
     pub async fn shown_after(&self, store: StoreId, affected: &Affected) -> View {
-        if !self.passes_through(store) {
-            let ids: Vec<NodeId> = {
-                let held = self.held.lock().unwrap();
-                match held.store(store) {
-                    Some(h) => affected.ids().into_iter().filter(|id| h.state.holds(*id)).collect(),
-                    None => Vec::new(),
-                }
-            };
-            if !ids.is_empty() {
-                if let Err(e) = self.ask_entries(store, Ask::Nodes { ids, include_deleted: true }).await {
-                    tracing::debug!("held entries of {store} not brought up to date: {e}");
-                }
+        let ids: Vec<NodeId> = {
+            let held = self.held.lock().unwrap();
+            match held.store(store) {
+                Some(h) => affected.ids().into_iter().filter(|id| h.state.holds(*id)).collect(),
+                None => Vec::new(),
+            }
+        };
+        if !ids.is_empty() {
+            if let Err(e) = self.ask_entries(store, Ask::Nodes { ids, include_deleted: true }).await {
+                tracing::debug!("held entries of {store} not brought up to date: {e}");
             }
         }
         self.shown(store, affected).await
@@ -222,15 +216,6 @@ impl Pimble {
     pub async fn rejudge(&self, store: StoreId, nodes: Vec<NodeId>) -> Vec<NodeEntry> {
         if nodes.is_empty() {
             return Vec::new();
-        }
-        if self.passes_through(store) {
-            return match self.backend().fetch(store, nodes).await {
-                Ok(fetched) => fetched.iter().map(|n| n.entry()).collect(),
-                Err(e) => {
-                    tracing::debug!("the nodes of {store} could not be judged again: {e}");
-                    Vec::new()
-                }
-            };
         }
         match self.ask_entries(store, Ask::Nodes { ids: nodes, include_deleted: false }).await {
             Ok(answered) => answered.entries,

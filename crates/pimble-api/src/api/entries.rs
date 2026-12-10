@@ -115,9 +115,6 @@ impl Pimble {
     /// them (an answer a new session overtook is still the server's word on
     /// those nodes, and the next read asks again).
     pub(crate) fn take_listed(&self, asked_at: u64, answer: &Entries) -> Vec<NodeEntry> {
-        if self.passes_through(answer.store) {
-            return answer.entries.clone();
-        }
         let mut held = self.held.lock().unwrap();
         let h = held.store_mut(answer.store);
         match h.take(asked_at, answer, Covered::Nothing) {

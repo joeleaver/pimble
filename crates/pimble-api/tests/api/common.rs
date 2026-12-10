@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::channel::oneshot;
 use futures::stream::AbortHandle;
 use pimble_api::backend::{ChangeStream, SyncedDoc};
 use pimble_api::rpc::RpcBackend;
@@ -40,6 +41,14 @@ pub(crate) struct Counting {
     fetches: Arc<AtomicUsize>,
     applies: Arc<AtomicUsize>,
     subs: Arc<Mutex<Vec<AbortHandle>>>,
+    held_fetch: Arc<Mutex<Option<HeldFetch>>>,
+}
+
+/// The next fetch, held after the server answered it: it says so on
+/// `fetched` and answers once `go` is sent.
+pub(crate) struct HeldFetch {
+    fetched: oneshot::Sender<()>,
+    go: oneshot::Receiver<()>,
 }
 
 #[derive(Clone)]
@@ -47,6 +56,7 @@ pub(crate) struct Counts {
     fetches: Arc<AtomicUsize>,
     applies: Arc<AtomicUsize>,
     subs: Arc<Mutex<Vec<AbortHandle>>>,
+    held_fetch: Arc<Mutex<Option<HeldFetch>>>,
 }
 
 impl Counts {
@@ -56,6 +66,16 @@ impl Counts {
     pub(crate) fn applies(&self) -> usize {
         self.applies.load(Ordering::SeqCst)
     }
+    /// Hold the next `fetch_one` after the server answered it, as a slow
+    /// connection would: answers the signal that it was answered, and the
+    /// sender that lets it go on.
+    pub(crate) fn hold_next_fetch(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (fetched, fetched_rx) = oneshot::channel();
+        let (go_tx, go) = oneshot::channel();
+        *self.held_fetch.lock().unwrap() = Some(HeldFetch { fetched, go });
+        (fetched_rx, go_tx)
+    }
+
     /// End every subscription, as a connection that went away ends them.
     pub(crate) fn cut(&self) {
         for h in self.subs.lock().unwrap().drain(..) {
@@ -65,12 +85,13 @@ impl Counts {
 }
 
 pub(crate) fn counting(client: PimbleClient) -> (Counting, Counts) {
-    let counts = Counts { fetches: Default::default(), applies: Default::default(), subs: Default::default() };
+    let counts = Counts { fetches: Default::default(), applies: Default::default(), subs: Default::default(), held_fetch: Default::default() };
     let backend = Counting {
         inner: RpcBackend::over(client),
         fetches: counts.fetches.clone(),
         applies: counts.applies.clone(),
         subs: counts.subs.clone(),
+        held_fetch: counts.held_fetch.clone(),
     };
     (backend, counts)
 }
@@ -82,15 +103,13 @@ impl Backend for Counting {
     }
     async fn fetch_one(&self, store: StoreId, node: NodeId) -> Result<Node, ApiError> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
-        self.inner.fetch_one(store, node).await
-    }
-    async fn fetch(&self, store: StoreId, nodes: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
-        self.fetches.fetch_add(1, Ordering::SeqCst);
-        self.inner.fetch(store, nodes).await
-    }
-    async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
-        self.fetches.fetch_add(1, Ordering::SeqCst);
-        self.inner.children(store, node).await
+        let answer = self.inner.fetch_one(store, node).await;
+        let held = self.held_fetch.lock().unwrap().take();
+        if let Some(HeldFetch { fetched, go }) = held {
+            let _ = fetched.send(());
+            let _ = go.await;
+        }
+        answer
     }
     async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
         self.fetches.fetch_add(1, Ordering::SeqCst);

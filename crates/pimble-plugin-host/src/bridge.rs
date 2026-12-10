@@ -142,7 +142,8 @@ pub fn asking_sentence(plugin: &str, asks: &Permissions, store_name: &str) -> St
 /// (the caller checked it before forwarding; this is where the answer is made,
 /// so it is also where an answer reaching past the approval is cut: a store list
 /// is narrowed to the approved stores, children read through a mount into a
-/// store not approved are refused). A subscription is [`subscribe`]'s.
+/// store not approved are refused, a match's hits are cut to the approved
+/// stores). A subscription is [`subscribe`]'s.
 pub async fn execute(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Approval, call: ApiCall) -> ApiReply {
     if let Err(e) = approval.check(plugin, &call) {
         return ApiReply::error(e);
@@ -165,15 +166,24 @@ async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Ap
             ApiReply::Stores { stores, capabilities }
         }
         C::FetchOne { store, node } => ApiReply::Node { node: backend.fetch_one(store, node).await? },
-        C::Fetch { store, nodes } => ApiReply::Nodes { nodes: backend.fetch(store, nodes).await? },
-        C::Children { store, node } => {
-            let (lives_in, nodes) = backend.children(store, node).await?;
+        C::Entries { store, nodes, include_deleted } => ApiReply::Entries { entries: backend.entries(store, nodes, include_deleted).await?.into() },
+        C::ChildEntries { store, node } => {
+            let listed = backend.child_entries(store, node).await?;
             // Through a mount, the children live in the mount's source store,
             // which the approval must cover too.
-            if !approval.reads(lives_in) {
-                return Err(approval.refusal(plugin, lives_in, Reach::Read));
+            if !approval.reads(listed.store) {
+                return Err(approval.refusal(plugin, listed.store, Reach::Read));
             }
-            ApiReply::Children { store: lives_in, nodes }
+            ApiReply::Entries { entries: listed.into() }
+        }
+        C::AllEntries { store } => ApiReply::Entries { entries: backend.all_entries(store).await?.into() },
+        C::MatchNodes { request } => {
+            let mut matched = backend.match_nodes(request).await?;
+            // Every store asked about was approved; a hit or a store looked in
+            // anywhere else would reach past the approval, and is cut.
+            matched.hits.retain(|h| approval.reads(h.store_id));
+            matched.scanned.retain(|s| approval.reads(s.store_id));
+            ApiReply::Matched { matched }
         }
         C::Sync { store, have, list_unknown } => {
             let have = have.into_iter().map(|(n, sv)| (n, sv.0)).collect();
@@ -264,6 +274,14 @@ mod tests {
         let refused = approval.check("Hello viewer", &ApiCall::FetchOne { store: other, node }).unwrap_err();
         assert_eq!(refused.sentence(), "The Hello viewer plugin was not allowed to use that store.");
         assert!(refused.is_refusal());
+        // Entries of a store not approved, read any way.
+        for call in [
+            ApiCall::Entries { store: other, nodes: vec![node], include_deleted: false },
+            ApiCall::ChildEntries { store: other, node },
+            ApiCall::AllEntries { store: other },
+        ] {
+            assert_eq!(approval.check("Hello viewer", &call).unwrap_err().sentence(), "The Hello viewer plugin was not allowed to use that store.");
+        }
         // A transplant out of an approved store into one that is not.
         let call = ApiCall::Transplant { from: mine, node, to: other, parent: node, place: Place::Last };
         assert!(approval.check("Hello viewer", &call).is_err());
@@ -275,7 +293,8 @@ mod tests {
     fn a_read_only_approval_refuses_writes() {
         let (mine, _, node) = ids();
         let approval = Approval { stores: Approved::All, write: false };
-        assert_eq!(approval.check("Hello viewer", &ApiCall::Children { store: mine, node }), Ok(()));
+        assert_eq!(approval.check("Hello viewer", &ApiCall::ChildEntries { store: mine, node }), Ok(()));
+        assert_eq!(approval.check("Hello viewer", &ApiCall::AllEntries { store: mine }), Ok(()));
         assert_eq!(approval.check("Hello viewer", &ApiCall::Subscribe { store: mine }), Ok(()));
         for call in [
             ApiCall::Apply { store: mine, node, update: Bytes(vec![1]) },

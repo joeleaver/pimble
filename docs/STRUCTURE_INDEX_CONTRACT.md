@@ -498,7 +498,11 @@ pub(crate) struct HeldStore {
   and reconciled on resubscribe (below), exactly as held documents are today. 64 is a
   starting value measured in wave 5 (section 9), not a decision for Joe: it bounds MCP
   agents that edit many notes in a row and is far below a store. A document is never kept
-  because a listing named it.
+  because a listing named it. An update heard for a document while it is being fetched
+  into the cache (the server may have read it before that change) is kept for the fetch
+  and merged into the fetched copy before it is cached (`held::fetching`, wave 5 U4); a
+  fetch that spanned a lost subscription answers its copy without caching it, since
+  nothing heard what changed in the gap.
 
 - **Freshness** has its own document, `docs/STRUCTURE_INDEX_FRESHNESS.md`, part of this
   contract: the seven rules, resubscribing, `Rejudge`, and each case walked through. In
@@ -526,7 +530,7 @@ All additive except where marked. Listed again in `docs/API_CONTRACT.md` section
 | `pimble_api::Backend` | gains `entries`, `child_entries`, `all_entries`, `match_nodes`; `children` and `fetch` (whole documents per row) are removed from the trait in wave 5 |
 | `Pimble::children`, `listing`, `walk` | answer `NodeEntry` (`Walked.node` becomes `Walked.entry`) |
 | `Pimble::node`, `doc` | unchanged: one node, whole |
-| plugin ABI | `Call::Children`/`Fetch` replies carry entries; `ABI_VERSION` 7 → 8; the library plugins (`plugins/`) rebuilt and re-signed in the same release; a plugin built for 7 is refused at load with the existing sentence (docs/PLUGINS_CONTRACT.md) |
+| plugin ABI | `ApiCall::Children`/`Fetch` replaced by `Entries`, `ChildEntries`, `AllEntries` and `MatchNodes`, and changes carry `entry` and `at`; `ABI_VERSION` 7 → 8; the library plugins (`plugins/`) rebuilt and re-signed in the same release; a plugin built for 7 is refused at load with the existing sentence (docs/PLUGINS_CONTRACT.md, "ABI 8") |
 | `StoreCapabilities::local_documents` | no real backend sets it (`backend.rs:115,129`; the plugin ABI's capabilities never carry it, `pimble-plugin-abi/src/api.rs:278,306,316`); only the router's test double `ENCRYPTED` (`router.rs:561`) sets it, to test the router. Wave 5 removes the flag, the `passes_through` branches (`api/subscriptions.rs:132`, `view.rs:144,198,237`, `metanode.rs:308`), the ABI's mentions of it, and that field of the test double, whose routing tests stay |
 
 **Old clients.** A client uses a server of its own version or newer

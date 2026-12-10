@@ -104,9 +104,6 @@ impl Pimble {
     /// of it and kept current; `None` when nothing derived from it can be
     /// kept.
     fn generation(&self, store: StoreId) -> Option<u64> {
-        if self.passes_through(store) {
-            return None;
-        }
         let held = self.held.lock().unwrap();
         let h = held.store(store)?;
         (h.live() && h.state.complete).then_some(h.generation)

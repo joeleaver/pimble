@@ -48,23 +48,12 @@ fn theme_of(node: NodeId, doc: &(impl AsRef<HeldDoc> + ?Sized)) -> Option<StoreT
 
 impl Pimble {
     /// Every live theme node of `store` this principal may read, by name.
-    /// A store whose backend holds its documents is walked through it; the
-    /// entries of any other are held whole first, after which which nodes
+    /// The store's entries are held whole first, after which which nodes
     /// are themes is a read of what is held, kept current by the store's
     /// subscription, and each theme's document is read from the cache.
     pub async fn themes(&self, store: StoreId) -> Result<Vec<StoreTheme>, ApiError> {
-        let mut themes = Vec::new();
-        if self.passes_through(store) {
-            let row = self.store_row(store).await.ok_or_else(|| ApiError::not_found("That store is not open here."))?;
-            for walked in self.walk(&row).await? {
-                if walked.addr.store == store && walked.entry.node_type == node_types::THEME {
-                    themes.push(walked.addr.node);
-                }
-            }
-        } else {
-            let entries = self.store_entries(store).await?;
-            themes.extend(entries.iter().filter(|e| e.is_live() && e.node_type == node_types::THEME).map(|e| e.id));
-        }
+        let entries = self.store_entries(store).await?;
+        let themes: Vec<NodeId> = entries.iter().filter(|e| e.is_live() && e.node_type == node_types::THEME).map(|e| e.id).collect();
         let mut out = Vec::new();
         for node in themes {
             let doc = self.doc(Addr::new(store, node)).await?;
@@ -75,11 +64,10 @@ impl Pimble {
     }
 
     /// Whether [`Pimble::themes`] of `store` would read only what is here
-    /// already: its backend holds its documents, or the entries of the whole
-    /// store are held and kept current. A store's change lists its themes again only then,
+    /// already: the entries of the whole store are held and kept current. A store's change lists its themes again only then,
     /// so a store nobody asked the themes of is never held whole for them.
     pub fn themes_at_hand(&self, store: StoreId) -> bool {
-        self.passes_through(store) || self.held.lock().unwrap().store(store).is_some_and(|h| h.state.complete && h.live())
+        self.held.lock().unwrap().store(store).is_some_and(|h| h.state.complete && h.live())
     }
 
     /// Change keys of theme `addr`'s `data.theme`, each set to its JSON or
@@ -112,13 +100,9 @@ impl Pimble {
     }
 
     /// Whether `addr` is a theme node's document, live or not: a change to
-    /// it changes the store's list of themes. Answers from what is held (or,
-    /// for a store whose backend holds its documents, from it), without
-    /// asking a server.
+    /// it changes the store's list of themes. Answers from what is held,
+    /// without asking a server.
     pub async fn is_theme(&self, addr: Addr) -> bool {
-        if self.passes_through(addr.store) {
-            return self.doc(addr).await.ok().and_then(|doc| doc.fields().ok()).is_some_and(|f| f.node_type == node_types::THEME);
-        }
         self.held_any(addr).is_some_and(|entry| entry.node_type == node_types::THEME)
     }
 }

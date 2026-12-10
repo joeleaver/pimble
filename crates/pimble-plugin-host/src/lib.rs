@@ -140,6 +140,14 @@ mod tests {
             refused,
             format!("The Hello viewer plugin was built for plugin ABI {}, and this Pimble runs ABI {ABI_VERSION} plugins.", ABI_VERSION + 1)
         );
+        // ABI 8 carries entries where 7 carried whole documents
+        // (docs/STRUCTURE_INDEX_CONTRACT.md section 7): a plugin built for 7
+        // is refused, not misread.
+        assert_eq!(ABI_VERSION, 8);
+        assert_eq!(
+            check_manifest(&manifest(7)).unwrap_err(),
+            "The Hello viewer plugin was built for plugin ABI 7, and this Pimble runs ABI 8 plugins."
+        );
         let mut nameless = manifest(ABI_VERSION);
         nameless.id.clear();
         assert!(check_manifest(&nameless).is_err());

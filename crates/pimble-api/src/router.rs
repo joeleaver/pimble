@@ -279,21 +279,6 @@ impl Backend for Router {
         }
     }
 
-    async fn fetch(&self, store: StoreId, nodes: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
-        let got = self.of(store).fetch(store, nodes).await?;
-        Ok(got.into_iter().map(|n| self.while_away(store, n)).collect())
-    }
-
-    async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
-        match self.of(store).children(store, node).await {
-            Ok((at, nodes)) => Ok((at, nodes.into_iter().map(|n| self.while_away(at, n)).collect())),
-            // A store never opened here, whose owner is away: its placeholder
-            // root is an empty folder, and nothing has gone wrong.
-            Err(e) if !e.is_refusal() && self.away_root(store, node).is_some() => Ok((store, Vec::new())),
-            Err(e) => Err(e),
-        }
-    }
-
     async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
         match self.of(store).entries(store, nodes.clone(), include_deleted).await {
             Ok(got) => Ok(self.entries_while_away(got)),
@@ -311,9 +296,8 @@ impl Backend for Router {
     async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
         match self.of(store).child_entries(store, node).await {
             Ok(got) => Ok(self.entries_while_away(got)),
-            // As `children`: the placeholder root of a store never opened
-            // here, whose owner is away, lists nothing, and nothing has gone
-            // wrong.
+            // The placeholder root of a store never opened here, whose owner
+            // is away, is an empty folder, and nothing has gone wrong.
             Err(e) if !e.is_refusal() && self.away_root(store, node).is_some() => Ok(placeholder_entries(store, Vec::new())),
             Err(e) => Err(e),
         }

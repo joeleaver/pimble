@@ -99,6 +99,42 @@ async fn resubscribe_reconciles_cached_documents() {
     let _ = { s }.server.stop().await;
 }
 
+/// A change heard while a document is being fetched whole, made after the
+/// server read it, is merged into the copy that is cached: the next read
+/// has it, without anything else syncing the document.
+#[tokio::test]
+async fn a_change_heard_during_a_fetch_reaches_the_cached_document() {
+    let s = stack().await;
+    let (store, root) = s.service.create_store(s.dir.path().join("work.pimble"), "Work").await.unwrap();
+    let note = s.service.create_node(store, Some(root), "document", "Note").await.unwrap();
+    s.service.edit_node(store, note, "elsewhere", |doc, _| doc.append_markdown("First").map(drop)).await.unwrap();
+    let client = pimble_client::PimbleClient::connect(&s.url).await.unwrap();
+    let (backend, counts) = crate::common::counting(client);
+    let api = pimble_api::Pimble::new(backend, "test:held");
+    let addr = Addr::new(store, note);
+    api.hold_store(store).await.unwrap();
+    api.listen();
+
+    let (fetched, go) = counts.hold_next_fetch();
+    let read = api.doc(addr);
+    let meanwhile = async {
+        fetched.await.expect("the fetch is answered");
+        // Written after the server answered the fetch, and heard before the
+        // fetched copy is cached.
+        s.service.edit_node(store, note, "elsewhere", |doc, _| doc.append_markdown("Written during the fetch").map(drop)).await.unwrap();
+        heard(&api, note).await;
+        go.send(()).unwrap();
+    };
+    let (first, ()) = futures::join!(read, meanwhile);
+    assert!(first.unwrap().markdown().unwrap().contains("Written during the fetch"), "the read that fetched has it");
+    assert_eq!(api.footprint(store).documents, 1);
+    let fetches = counts.fetches();
+    let again = api.doc(addr).await.unwrap().markdown().unwrap();
+    assert!(again.contains("First") && again.contains("Written during the fetch"), "{again}");
+    assert_eq!(counts.fetches(), fetches, "read from the cache");
+    let _ = { s }.server.stop().await;
+}
+
 /// A store held whole keeps its tombstones across a resubscribe: the
 /// refresh is `allEntries`, which answers them, and they are not live
 /// children.

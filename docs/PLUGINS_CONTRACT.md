@@ -409,10 +409,10 @@ first plugin.
    refuses a reader's write the same way. **Capabilities:** `ApiReply::Stores` carries
    each listed store's capabilities as the host's backend says them (optional JSON, so
    no ABI bump), and the SDK's `GuestBackend::capabilities` answers from the last
-   listing (a server's before one), so an encrypted store reads as one; never
-   `local_documents`, which is about holding documents in one's own process: the guest
-   is another, so its `Pimble` keeps its own copies, which `plan` and a sortable list's
-   synchronous drop judge read. **An encrypted store's change stream:** the app's own
+   listing (a server's before one), so an encrypted store reads as one. The guest is
+   another process, so its `Pimble` keeps its own entries and documents, which `plan` and
+   a sortable list's synchronous drop judge read (`local_documents`, a backend holding
+   documents in the caller's own process, was removed in ABI 8). **An encrypted store's change stream:** the app's own
    `Pimble` holds nothing of an encrypted store and so never subscribed; a plugin's does,
    so `VaultBackend::subscribe` is now `VaultClient::watch`: every update the vault
    merges (a peer's, a catch-up) or writes (the app's commands, a plugin's, repair) is
@@ -530,6 +530,19 @@ first plugin.
    kanban's icon; opening Done shows that one column (its 8 cards, no lane or "+ Add
    column"), with the column icon in the pane's strip; it comes back the same after a
    restart; a card under it still opens as text.
+   **ABI 8** (2026-12-09, docs/STRUCTURE_INDEX_CONTRACT.md wave 5): a plugin's `Pimble`
+   holds entries, as the app's does, so the calls that read whole documents per row
+   (`ApiCall::Fetch`, `ApiCall::Children`, and `ApiReply::Children`) are gone, and
+   `ApiCall::Entries { store, nodes, include_deleted }`, `ChildEntries { store, node }`,
+   `AllEntries { store }` (each answered `ApiReply::Entries`) and `MatchNodes { request }`
+   (answered `ApiReply::Matched`) take their place. Each is judged by the plugin's
+   approval as the others are: a read of every store it names (a match, each of its
+   places); children read through a mount into a store not approved are refused, and a
+   match's hits and scanned stores are cut to the approved ones. `ChangeWire` carries
+   the change's `entry` and `at`, which keep the guest's entries current. Every plugin is
+   built again for ABI 8 and ships, signed by the Release workflow, with the release that
+   brings it; one built for 7 is refused at load with the usual sentence and replaced by
+   the library's (section 7).
 
 ## 5. How it is checked
 

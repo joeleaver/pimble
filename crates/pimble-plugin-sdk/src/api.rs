@@ -1,7 +1,7 @@
 //! The Pimble API in a plugin (docs/PLUGINS_CONTRACT.md section 3.4, wave 2):
 //! [`GuestBackend`] is a `pimble_api::Backend` whose every method is a call to the
 //! host, so a plugin runs `pimble_api::Pimble` over it and uses the API exactly as
-//! the app does: held documents, the one write, `plan`, `metanode_source`, the
+//! the app does: held entries and documents, the one write, `plan`, `metanode_source`, the
 //! change stream.
 //!
 //! Each call goes out as an [`ApiCall`] under a call id the guest picks
@@ -22,10 +22,10 @@ use async_trait::async_trait;
 use futures::channel::{mpsc, oneshot};
 use futures::Stream;
 use pimble_api::backend::{ChangeStream, SyncedDoc};
-use pimble_api::{ApiError, Backend, MaybeSend, MaybeSync, Moved, NodeInit, StoreCapabilities, StoreChange};
+use pimble_api::{ApiError, Backend, Entries, MaybeSend, MaybeSync, Moved, NodeInit, StoreCapabilities, StoreChange};
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
 use pimble_plugin_abi::api::{encode_json, ApiCall, ApiReply, Bytes, Resolution};
-use pimble_rpc::{PresenceFrame, SearchResultItem, StorePeople};
+use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople};
 
 /// How a guest's API calls reach the host. In a plugin this is the
 /// `pimble_api_call` and `pimble_api_cancel` imports; a test answers them itself.
@@ -213,12 +213,20 @@ impl Backend for GuestBackend {
         expect!(self.0.ask(ApiCall::FetchOne { store, node }).await?, ApiReply::Node { node } => node)
     }
 
-    async fn fetch(&self, store: StoreId, nodes: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
-        expect!(self.0.ask(ApiCall::Fetch { store, nodes }).await?, ApiReply::Nodes { nodes } => nodes)
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
+        expect!(self.0.ask(ApiCall::Entries { store, nodes, include_deleted }).await?, ApiReply::Entries { entries } => entries.into())
     }
 
-    async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
-        expect!(self.0.ask(ApiCall::Children { store, node }).await?, ApiReply::Children { store, nodes } => (store, nodes))
+    async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
+        expect!(self.0.ask(ApiCall::ChildEntries { store, node }).await?, ApiReply::Entries { entries } => entries.into())
+    }
+
+    async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
+        expect!(self.0.ask(ApiCall::AllEntries { store }).await?, ApiReply::Entries { entries } => entries.into())
+    }
+
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
+        expect!(self.0.ask(ApiCall::MatchNodes { request }).await?, ApiReply::Matched { matched } => matched)
     }
 
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {
@@ -380,10 +388,10 @@ mod tests {
         bridge.resolve(Resolution { call: id, reply: ApiReply::Subscribed });
         let Poll::Ready(Ok(mut stream)) = making.as_mut().poll(&mut cx) else { panic!("made") };
         for _ in 0..2 {
-            let change = ChangeWire { store, kind: StoreChangeKind::MetadataUpdated { node_id: node }, source: None, update: Some(Bytes(vec![1])) };
+            let change = ChangeWire { store, kind: StoreChangeKind::MetadataUpdated { node_id: node }, source: None, update: Some(Bytes(vec![1])), entry: None, at: Some(pimble_core::EntryVersion { epoch: 1, seq: 9 }) };
             bridge.resolve(Resolution { call: id, reply: ApiReply::Change { change } });
         }
-        assert!(matches!(stream.poll_next_unpin(&mut cx), Poll::Ready(Some(StoreChange { update: Some(_), .. }))));
+        assert!(matches!(stream.poll_next_unpin(&mut cx), Poll::Ready(Some(StoreChange { update: Some(_), at: Some(pimble_core::EntryVersion { seq: 9, .. }), .. }))));
         assert!(matches!(stream.poll_next_unpin(&mut cx), Poll::Ready(Some(_))));
         assert!(stream.poll_next_unpin(&mut cx).is_pending());
         drop(stream);

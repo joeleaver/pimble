@@ -14,9 +14,9 @@
 //! An [`ApiCall`] names no client id: the host attributes every edit to the
 //! plugin (`client_id = "plugin:<id>"`), whatever the plugin would have said.
 
-use pimble_api::{Addr, ApiError, Moved, NodeInit, StoreChange};
-use pimble_core::{BlobId, BlobUrl, DeletedNode, LeftShare, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
-use pimble_rpc::{SearchResultItem, StoreChangeKind, StorePeople};
+use pimble_api::{Addr, ApiError, Entries, Moved, NodeInit, StoreChange};
+use pimble_core::{BlobId, BlobUrl, DeletedNode, EntryVersion, LeftShare, LinkResolution, MountRef, MountState, Node, NodeEntry, NodeId, Place, Store, StoreId};
+use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, SearchResultItem, StoreChangeKind, StorePeople};
 use serde::{Deserialize, Serialize};
 
 /// The prefix of the client id every edit a plugin makes carries, before the
@@ -59,8 +59,16 @@ impl From<Vec<u8>> for Bytes {
 pub enum ApiCall {
     ListStores,
     FetchOne { store: StoreId, node: NodeId },
-    Fetch { store: StoreId, nodes: Vec<NodeId> },
-    Children { store: StoreId, node: NodeId },
+    /// The named nodes as entries (`Backend::entries`).
+    Entries { store: StoreId, nodes: Vec<NodeId>, include_deleted: bool },
+    /// A node's live children as entries, through a mount to its source
+    /// (`Backend::child_entries`).
+    ChildEntries { store: StoreId, node: NodeId },
+    /// Every entry of a store, tombstones included (`Backend::all_entries`).
+    AllEntries { store: StoreId },
+    /// A query metanode's match where the stores live
+    /// (`Backend::match_nodes`).
+    MatchNodes { request: MatchNodesRequest },
     Sync { store: StoreId, have: Vec<(NodeId, Bytes)>, list_unknown: bool },
     Apply { store: StoreId, node: NodeId, update: Bytes },
     CreateNode { store: StoreId, parent: NodeId, init: Init, place: Place },
@@ -103,9 +111,11 @@ impl ApiCall {
         match self {
             ListStores | WhoAmI => Vec::new(),
             Search { stores, .. } => stores.iter().map(|s| (*s, Read)).collect(),
+            MatchNodes { request } => request.stores.iter().map(|p| (p.store_id, Read)).collect(),
             FetchOne { store, .. }
-            | Fetch { store, .. }
-            | Children { store, .. }
+            | Entries { store, .. }
+            | ChildEntries { store, .. }
+            | AllEntries { store }
             | Sync { store, .. }
             | ResolveLink { store, .. }
             | ListDeleted { store }
@@ -177,26 +187,53 @@ impl From<MovedWire> for Moved {
     }
 }
 
-/// One change to a store (`pimble_api::StoreChange`).
+/// One change to a store (`pimble_api::StoreChange`), with the node's entry
+/// after it and the point in the store's history it took, which the guest's
+/// own `Pimble` keeps its entries current by
+/// (docs/STRUCTURE_INDEX_CONTRACT.md section 6.2).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChangeWire {
     pub store: StoreId,
     pub kind: StoreChangeKind,
     pub source: Option<String>,
     pub update: Option<Bytes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<NodeEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<EntryVersion>,
 }
 
 impl From<StoreChange> for ChangeWire {
     fn from(c: StoreChange) -> Self {
-        ChangeWire { store: c.store, kind: c.kind, source: c.source, update: c.update.map(Bytes) }
+        ChangeWire { store: c.store, kind: c.kind, source: c.source, update: c.update.map(Bytes), entry: c.entry, at: c.at }
     }
 }
 
 impl From<ChangeWire> for StoreChange {
     fn from(c: ChangeWire) -> Self {
-        // ABI 7 carries no entries (docs/STRUCTURE_INDEX_CONTRACT.md section
-        // 7: they cross with ABI 8), so a plugin hears none.
-        StoreChange { store: c.store, kind: c.kind, source: c.source, update: c.update.map(|b| b.0), entry: None, at: None }
+        StoreChange { store: c.store, kind: c.kind, source: c.source, update: c.update.map(|b| b.0), entry: c.entry, at: c.at }
+    }
+}
+
+/// A listing of entries (`pimble_api::Entries`): the store they live in,
+/// its epoch, the counter the answer was read at, and the entries, judged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntriesWire {
+    pub store: StoreId,
+    pub epoch: u64,
+    pub as_of: EntryVersion,
+    pub entries: Vec<NodeEntry>,
+}
+
+impl From<Entries> for EntriesWire {
+    fn from(e: Entries) -> Self {
+        EntriesWire { store: e.store, epoch: e.epoch, as_of: e.as_of, entries: e.entries }
+    }
+}
+
+impl From<EntriesWire> for Entries {
+    fn from(e: EntriesWire) -> Self {
+        Entries { store: e.store, epoch: e.epoch, as_of: e.as_of, entries: e.entries }
     }
 }
 
@@ -277,9 +314,8 @@ impl From<ErrorWire> for ApiError {
 }
 
 /// What one store can do where the host reaches it
-/// (`pimble_api::StoreCapabilities`, less `local_documents`): the guest is
-/// another process, so whatever the host holds, the guest's own `Pimble` holds
-/// its own copy and keeps it current from the change stream.
+/// (`pimble_api::StoreCapabilities`): the guest's own `Pimble` holds its own
+/// entries and documents and keeps them current from the change stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     pub store: StoreId,
@@ -305,8 +341,7 @@ impl Capabilities {
         }
     }
 
-    /// As the guest's backend answers them: never `local_documents`, which is
-    /// about holding documents in the guest's own process.
+    /// As the guest's backend answers them.
     pub fn for_guest(&self) -> pimble_api::StoreCapabilities {
         pimble_api::StoreCapabilities {
             encrypted: self.encrypted,
@@ -315,7 +350,6 @@ impl Capabilities {
             sync_links: self.sync_links,
             semantic_search: self.semantic_search,
             index_rebuild: self.index_rebuild,
-            local_documents: false,
         }
     }
 }
@@ -337,7 +371,8 @@ pub enum ApiReply {
     },
     Node { node: Node },
     Nodes { nodes: Vec<Node> },
-    Children { store: StoreId, nodes: Vec<Node> },
+    Entries { entries: EntriesWire },
+    Matched { matched: MatchNodesResponse },
     Synced { docs: Vec<Synced>, unknown: Vec<NodeId> },
     Id { node: NodeId },
     Moved { moved: MovedWire },
@@ -392,6 +427,28 @@ mod tests {
         (StoreId::new(), NodeId::new())
     }
 
+    fn match_request(store: StoreId, node: NodeId) -> MatchNodesRequest {
+        MatchNodesRequest {
+            stores: vec![pimble_rpc::MatchPlace { store_id: store, under: Some(node) }],
+            source: pimble_core::metanode::Source::default(),
+            skip: vec![(store, node)],
+            today: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
+        }
+    }
+
+    /// A match names every store it looks in, each read; a listing its one.
+    #[test]
+    fn entry_calls_read_their_stores() {
+        let (store, node) = ids();
+        let other = StoreId::new();
+        let mut request = match_request(store, node);
+        request.stores.push(pimble_rpc::MatchPlace { store_id: other, under: None });
+        assert_eq!(ApiCall::MatchNodes { request }.stores(), vec![(store, Reach::Read), (other, Reach::Read)]);
+        assert_eq!(ApiCall::ChildEntries { store, node }.stores(), vec![(store, Reach::Read)]);
+        assert_eq!(ApiCall::AllEntries { store }.stores(), vec![(store, Reach::Read)]);
+        assert_eq!(ApiCall::Entries { store, nodes: vec![node], include_deleted: false }.stores(), vec![(store, Reach::Read)]);
+    }
+
     #[test]
     fn calls_round_trip_with_their_bytes() {
         let (store, node) = ids();
@@ -407,6 +464,10 @@ mod tests {
             },
             ApiCall::MoveNodes { store, nodes: vec![node], parent: node, place: Place::First },
             ApiCall::Subscribe { store },
+            ApiCall::Entries { store, nodes: vec![node], include_deleted: true },
+            ApiCall::ChildEntries { store, node },
+            ApiCall::AllEntries { store },
+            ApiCall::MatchNodes { request: match_request(store, node) },
         ];
         for call in calls {
             assert_eq!(decode_json::<ApiCall>(&encode_json(&call)).unwrap(), call);
@@ -424,22 +485,47 @@ mod tests {
         node.metadata.set_icon(Some("star".into()));
         node.content = vec![9, 8, 7];
         node.access = StoreAccess::Read;
-        let reply = ApiReply::Children { store, nodes: vec![node.clone()] };
-        let ApiReply::Children { nodes, .. } = decode_json::<ApiReply>(&encode_json(&reply)).unwrap() else { panic!() };
+        let reply = ApiReply::Nodes { nodes: vec![node.clone()] };
+        let ApiReply::Nodes { nodes } = decode_json::<ApiReply>(&encode_json(&reply)).unwrap() else { panic!() };
         assert_eq!(nodes[0].content, node.content);
         assert_eq!(nodes[0].access, StoreAccess::Read);
         assert_eq!(nodes[0].metadata.icon(), Some("star"));
+
+        // Entries keep their judgement, version and what their data keeps.
+        let mut entry = node.entry();
+        entry.version = EntryVersion { epoch: 4, seq: 17 };
+        entry.first_line = "First line".into();
+        let listing = Entries { store, epoch: 4, as_of: EntryVersion { epoch: 4, seq: 20 }, entries: vec![entry.clone()] };
+        let reply = ApiReply::Entries { entries: listing.into() };
+        let ApiReply::Entries { entries } = decode_json::<ApiReply>(&encode_json(&reply)).unwrap() else { panic!() };
+        let back: Entries = entries.into();
+        assert_eq!((back.store, back.epoch, back.as_of.seq), (store, 4, 20));
+        let json = |e: &NodeEntry| serde_json::to_value(e).unwrap();
+        assert_eq!(back.entries.iter().map(json).collect::<Vec<_>>(), vec![json(&entry)]);
+        assert_eq!(back.entries[0].judged.map(|j| j.access), Some(StoreAccess::Read));
+
+        let matched = MatchNodesResponse {
+            hits: vec![pimble_rpc::MatchHit { store_id: store, entry: entry.clone(), key: pimble_crdt::matching::Key::Time(5) }],
+            scanned: vec![pimble_rpc::ScannedStore { store_id: store, epoch: 4, as_of: EntryVersion { epoch: 4, seq: 20 } }],
+        };
+        let ApiReply::Matched { matched: back } = decode_json::<ApiReply>(&encode_json(&ApiReply::Matched { matched })).unwrap() else { panic!() };
+        assert_eq!(json(&back.hits[0].entry), json(&entry));
+        assert_eq!(back.hits[0].store_id, store);
+        assert_eq!(back.scanned[0].as_of.seq, 20);
 
         let change = ChangeWire {
             store,
             kind: StoreChangeKind::NodeMoved { node_id: id, old_parent_id: id, new_parent_id: id },
             source: Some(plugin_client_id("hello-viewer")),
             update: Some(Bytes(vec![4, 5])),
+            entry: Some(entry.clone()),
+            at: Some(EntryVersion { epoch: 4, seq: 21 }),
         };
         let ApiReply::Change { change: back } = decode_json::<ApiReply>(&encode_json(&ApiReply::Change { change })).unwrap() else { panic!() };
         let back: StoreChange = back.into();
         assert_eq!(back.update, Some(vec![4, 5]));
         assert_eq!(back.source.as_deref(), Some("plugin:hello-viewer"));
+        assert_eq!((back.entry.as_ref().map(json), back.at.map(|a| a.seq)), (Some(json(&entry)), Some(21)));
 
         for e in [
             ApiError::ReadOnly,

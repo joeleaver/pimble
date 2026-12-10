@@ -18,9 +18,6 @@ impl Pimble {
 
     /// [`Pimble::node`], and whether its document was fetched just now.
     pub(super) async fn node_fetched(&self, addr: Addr) -> Result<(Node, bool), ApiError> {
-        if self.passes_through(addr.store) {
-            return Ok((self.backend.fetch_one(addr.store, addr.node).await?, true));
-        }
         self.ensure_live(addr.store).await?;
         let (fresh, cached, live) = {
             let mut held = self.held.lock().unwrap();
@@ -34,10 +31,7 @@ impl Pimble {
         let fetched = if cached {
             None
         } else {
-            let node = self.backend.fetch_one(addr.store, addr.node).await?;
-            let doc = NodeDoc::load(&node.content).map_err(ApiError::unreadable)?;
-            self.held.lock().unwrap().store_mut(addr.store).docs.insert(addr.node, doc);
-            Some(node)
+            Some(self.fetch_cached(addr).await?.0)
         };
         if !fresh {
             let ask = Ask::Nodes { ids: vec![addr.node], include_deleted: false };
@@ -76,9 +70,6 @@ impl Pimble {
     /// not held; a node that is deleted or out of reach is the server's
     /// error.
     pub(crate) async fn held_entry(&self, addr: Addr) -> Result<NodeEntry, ApiError> {
-        if self.passes_through(addr.store) {
-            return Ok(self.backend.fetch_one(addr.store, addr.node).await?.entry());
-        }
         self.ensure_live(addr.store).await?;
         {
             let held = self.held.lock().unwrap();
@@ -96,10 +87,8 @@ impl Pimble {
     /// A node's entry even when it is a tombstone (what "it was deleted"
     /// needs to say its title): asked of the server when not held.
     pub(crate) async fn any_entry(&self, addr: Addr) -> Option<NodeEntry> {
-        if !self.passes_through(addr.store) {
-            if let Some(entry) = self.held_any(addr) {
-                return Some(entry);
-            }
+        if let Some(entry) = self.held_any(addr) {
+            return Some(entry);
         }
         let ask = Ask::Nodes { ids: vec![addr.node], include_deleted: true };
         self.ask_entries(addr.store, ask).await.ok()?.entries.into_iter().find(|e| e.id == addr.node)
@@ -109,8 +98,8 @@ impl Pimble {
     /// kept current by its subscription, fetched into the cache when it is
     /// not there.
     pub async fn doc(&self, addr: Addr) -> Result<NodeDoc, ApiError> {
-        if !self.passes_through(addr.store) {
-            self.ensure_live(addr.store).await?;
+        self.ensure_live(addr.store).await?;
+        {
             let mut held = self.held.lock().unwrap();
             let h = held.store_mut(addr.store);
             if h.live() {
@@ -119,16 +108,7 @@ impl Pimble {
                 }
             }
         }
-        let node = self.backend.fetch_one(addr.store, addr.node).await?;
-        let doc = NodeDoc::load(&node.content).map_err(ApiError::unreadable)?;
-        if !self.passes_through(addr.store) {
-            let mut held = self.held.lock().unwrap();
-            let h = held.store_mut(addr.store);
-            if h.live() {
-                h.docs.insert(addr.node, NodeDoc::load(&node.content).map_err(ApiError::unreadable)?);
-            }
-        }
-        Ok(doc)
+        Ok(self.fetch_cached(addr).await?.1)
     }
 
     /// A node's children, through a mount to its source's: each with the
@@ -142,10 +122,6 @@ impl Pimble {
     /// live in (a mount's source store, for a mount, even when it has none
     /// yet), and their entries, in order.
     pub async fn listing(&self, addr: Addr) -> Result<(StoreId, Vec<NodeEntry>), ApiError> {
-        if self.passes_through(addr.store) {
-            let (store, nodes) = self.backend.children(addr.store, addr.node).await?;
-            return Ok((store, nodes.iter().map(Node::entry).collect()));
-        }
         let parent = self.held_entry(addr).await?;
         if parent.node_type == node_types::MOUNT && parent.mount_ref().is_some() {
             // The server resolves a mount (opening or replicating its
@@ -196,9 +172,6 @@ impl Pimble {
     /// is held whole, or as the server answers when it cannot be kept
     /// current here.
     pub(crate) async fn store_entries(&self, store: StoreId) -> Result<Vec<NodeEntry>, ApiError> {
-        if self.passes_through(store) {
-            return Ok(self.backend.all_entries(store).await?.entries);
-        }
         self.ensure_live(store).await?;
         {
             let held = self.held.lock().unwrap();
@@ -245,10 +218,7 @@ impl Pimble {
     /// mounts, each with its path of titles from the store's name. Entries
     /// only: no document is read.
     pub async fn walk(&self, store: &Store) -> Result<Vec<Walked>, ApiError> {
-        // A store whose backend holds its documents is read through it.
-        if !self.passes_through(store.id) {
-            self.hold_store(store.id).await?;
-        }
+        self.hold_store(store.id).await?;
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let tops = crate::names::store_tops(store);

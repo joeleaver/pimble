@@ -40,10 +40,13 @@ impl Backend for Fake {
     async fn fetch_one(&self, _: StoreId, _: NodeId) -> Result<Node, ApiError> {
         nothing()
     }
-    async fn fetch(&self, _: StoreId, _: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
+    async fn entries(&self, _: StoreId, _: Vec<NodeId>, _: bool) -> Result<Entries, ApiError> {
         nothing()
     }
-    async fn children(&self, _: StoreId, _: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
+    async fn child_entries(&self, _: StoreId, _: NodeId) -> Result<Entries, ApiError> {
+        nothing()
+    }
+    async fn all_entries(&self, _: StoreId) -> Result<Entries, ApiError> {
         nothing()
     }
     async fn sync(&self, _: StoreId, _: Vec<(NodeId, Vec<u8>)>, _: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {
@@ -141,7 +144,6 @@ const ENCRYPTED: StoreCapabilities = StoreCapabilities {
     sync_links: false,
     semantic_search: false,
     index_rebuild: false,
-    local_documents: true,
 };
 
 /// A plain backend (the default) and an encrypted one, with two stores
@@ -249,8 +251,6 @@ fn a_store_whose_owner_is_away_takes_only_what_is_on_screen() {
 
     // Not held anywhere: the placeholder root is an empty folder.
     let root = NodeId(v1.0);
-    let (at, children) = block_on(router.children(v1, root)).unwrap();
-    assert_eq!((at, children.len()), (v1, 0));
     let folder = block_on(router.fetch_one(v1, root)).unwrap();
     assert_eq!((folder.metadata.title.as_str(), folder.access), ("Recipes", StoreAccess::Read));
     assert!(block_on(router.list_deleted(v1)).unwrap().is_empty());

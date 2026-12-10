@@ -27,7 +27,7 @@ pub const MAX_MATCH_STORES: usize = 256;
 /// match) finds in `stores`, none of `skip`, sorted, each once, cut to its
 /// limit. A source that is not a match, or names a condition the server
 /// does not know, finds nothing and looks nowhere.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MatchNodesRequest {
     /// Where the match looks, as the client resolved the query's `within`;
     /// at most [`MAX_MATCH_STORES`].

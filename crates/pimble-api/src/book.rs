@@ -238,9 +238,7 @@ impl Pimble {
     /// any (`DataKinds::TABLES`), the document then read through the
     /// store's cache; empty when it keeps none or cannot be read.
     pub async fn sheets_at(&self, addr: Addr, entry: &pimble_core::NodeEntry) -> SheetsSnap {
-        // An entry handed through from a backend that holds its documents
-        // itself does not say what its data keeps.
-        if !entry.data_kinds.contains(pimble_core::DataKinds::TABLES) && !self.passes_through(addr.store) {
+        if !entry.data_kinds.contains(pimble_core::DataKinds::TABLES) {
             return SheetsSnap::default();
         }
         match self.doc(addr).await {

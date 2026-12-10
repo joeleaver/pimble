@@ -29,6 +29,7 @@ use crate::{Addr, ApiError};
 
 pub(crate) mod entries;
 pub use entries::Footprint;
+mod fetch;
 mod reading;
 mod search;
 mod subscriptions;
@@ -249,7 +250,6 @@ impl Pimble {
         E: Into<ApiError>,
         T: MaybeSend,
     {
-        let pass_through = self.passes_through(addr.store);
         let (node, fetched) = self.node_fetched(addr).await?;
         if let Some(refusal) = ApiError::of_access(node.access) {
             return Err(refusal);
@@ -260,9 +260,7 @@ impl Pimble {
         // The cached copy as brought up to date, or (a store not kept
         // current here, or a copy a read beside this one let go of) the
         // copy handed over just now.
-        let cached = if pass_through {
-            None
-        } else {
+        let cached = {
             let mut held = self.held.lock().unwrap();
             held.store_mut(addr.store).docs.get(addr.node).map(NodeDoc::save)
         };
@@ -290,9 +288,7 @@ impl Pimble {
         };
         if changed {
             self.backend.apply(addr.store, addr.node, delta.clone(), &self.client_id).await?;
-            if !pass_through {
-                self.held.lock().unwrap().store_mut(addr.store).merge_doc(addr.node, &delta);
-            }
+            self.held.lock().unwrap().store_mut(addr.store).hear_update(addr.node, &delta);
         }
         self.editors.keep(addr, editor);
         Ok(Edited { value, changed, caret: caret.filter(|_| changed), host: node.attached_to, delta: changed.then_some(delta) })
@@ -380,10 +376,10 @@ impl Pimble {
         let Some(d) = docs.into_iter().find(|d| d.node == addr.node) else {
             return Err(ApiError::node_not_found(addr.node));
         };
-        if !self.passes_through(addr.store) {
+        {
             let mut held = self.held.lock().unwrap();
             if let Some(h) = held.held.get_mut(&addr.store) {
-                h.merge_doc(addr.node, &d.diff);
+                h.hear_update(addr.node, &d.diff);
             }
         }
         Ok((d.diff, d.state_vector))
@@ -395,10 +391,10 @@ impl Pimble {
     /// is the view's (a locked editor makes no update) and the backend's.
     pub async fn apply(&self, addr: Addr, update: Vec<u8>) -> Result<(), ApiError> {
         self.backend.apply(addr.store, addr.node, update.clone(), &self.client_id).await?;
-        if !self.passes_through(addr.store) {
+        {
             let mut held = self.held.lock().unwrap();
             if let Some(h) = held.held.get_mut(&addr.store) {
-                h.merge_doc(addr.node, &update);
+                h.hear_update(addr.node, &update);
             }
         }
         Ok(())

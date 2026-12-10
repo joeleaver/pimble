@@ -5528,8 +5528,10 @@ name = "pimble-plugin-abi"
 version = "0.37.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "pimble-api",
  "pimble-core",
+ "pimble-crdt",
  "pimble-rpc",
  "postcard",
  "serde",

@@ -17,9 +17,12 @@ use crate::backend::{document_of, Entries, StoreChange};
 
 pub mod doc_cache;
 pub mod entries;
+pub mod fetching;
 
 use doc_cache::DocCache;
 use entries::{Covered, EntryState, Heard, Taken};
+use fetching::Fetching;
+use pimble_crdt::{CrdtError, NodeDoc};
 
 pub(crate) struct HeldStore {
     /// The entries held of the store, their judgements, and the session,
@@ -27,6 +30,9 @@ pub(crate) struct HeldStore {
     pub state: EntryState,
     /// The documents a caller read whole (`Pimble::node`, `doc`, `edit`).
     pub docs: DocCache,
+    /// The documents being fetched into `docs`, and what was heard of them
+    /// meanwhile.
+    pub fetching: Fetching,
     /// What the store's row says this principal may do in it: a node's
     /// access until the server judges that node.
     pub store_access: StoreAccess,
@@ -45,7 +51,7 @@ fn next_generation() -> u64 {
 
 impl HeldStore {
     fn new(store_access: StoreAccess) -> Self {
-        Self { state: EntryState::new(), docs: DocCache::new(), store_access, generation: next_generation() }
+        Self { state: EntryState::new(), docs: DocCache::new(), fetching: Fetching::default(), store_access, generation: next_generation() }
     }
 
     pub fn bump(&mut self) {
@@ -90,6 +96,50 @@ impl HeldStore {
     /// [`HeldStore::shown`] of a live node; `None` for a tombstone.
     pub fn live_entry(&self, id: NodeId) -> Option<NodeEntry> {
         self.shown(id).filter(NodeEntry::is_live)
+    }
+
+    /// An update heard of `id` on the store's current stream: merged into
+    /// its cached document, or kept for a fetch of it in flight
+    /// ([`Fetching`]).
+    pub fn hear_update(&mut self, id: NodeId, update: &[u8]) {
+        if self.docs.contains(id) {
+            self.merge_doc(id, update);
+        } else {
+            self.fetching.heard(id, update);
+        }
+    }
+
+    /// A fetch of `id`'s document begins: what is heard of it until
+    /// [`HeldStore::fetched`] is kept for it.
+    pub fn begin_fetch(&mut self, id: NodeId) {
+        self.fetching.begin(id);
+    }
+
+    /// A fetch of `id` begun in `session` ended with `doc` (or failed, with
+    /// none). What was heard meanwhile is merged into it, and it is cached
+    /// when the store is still live in that session: a fetch that spanned a
+    /// lost subscription may lack what nobody heard, so it is answered and
+    /// not kept. A document already cached by a fetch beside this one takes
+    /// this one's state too. Answers the document as cached (or as fetched,
+    /// when not cached).
+    pub fn fetched(&mut self, id: NodeId, session: Option<u64>, mut doc: Option<NodeDoc>) -> Result<Option<NodeDoc>, CrdtError> {
+        let merged = self.fetching.end(id, doc.as_mut());
+        let Some(doc) = doc else { return Ok(None) };
+        if !merged || session.is_none() || self.state.session() != session || !self.live() {
+            return Ok(Some(doc));
+        }
+        if let Some(cached) = self.docs.get_mut(id) {
+            if cached.apply_update(&doc.save()).is_ok() {
+                let copy = NodeDoc::load(&cached.save())?;
+                self.bump();
+                return Ok(Some(copy));
+            }
+            self.docs.remove(id);
+        }
+        let copy = NodeDoc::load(&doc.save())?;
+        self.docs.insert(id, doc);
+        self.bump();
+        Ok(Some(copy))
     }
 
     /// Merge an update into the cached document of `id`, answering whether
@@ -165,7 +215,7 @@ impl Held {
             Heard::Taken { rejudged, .. } => rejudged,
         };
         if let (Some(id), Some(update)) = (document_of(&change.kind), change.update.as_deref()) {
-            held.merge_doc(id, update);
+            held.hear_update(id, update);
         }
         held.bump();
         match &change.kind {

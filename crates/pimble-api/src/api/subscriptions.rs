@@ -110,9 +110,7 @@ impl Pimble {
     /// Hear `store`'s changes from now on, through [`Pimble::next_change`],
     /// and keep hearing them across a lost connection: a subscription that
     /// ends is made again. Answers why it could not be made now, if it
-    /// could not (it is made again at the next [`Pimble::rewatch`]). A store
-    /// whose backend holds its documents itself is not subscribed to here:
-    /// its backend says what changed in it.
+    /// could not (it is made again at the next [`Pimble::rewatch`]).
     pub async fn watch(&self, store: StoreId) -> Result<(), ApiError> {
         self.watched.lock().unwrap().insert(store);
         self.subscribe_now(store).await
@@ -138,12 +136,6 @@ impl Pimble {
         }
     }
 
-    /// Whether `store`'s backend holds its documents itself, so nothing of
-    /// it is held here ([`crate::StoreCapabilities::local_documents`]).
-    pub(crate) fn passes_through(&self, store: StoreId) -> bool {
-        self.backend.capabilities(store).local_documents
-    }
-
     /// Subscribe to `store` if what is held there is not kept current (the
     /// first read of it, or its subscription ended), and bring what is held
     /// up to date. A store that cannot be subscribed to is read afresh
@@ -158,9 +150,6 @@ impl Pimble {
     /// [`Pimble::ensure_live`], answering why a subscription could not be
     /// made.
     async fn subscribe_now(&self, store: StoreId) -> Result<(), ApiError> {
-        if self.passes_through(store) {
-            return Ok(());
-        }
         self.drain();
         if self.held.lock().unwrap().store_mut(store).live() {
             return Ok(());

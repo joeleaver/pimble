@@ -16,6 +16,9 @@ use pimble_api::rpc::RpcBackend;
 use pimble_api::{Change, Pimble};
 use pimble_client::PimbleClient;
 use pimble_core::plan::Refusal;
+use pimble_core::StoreId;
+use pimble_plugin_host::abi::api::{ApiCall, ApiReply};
+use pimble_plugin_host::bridge::execute;
 use pimble_plugin_host::{Approval, Approved};
 use rinch_core::dom::{DomContent, DomTree};
 use rinch_core::events::{dispatch_key_handler, EventHandlerId, KeyEventData};
@@ -119,4 +122,51 @@ fn a_plugin_without_an_approval_reads_nothing() {
     running.pump_until(&f, "the refusal", |r| r.text().contains("The Hello viewer plugin was not allowed to use that store."));
     assert!(!running.text().contains("Plan"));
     running.instance.unmount();
+}
+
+/// The entry calls of ABI 8 cross the bridge as the app's backend answers
+/// them, judged by the approval: a node's children, named entries, the whole
+/// store and a match in an approved store answer; a match that also names a
+/// store not approved is refused whole. No plugin build is needed.
+#[test]
+fn entry_calls_cross_the_bridge_within_the_approval() {
+    use pimble_core::metanode::{Condition, Source};
+    use pimble_rpc::{MatchNodesRequest, MatchPlace};
+
+    let f = fixture("hello");
+    let backend = RpcBackend::over(f.rt.block_on(PimbleClient::connect(&f.url)).unwrap());
+    let approval = Approval { stores: Approved::Only(vec![f.store]), write: false };
+    let run = |call: ApiCall| f.rt.block_on(execute(&backend, "hello-viewer", "Hello viewer", &approval, call));
+    let titles = |reply: ApiReply| match reply {
+        ApiReply::Entries { entries } => {
+            assert_eq!(entries.store, f.store);
+            entries.entries.into_iter().map(|e| e.metadata.title).collect::<Vec<_>>()
+        }
+        other => panic!("not entries: {other:?}"),
+    };
+
+    assert_eq!(titles(run(ApiCall::ChildEntries { store: f.store, node: f.board })), ["Plan", "Write it"]);
+    assert_eq!(titles(run(ApiCall::Entries { store: f.store, nodes: vec![f.plan], include_deleted: false })), ["Plan"]);
+    let all = titles(run(ApiCall::AllEntries { store: f.store }));
+    assert!(["Board", "Plan", "Write it"].iter().all(|t| all.iter().any(|a| a == t)), "{all:?}");
+
+    let request = |stores: Vec<StoreId>| MatchNodesRequest {
+        stores: stores.into_iter().map(|store_id| MatchPlace { store_id, under: None }).collect(),
+        source: Source::matching(vec![Condition::Type { node_type: "document".into() }]),
+        skip: Vec::new(),
+        today: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
+    };
+    match run(ApiCall::MatchNodes { request: request(vec![f.store]) }) {
+        ApiReply::Matched { matched } => {
+            let mut found: Vec<_> = matched.hits.iter().map(|h| h.entry.metadata.title.clone()).collect();
+            found.sort();
+            assert_eq!(found, ["Plan", "Write it"]);
+            assert!(matched.hits.iter().all(|h| h.store_id == f.store));
+        }
+        other => panic!("not a match: {other:?}"),
+    }
+    match run(ApiCall::MatchNodes { request: request(vec![f.store, StoreId::new()]) }) {
+        ApiReply::Error { error } => assert_eq!(pimble_api::ApiError::from(error).sentence(), "The Hello viewer plugin was not allowed to use that store."),
+        other => panic!("not refused: {other:?}"),
+    }
 }

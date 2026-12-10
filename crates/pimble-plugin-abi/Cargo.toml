@@ -24,3 +24,7 @@ pimble-rpc = { workspace = true }
 # A path, not the workspace entry: a member cannot turn off default features the
 # workspace entry leaves on.
 pimble-api = { path = "../pimble-api", default-features = false }
+
+[dev-dependencies]
+chrono = { workspace = true }
+pimble-crdt = { workspace = true }
