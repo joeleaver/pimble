@@ -68,6 +68,7 @@ impl AppStore {
             properties_width: Signal::new(crate::properties::DEFAULT_WIDTH),
             properties_adding_field: Signal::new(false),
             properties_context: Signal::new(None),
+            properties_text_tags: Signal::new(None),
             properties_references: Signal::new(None),
             dark_mode: Signal::new(true),
             board_tool: Signal::new(crate::boards::Tool::default()),

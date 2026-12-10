@@ -116,6 +116,7 @@ fn shown(store_id: StoreId, nodes: Vec<Node>, lists: Vec<(NodeId, Vec<Node>)>, g
 
 mod column_view;
 mod nodes;
+mod opening;
 mod replicas;
 mod sharing;
 mod theme_pane;

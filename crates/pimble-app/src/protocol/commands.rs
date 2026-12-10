@@ -190,6 +190,11 @@ pub enum BackendCommand {
     /// queries find it, the nodes whose text links to it, the table rows
     /// whose link columns choose it. Answers `ReferencesLoaded`.
     GetReferences { store_id: StoreId, node_id: NodeId },
+    /// How many places each tag is in a node's text, counted from its
+    /// document as the API holds it, for the Properties panel when no editor
+    /// of this window holds the node (docs/HASHTAGS_CONTRACT.md). Answers
+    /// `TextTagsCounted`.
+    CountTextTags { store_id: StoreId, node_id: NodeId },
 
     /// Parse picked files and write what they hold under `parent_id` (the
     /// store's root when `None`) as new nodes, through the same commands the

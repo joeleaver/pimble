@@ -12,6 +12,19 @@ pub struct ActiveEdit {
     pub node_id: NodeId,
 }
 
+/// The document a pane waits for (docs/STRUCTURE_INDEX_CONTRACT.md section
+/// 4.4): a row holds no content, so a pane opening a document asks for it
+/// (`GetNode`) and its view starts with the answer
+/// (`events::panes::open_in_panes`). `failed` is the sentence the pane shows
+/// when the answer was an error; it is asked again when it can succeed
+/// (`pane_view::opening::retry`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub store_id: StoreId,
+    pub node_id: NodeId,
+    pub failed: Option<String>,
+}
+
 /// What one pane slot holds (docs/SPLIT_VIEW_CONTRACT.md "The model"). The
 /// slot exists for the app's life whether or not the tiling shows it; a
 /// slot that is not shown holds nothing.
@@ -103,6 +116,9 @@ pub struct PaneState {
     /// document when it opens and as typing rests: what Properties says of
     /// a text tag. Empty while the editor holds none.
     pub text_tag_counts: Signal<Vec<(String, usize)>>,
+    /// The document the pane waits for, or could not open
+    /// (`pane_view::opening`).
+    pub opening: Signal<Option<Opening>>,
 }
 
 impl PaneState {
@@ -135,6 +151,7 @@ impl PaneState {
             theme: Signal::new(None),
             theme_ui: crate::app::ThemeUi::new(),
             beside: Signal::new(None),
+            opening: Signal::new(None),
         }
     }
 }
@@ -253,6 +270,7 @@ impl AppStore {
         crate::metanodes::stop(*self, pane);
         crate::app::stop_theme_editor(*self, pane);
         self.pane(pane).restore.set(None);
+        self.pane(pane).opening.set(None);
         if pane == self.focused() {
             self.node_title.set(String::new());
         }
@@ -278,6 +296,8 @@ impl AppStore {
                 .or_else(|| state.metanode.get())
                 .or_else(|| state.theme.get())
                 .map(|edit| (edit.store_id, edit.node_id))
+                // A document still on its way is the pane's all the same.
+                .or_else(|| state.opening.get().map(|o| (o.store_id, o.node_id)))
                 .or_else(|| state.restore.get());
             if let Some((store_id, node_id)) = held {
                 documents.push(crate::panes::SavedDocument { pane, store_id, node_id });

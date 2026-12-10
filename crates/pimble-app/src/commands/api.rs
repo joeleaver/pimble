@@ -217,6 +217,18 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             Some(BackendEvent::PropertiesLoaded { store_id, node_id, lives_in, store_tags })
         }
 
+        C::CountTextTags { store_id, node_id } => match api.node(Addr::new(store_id, node_id)).await {
+            Ok(node) => {
+                let counts = pimble_crdt::NodeDoc::load(&node.content).map(|doc| doc.text_tag_counts()).unwrap_or_default();
+                Some(BackendEvent::TextTagsCounted { store_id, node_id, counts })
+            }
+            // The panel shows a text tag in one place until it is known.
+            Err(e) => {
+                tracing::debug!("the text tags of {node_id} could not be counted: {}", error_message(&e));
+                None
+            }
+        },
+
         C::GetReferences { store_id, node_id } => {
             use crate::properties::{Mention, References, RowsMention};
             let addr = Addr::new(store_id, node_id);

@@ -71,7 +71,8 @@ pub(super) fn fetch(store: AppStore, n: NodeRef) {
 
 /// The backend answered with note `n` and its document: a note read (or
 /// asked for) takes it, merged into what is held (the answer may cross a
-/// peer's update).
+/// peer's update). The answer is the whole document, so when what is held
+/// cannot take it, the answer replaces it.
 pub(super) fn node_loaded(n: NodeRef, content: &[u8]) {
     let asked = FETCHING.with(|f| f.borrow_mut().remove(&n));
     if !asked && !is_read(&n) {
@@ -79,21 +80,17 @@ pub(super) fn node_loaded(n: NodeRef, content: &[u8]) {
     }
     DOCS.with(|d| {
         let mut d = d.borrow_mut();
-        let held = d.get(&n).map(|held| merged(held, content)).unwrap_or_else(|| content.to_vec());
+        let held = d.get(&n).and_then(|held| merged(held, content)).unwrap_or_else(|| content.to_vec());
         d.insert(n, held);
     });
 }
 
-/// `theirs` merged into the document `held`; `theirs` alone when `held`
-/// cannot be read.
-fn merged(held: &[u8], theirs: &[u8]) -> Vec<u8> {
-    match NodeDoc::load(held) {
-        Ok(mut doc) => match doc.apply_update(theirs) {
-            Ok(_) => doc.save(),
-            Err(_) => theirs.to_vec(),
-        },
-        Err(_) => theirs.to_vec(),
-    }
+/// `update` merged into the document `held`, or `None` when `held` cannot be
+/// read or the update does not apply to it.
+fn merged(held: &[u8], update: &[u8]) -> Option<Vec<u8>> {
+    let mut doc = NodeDoc::load(held).ok()?;
+    doc.apply_update(update).ok()?;
+    Some(doc.save())
 }
 
 /// How note `n` is read, asking for its resolution the first time.
@@ -213,14 +210,25 @@ pub(crate) fn holds(store_id: StoreId, node_id: NodeId) -> bool {
 }
 
 /// A peer's update of a node: a read note's document takes it (the sheets
-/// reading it recompute after, `apply_remote`).
-pub(crate) fn remote(store_id: StoreId, node_id: NodeId, bytes: &[u8]) {
+/// reading it recompute after, `apply_remote`). An update the held copy
+/// cannot take leaves the copy as it was, and the note is asked for again:
+/// the answer is the whole document.
+pub(crate) fn remote(store: AppStore, store_id: StoreId, node_id: NodeId, bytes: &[u8]) {
     let n = node_ref(store_id, node_id);
-    DOCS.with(|d| {
-        if let Some(held) = d.borrow_mut().get_mut(&n) {
-            *held = merged(held, bytes);
+    let took = DOCS.with(|d| {
+        let mut d = d.borrow_mut();
+        let held = d.get_mut(&n)?;
+        let next = merged(held, bytes);
+        let took = next.is_some();
+        if let Some(next) = next {
+            *held = next;
         }
+        Some(took)
     });
+    if took == Some(false) {
+        tracing::warn!("a peer's update of a note a sheet reads did not apply; it is asked for again");
+        fetch(store, n);
+    }
 }
 
 /// The connection came back (or `only` was heard again after a gap): every

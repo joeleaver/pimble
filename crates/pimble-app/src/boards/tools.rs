@@ -415,7 +415,7 @@ fn press_button(store: AppStore, pane: PaneId, px: f32, py: f32, button: Surface
     let scale = scale_of(pane);
     // A press on the board focuses its pane, as a press in an editor does.
     crate::pane_view::focus_pane(store, pane);
-    crate::editor::give_keyboard_to(store, pane);
+    crate::pane_view::give_keyboard_to(store, pane);
     // A press anywhere else ends the text being typed.
     end_text(store, pane);
     let ui = store.pane(pane).board_ui;

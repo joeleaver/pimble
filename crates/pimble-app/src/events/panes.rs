@@ -8,101 +8,119 @@ use pimble_core::{NodeEntry, NodeId, StoreId};
 use rinch::prelude::*;
 
 use crate::editor::start_editing;
+use crate::pane_view::opening::{self, Held};
 use crate::panes::PaneId;
-use crate::protocol::BackendCommand;
 use crate::state::{parse_tree_value, AppStore};
 
 /// Every pane opened on `node` (of `store_id`) shows it as what it is now.
 /// A pane whose view of it has to start takes the node's document from
 /// `content`, the backend's answer with it; without one (the pane is
-/// judged again from the node's entry) the node is asked for, and the
-/// answer starts the view.
+/// judged again from the node's entry) the pane waits for the node, asked
+/// for once however many panes wait (`pane_view::opening`), and the answer
+/// starts the view. A pane already showing the node keeps its session.
 pub(crate) fn open_in_panes(store: AppStore, store_id: StoreId, node: &NodeEntry, content: Option<&[u8]>) {
     let node_id = node.id;
-    let mut ask = false;
-    let mut content_bytes = || {
-        ask |= content.is_none();
-        content
-    };
     crate::metanodes::ask_for_parent(store, store_id, node);
     for pane in store.panes_showing(store_id, node_id) {
         if pane == store.focused() {
             store.node_title.set(store.display_label(store_id, node_id));
         }
-        // First load of the pane's document — start the editing/collab
-        // session. Guard against restarting an already-active session.
-        let state = store.pane(pane);
-        let already_editing = untracked(|| state.active_edit.get())
-            .map_or(false, |e| e.store_id == store_id && e.node_id == node_id);
-        let already_boarding = untracked(|| state.board.get())
-            .is_some_and(|b| b.store_id == store_id && b.node_id == node_id);
-        let already_sheeting = untracked(|| state.sheet.get())
-            .is_some_and(|b| b.store_id == store_id && b.node_id == node_id);
-        let already_discussing = untracked(|| state.discussion.get())
-            .is_some_and(|b| b.store_id == store_id && b.node_id == node_id);
-        // A metanode shows its outline (docs/METANODES_CONTRACT.md), and so
-        // does a node a child viewer shows (a kanban's column,
-        // docs/PLUGINS_CONTRACT.md ABI 7); one that stopped being either
-        // shows as its type again, below.
-        let already_metanode = untracked(|| state.metanode.get())
-            .is_some_and(|m| m.store_id == store_id && m.node_id == node_id);
-        if crate::metanodes::shows_as_metanode(store, store_id, node) {
-            if !already_metanode {
-                crate::metanodes::start(store, pane, store_id, node_id);
-            }
-            continue;
+        // The pane waited for this answer (or could not open the node).
+        let was_waiting = content.is_some() && opening::arrived(store, pane, store_id, node_id);
+        if open_in_pane(store, pane, store_id, node, content) {
+            crate::pane_view::view_started(store, pane);
+        } else if was_waiting && opening::held(store, pane, store_id, node_id) == Held::None {
+            // It shows nothing of its own (a folder): the text the pane
+            // kept while it waited goes.
+            opening::hide_views(store, pane);
         }
+    }
+}
+
+/// Pane `pane`, opened on `node`, shows it as what it is now: a view that is
+/// not up yet starts (from `content`, or once the node is asked for and its
+/// answer comes), one that stopped applying goes. Answers whether a view
+/// started.
+fn open_in_pane(store: AppStore, pane: PaneId, store_id: StoreId, node: &NodeEntry, content: Option<&[u8]>) -> bool {
+    use pimble_core::node_types::{BOARD, DISCUSSION, DOCUMENT, SHEET, THEME};
+    let node_id = node.id;
+    let state = store.pane(pane);
+    let holds = |edit: Option<crate::state::ActiveEdit>| edit.is_some_and(|e| e.store_id == store_id && e.node_id == node_id);
+    // A metanode shows its outline (docs/METANODES_CONTRACT.md), and so
+    // does a node a child viewer shows (a kanban's column,
+    // docs/PLUGINS_CONTRACT.md ABI 7); one that stopped being either
+    // shows as its type again, below.
+    let already_metanode = holds(untracked(|| state.metanode.get()));
+    if crate::metanodes::shows_as_metanode(store, store_id, node) {
         if already_metanode {
-            crate::metanodes::stop(store, pane);
+            return false;
         }
-        if node.node_type == pimble_core::node_types::DISCUSSION && !already_discussing {
-            if let Some(content) = content_bytes() {
-                // A discussion (docs/DISCUSSIONS_CONTRACT.md).
-                state.show_editor.set(false);
-                state.show_board.set(false);
-                state.show_sheet.set(false);
-                state.show_discussion.set(true);
-                crate::discussions::start(store, pane, store_id, node_id, content);
-            }
+        opening::cancel(store, pane);
+        crate::metanodes::start(store, pane, store_id, node_id);
+        return true;
+    }
+    if already_metanode {
+        crate::metanodes::stop(store, pane);
+    }
+    let already = match node.node_type.as_str() {
+        DOCUMENT => holds(untracked(|| state.active_edit.get())),
+        BOARD => holds(untracked(|| state.board.get())),
+        SHEET => holds(untracked(|| state.sheet.get())),
+        DISCUSSION => holds(untracked(|| state.discussion.get())),
+        THEME => holds(untracked(|| state.theme.get())),
+        _ => return false,
+    };
+    if already {
+        return false;
+    }
+    if node.node_type == THEME {
+        // A theme node opens in the theme editor (docs/THEMES_CONTRACT.md
+        // section 9): a link to one, or a pane's theme at start.
+        opening::cancel(store, pane);
+        crate::app::start_theme_editor(store, pane, store_id, node_id);
+        return true;
+    }
+    let Some(content) = content else {
+        // Its document is asked for; the answer starts the view. A pane
+        // waiting for it already has asked.
+        if opening::waiting(store, pane) != Some((store_id, node_id)) {
+            opening::wait_for(store, pane, store_id, node_id);
         }
-        if node.node_type == pimble_core::node_types::SHEET && !already_sheeting {
-            if let Some(content) = content_bytes() {
-                // A sheet node (docs/SHEETS_CONTRACT.md section 1).
-                state.show_editor.set(false);
-                state.show_board.set(false);
-                state.show_sheet.set(true);
-                crate::sheets::start(store, pane, store_id, node_id, content);
-            }
+        return false;
+    };
+    // Whatever else the pane held goes: a theme or a sheet (the starts below
+    // let go of text, canvases and discussions themselves).
+    crate::app::stop_theme_editor(store, pane);
+    match node.node_type.as_str() {
+        DISCUSSION => {
+            // A discussion (docs/DISCUSSIONS_CONTRACT.md).
+            opening::hide_views(store, pane);
+            state.show_discussion.set(true);
+            crate::discussions::start(store, pane, store_id, node_id, content);
         }
-        if node.node_type == pimble_core::node_types::BOARD && !already_boarding {
-            if let Some(content) = content_bytes() {
-                // A board node (docs/IMAGE_MARKUP_CONTRACT.md): the pane
-                // shows its board, its editor hidden.
-                state.show_editor.set(false);
-                state.show_board.set(true);
-                crate::boards::start(store, pane, store_id, node_id, content);
-            }
+        SHEET => {
+            // A sheet node (docs/SHEETS_CONTRACT.md section 1).
+            opening::hide_views(store, pane);
+            state.show_sheet.set(true);
+            crate::sheets::start(store, pane, store_id, node_id, content);
         }
-        let already_theming = untracked(|| state.theme.get())
-            .is_some_and(|t| t.store_id == store_id && t.node_id == node_id);
-        if node.node_type == pimble_core::node_types::THEME && !already_theming {
-            // A theme node opens in the theme editor (docs/THEMES_CONTRACT.md
-            // section 9): a link to one, or a pane's theme at start.
-            crate::app::start_theme_editor(store, pane, store_id, node_id);
+        BOARD => {
+            // A board node (docs/IMAGE_MARKUP_CONTRACT.md): the pane shows
+            // its board, its editor hidden.
+            crate::sheets::stop(store, pane);
+            opening::hide_views(store, pane);
+            state.show_board.set(true);
+            crate::boards::start(store, pane, store_id, node_id, content);
         }
-        if node.node_type == pimble_core::node_types::DOCUMENT && !already_editing {
-            if let Some(content) = content_bytes() {
-                // The pane's document arrived (`open_node` asked for it, or
-                // could not tell this was a document: a search hit the tree
-                // had not loaded): show it with the session.
-                state.show_editor.set(true);
-                start_editing(store, pane, store_id, node_id, content);
-            }
+        _ => {
+            // The pane's document arrived: show it with the session.
+            crate::sheets::stop(store, pane);
+            opening::hide_views(store, pane);
+            state.show_editor.set(true);
+            start_editing(store, pane, store_id, node_id, content);
         }
     }
-    if ask {
-        store.send(BackendCommand::GetNode { store_id, node_id });
-    }
+    true
 }
 
 /// The nodes the panes hold that the window has, once each.

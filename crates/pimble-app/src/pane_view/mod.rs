@@ -16,10 +16,15 @@ use crate::state::AppStore;
 mod actions;
 mod divider;
 mod document;
+mod keyboard;
+pub(crate) mod opening;
 mod pane;
 
 pub(crate) use actions::{close_focused, focus_pane, open_beside, split_focused, split_pane};
 pub(crate) use document::{pane_document, pane_icon, pane_title};
+#[cfg(test)]
+pub(crate) use keyboard::take_given;
+pub(crate) use keyboard::{give_keyboard_to, keyboard_follows_focus, keyboard_not_owed, keyboard_when_shown, view_started};
 use document::{editor_read_only, pane_access};
 use divider::render_divider;
 use pane::render_pane;
@@ -79,15 +84,7 @@ pub(crate) fn render_panes(__scope: &mut RenderScope, store: AppStore, hints: &[
     let sheet_toolbar = crate::sheets::toolbar::render_sheet_toolbar(__scope, store);
     let canvas_toolbar = crate::boards::render_canvas_toolbar(__scope, store);
     let shows = move |which: crate::toolbar::Which| if crate::toolbar::which(store) == which { "" } else { "display: none;" };
-    // The keyboard follows the pane focus, however it moved (a press in the
-    // pane, a split, a close, the View menu): the focused pane's editor when
-    // it holds a document, no editor when it holds none. Only a change of the
-    // focus moves it, so opening a note from the tree leaves the keyboard on
-    // the tree.
-    let _ = rinch::Effect::new(move || {
-        let pane = store.focused_pane.get();
-        untracked(|| crate::editor::give_keyboard_to(store, pane));
-    });
+    keyboard_follows_focus(store);
     let slots: Vec<NodeHandle> = PaneId::ALL.into_iter().map(|pane| render_pane(__scope, store, pane, hints)).collect();
     let dividers: Vec<NodeHandle> = (0..MAX_PANES - 1).map(|index| render_divider(__scope, store, index)).collect();
     // The Properties panel (docs/PROPERTIES_CONTRACT.md), right of the

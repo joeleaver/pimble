@@ -25,6 +25,7 @@ mod fields;
 mod place;
 mod references;
 mod tags;
+pub(crate) use tags::TextTagCounts;
 mod theme;
 
 use std::cell::RefCell;

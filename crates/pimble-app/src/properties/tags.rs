@@ -7,6 +7,7 @@ use pimble_core::{NodeId, StoreId};
 use rinch::prelude::*;
 
 use super::{panel_context, panel_node, panel_writable, shown};
+use crate::panes::PaneId;
 use crate::protocol::{BackendCommand, TagEdit};
 use crate::state::AppStore;
 
@@ -111,19 +112,76 @@ pub(crate) fn chips(tags: &[String], text_tags: &[String], counts: &[(String, us
 }
 
 /// The chips of `(s, n)` as this window has them, tracked: its tags from
-/// its entry, how often each is in the text from the focused pane's editor
-/// when that holds it.
+/// its entry, how often each is in the text from its document
+/// (`text_counts`).
 fn node_chips(store: AppStore, node: Option<(StoreId, NodeId)>) -> Vec<Chip> {
     let Some((s, n)) = node else { return Vec::new() };
     let Some(sig) = store.node_data.with(|map| map.get(&(s, n)).copied()) else { return Vec::new() };
-    let pane = store.pane(store.focused_pane.get());
-    let editing = pane.active_edit.get().is_some_and(|e| (e.store_id, e.node_id) == (s, n));
-    let counts = if editing { pane.text_tag_counts.get() } else { Vec::new() };
+    let counts = text_counts(store, s, n);
     sig.with(|node| chips(&node.metadata.tags, &node.metadata.text_tags, &counts))
+}
+
+/// How many places each tag is in the text of `(s, n)`, tracked: as an
+/// editor of this window holding its document counts them (as they are
+/// typed), and otherwise as the backend counted them from its document
+/// (`ask_counts`), whichever view holds it.
+fn text_counts(store: AppStore, s: StoreId, n: NodeId) -> Vec<(String, usize)> {
+    for pane in PaneId::ALL {
+        let state = store.pane(pane);
+        if state.active_edit.get().is_some_and(|e| (e.store_id, e.node_id) == (s, n)) {
+            return state.text_tag_counts.get();
+        }
+    }
+    store
+        .properties_text_tags
+        .with(|counted| counted.as_ref().filter(|(cs, cn, _)| (*cs, *cn) == (s, n)).map(|(_, _, counts)| counts.clone()))
+        .unwrap_or_default()
+}
+
+/// How many places each tag is in a node's text, as the backend counted
+/// them: the node, then each tag with its count.
+pub(crate) type TextTagCounts = (StoreId, NodeId, Vec<(String, usize)>);
+
+/// What `ask_counts` last asked: the node, its text tags and when it last
+/// changed.
+type CountsAsked = (StoreId, NodeId, Vec<String>, chrono::DateTime<chrono::Utc>);
+
+thread_local! {
+    static COUNTS_ASKED: std::cell::RefCell<Option<CountsAsked>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While the panel is open on a node with text tags that no editor of this
+/// window holds, ask the backend to count them (`CountTextTags`), and again
+/// whenever its text tags or its last change do. The effect lives as long as
+/// the app.
+fn ask_counts(store: AppStore) {
+    let _ = rinch::Effect::new(move || {
+        if !store.properties_open.get() {
+            COUNTS_ASKED.with(|a| *a.borrow_mut() = None);
+            return;
+        }
+        let Some((s, n)) = shown(store) else { return };
+        let mut edited = false;
+        for pane in PaneId::ALL {
+            edited |= store.pane(pane).active_edit.get().is_some_and(|e| (e.store_id, e.node_id) == (s, n));
+        }
+        let Some(sig) = store.node_data.with(|map| map.get(&(s, n)).copied()) else { return };
+        let (text_tags, modified_at) = sig.with(|node| (node.metadata.text_tags.clone(), node.metadata.modified_at));
+        if edited || text_tags.is_empty() {
+            return;
+        }
+        let asked = (s, n, text_tags, modified_at);
+        if COUNTS_ASKED.with(|a| a.borrow().as_ref() == Some(&asked)) {
+            return;
+        }
+        COUNTS_ASKED.with(|a| *a.borrow_mut() = Some(asked));
+        store.send(BackendCommand::CountTextTags { store_id: s, node_id: n });
+    });
 }
 
 /// The panel's "Tags" section.
 pub(super) fn render_tags(__scope: &mut RenderScope, store: AppStore) -> NodeHandle {
+    ask_counts(store);
     let node = move || panel_node(store);
     let writable = move || panel_writable(store);
     let context = move || panel_context(store);

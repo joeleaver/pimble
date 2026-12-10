@@ -84,6 +84,9 @@ pub(super) fn register_opened_store(store: AppStore, tree_state: UseTreeReturn, 
     crate::import::store_opened(store, store_id, roots.first().copied());
 
     restore_pane_documents(store, store_id);
+    // A document a pane could not open while its store was not open opens
+    // now.
+    crate::pane_view::opening::retry(store, Some(store_id), false);
 
     // Sync status (docs/SYNC_CONTRACT.md "B: app side"): a placeholder
     // unlinked/offline entry exists immediately so the store row's badge

@@ -168,12 +168,7 @@ pub(crate) fn on_key(store: AppStore, tree_state: UseTreeReturn, key: &TreeKey) 
             }
             keyboard_to_document(store, pane, cursor, 40);
         }
-        Action::OpenInSplit => {
-            let focused = store.focused();
-            if let Some(new) = crate::pane_view::split_pane(store, focused, crate::panes::Direction::Right) {
-                crate::app::open_node_in(store, tree_state, new, cursor);
-            }
-        }
+        Action::OpenInSplit => crate::app::open_in_split(store, tree_state, cursor),
         Action::Rename => {
             crate::app::start_rename(store, tree_state, &cursor);
         }
@@ -229,7 +224,7 @@ pub(crate) fn on_key(store: AppStore, tree_state: UseTreeReturn, key: &TreeKey) 
                 // Back to the one row the keyboard is on.
                 tree_state.controller.set_selection([cursor]);
             } else {
-                crate::editor::give_keyboard_to(store, store.focused());
+                crate::pane_view::give_keyboard_to(store, store.focused());
             }
         }
         Action::Page { down } => crate::tree_pages::page(store, tree_state, &cursor, down),
@@ -248,8 +243,10 @@ pub(crate) fn keyboard_to_document(store: AppStore, pane: crate::panes::PaneId, 
     if !showing {
         return;
     }
-    if untracked(|| state.show_editor.get()) {
-        crate::editor::give_keyboard_to(store, pane);
+    // A pane still waiting for its document shows the text it showed
+    // before, which is not where the keyboard is meant to go.
+    if untracked(|| state.show_editor.get()) && crate::pane_view::opening::waiting(store, pane).is_none() {
+        crate::pane_view::give_keyboard_to(store, pane);
     } else if tries > 0 {
         let _ = rinch::core::set_timeout(50, move || keyboard_to_document(store, pane, value, tries - 1));
     }

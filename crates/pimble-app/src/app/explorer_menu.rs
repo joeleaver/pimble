@@ -14,7 +14,6 @@ use super::deleted_modal::open_deleted_modal;
 use super::explorer::start_rename;
 use super::hosting::{open_host_modal, open_stop_relay_modal};
 use super::CAN_ADMINISTER_STORES;
-use super::navigation::open_node_in;
 use super::row_menu::{ExplorerMenu, RowKind};
 use super::rows::{copy_rows, rows_for_menu};
 use super::share_modal::open_share_modal;
@@ -183,12 +182,7 @@ pub(super) fn explorer_menu(
     // "Open in Split View" (docs/SPLIT_VIEW_CONTRACT.md decision 2): the
     // focused pane is split to the right and this document opens in the new
     // half. Off with four panes open.
-    let on_open_in_split = move || {
-        let focused = store.focused();
-        if let Some(new) = crate::pane_view::split_pane(store, focused, crate::panes::Direction::Right) {
-            open_node_in(store, tree_state, new, row());
-        }
-    };
+    let on_open_in_split = move || crate::app::open_in_split(store, tree_state, row());
     // New: one list, `crate::creating`, made in the row (a mount's source).
     let make = move |kind: &crate::creating::Kind| crate::creating::make_in_row(store, kind, &row());
 

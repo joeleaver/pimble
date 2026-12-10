@@ -94,10 +94,11 @@ pub(super) fn restore_resolved(store: AppStore, url: &PimbleUrl, resolution: &Li
             // Where the pane's history (crate::nav) starts this session.
             store.pane(pane).history.update(|h| h.visit(&value));
             store.select_in_pane(pane, Some(value));
+            // Asked for once for every pane that held it.
+            crate::pane_view::opening::wait_for(store, pane, url.store, url.node);
         }
     }
     if live {
-        store.send(BackendCommand::GetNode { store_id: url.store, node_id: url.node });
         // Where the focused pane's document is in the tree, which has not
         // been opened that far, unless this device remembers how the
         // store's rows were left (`views.rs`).

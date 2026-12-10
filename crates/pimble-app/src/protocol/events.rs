@@ -143,6 +143,9 @@ pub enum BackendEvent {
     /// first, each with the label its row shows (empty for a store's root,
     /// or when the chain could not be read), and the tags used in the store.
     PropertiesLoaded { store_id: StoreId, node_id: NodeId, lives_in: Vec<(NodeId, String)>, store_tags: Vec<String> },
+    /// Answer to `CountTextTags`: how many places each tag is in the node's
+    /// text.
+    TextTagsCounted { store_id: StoreId, node_id: NodeId, counts: Vec<(String, usize)> },
     /// Answer to `GetReferences`. A part that could not be read is empty,
     /// with `not_known` saying which and why ("What links to a node is not
     /// known here.").

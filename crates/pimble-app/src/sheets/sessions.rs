@@ -300,7 +300,7 @@ pub(crate) fn apply_reconcile(store: AppStore, store_id: StoreId, node_id: NodeI
 /// A peer's update of a node: applied in every pane holding it as a sheet.
 pub(crate) fn apply_remote(store: AppStore, store_id: StoreId, node_id: NodeId, bytes: &[u8]) {
     // A note a sheet reads: its cached copy, which formulas read, takes it.
-    reads::remote(store_id, node_id, bytes);
+    reads::remote(store, store_id, node_id, bytes);
     for slot in holders(store_id, node_id) {
         apply_to(store, slot, store_id, node_id, bytes);
     }

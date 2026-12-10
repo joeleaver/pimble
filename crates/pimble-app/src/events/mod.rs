@@ -165,6 +165,9 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
 
             BackendEvent::NodeNotLoaded { store_id, node_id, message } => {
                 crate::metanodes::parent_not_loaded(*store_id, *node_id);
+                // A pane waiting for it says so, and asks again when it can
+                // succeed (`pane_view::opening::retry`).
+                crate::pane_view::opening::failed(store, *store_id, *node_id, message);
                 connection::error(store, message);
             }
 
@@ -242,6 +245,9 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
                     store_tags: store_tags.clone(),
                 }));
             }
+            BackendEvent::TextTagsCounted { store_id, node_id, counts } => {
+                store.properties_text_tags.set(Some((*store_id, *node_id, counts.clone())));
+            }
             BackendEvent::ReferencesLoaded { store_id, node_id, references } => {
                 crate::properties::references_loaded(store, *store_id, *node_id, references.clone());
             }
@@ -286,6 +292,8 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
                 // one of its nodes reconciles. What the catch-up changed in
                 // the tree follows as `Shown`.
                 crate::doc_session::resynced(store, *store_id);
+                // A document a pane could not open may open now.
+                crate::pane_view::opening::retry(store, Some(*store_id), false);
                 // Anything may have changed while it was away, themes too.
                 crate::themes::relist(store, *store_id);
             }

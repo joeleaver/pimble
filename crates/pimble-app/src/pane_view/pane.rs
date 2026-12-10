@@ -52,8 +52,14 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
     // The editor's own switch follows the read-only judgement
     // (`editor::set_read_only`): locked, it refuses every local change while
     // remote ones keep landing, so a reader's keystroke changes nothing on
-    // screen. The effect lives as long as the app.
-    let _ = rinch::Effect::new(move || crate::editor::set_read_only(pane, editor_read_only(store, pane)));
+    // screen. A pane waiting for its document is locked too: the text it
+    // still shows is no longer the one it is opened on (`opening`). The
+    // effect lives as long as the app.
+    let _ = rinch::Effect::new(move || {
+        let waiting = super::opening::is_waiting(store, pane);
+        let read_only = editor_read_only(store, pane);
+        crate::editor::set_read_only(pane, waiting || read_only);
+    });
     // The people who can open the pane's note, for how its mentions look
     // (docs/NOTIFICATIONS_CONTRACT.md section 1). Lives as long as the app.
     let _ = rinch::Effect::new(move || crate::mentions::follow_members(store, pane));
@@ -208,7 +214,7 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
                 crate::discussions::pane_pressed();
                 focus_pane(store, pane);
                 if !PRESS_IN_VIEW.with(|p| p.replace(false)) {
-                    crate::editor::give_keyboard_to(store, pane);
+                    crate::pane_view::give_keyboard_to(store, pane);
                 }
             },
             onmouseup: move || {
@@ -335,18 +341,24 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
             {discussions_panel}
             {picture_controls}
             {presence_carets}
+            // Nothing shown: the empty state, or the sentence saying why the
+            // pane's document could not be opened. A pane waiting for its
+            // document shows neither.
             div {
                 class: "pimble-empty-state",
-                style: {move || if state.show_editor.get() || state.show_board.get() || state.show_sheet.get() || state.show_discussion.get() || state.show_metanode.get() || state.show_theme.get() { "display: none;" } else { "" }},
+                style: {move || if state.show_editor.get() || state.show_board.get() || state.show_sheet.get() || state.show_discussion.get() || state.show_metanode.get() || state.show_theme.get() || super::opening::is_waiting(store, pane) { "display: none;" } else { "" }},
                 div {
                     class: "pimble-empty-state__icon",
                     {empty_icon}
                 }
                 div {
                     class: "pimble-empty-state__text",
-                    "Select a document to start editing"
+                    {move || super::opening::failure(store, pane).unwrap_or_else(|| "Select a document to start editing".to_string())}
                 }
-                {hint_lines}
+                div {
+                    style: {move || if super::opening::failure(store, pane).is_some() { "display: none;" } else { "" }},
+                    {hint_lines}
+                }
             }
         }
     }

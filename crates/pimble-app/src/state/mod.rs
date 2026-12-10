@@ -56,7 +56,7 @@ pub use internal::hidden_count_text;
 pub use internal_rows::{internal_group, internal_group_value, is_internal_group, InternalGroup, INTERNAL_ROW};
 pub use mounts::{mount_is_dimmed, mount_label_suffix, mount_state_kind, MountInfo, MountStateKind, PendingMount};
 pub use nodes::SLOW_CHILDREN_MS;
-pub use pane_state::{ActiveEdit, PaneState};
+pub use pane_state::{ActiveEdit, Opening, PaneState};
 pub use pending::{
     set_last_drop_target_value, set_pending_create, take_last_drop_target_value, take_pending_create,
     take_pending_rename,
@@ -271,6 +271,10 @@ pub struct AppStoreData {
     pub properties_width: Signal<f32>,
     pub properties_adding_field: Signal<bool>,
     pub properties_context: Signal<Option<crate::properties::Context>>,
+    /// How many places each tag is in the text of the node the panel shows,
+    /// as the backend last counted them (`CountTextTags`), for when no editor
+    /// of this window holds it.
+    pub properties_text_tags: Signal<Option<crate::properties::TextTagCounts>>,
     /// What points at the node the panel shows, as last answered
     /// (`BackendEvent::ReferencesLoaded`).
     pub properties_references: Signal<Option<(StoreId, NodeId, crate::properties::References)>>,

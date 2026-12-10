@@ -244,7 +244,8 @@ fn a_remembered_layout_opens_its_documents_when_their_store_does() {
     let sent: Vec<BackendCommand> = commands.try_iter().collect();
     assert_eq!(sent.iter().filter(|c| matches!(c, BackendCommand::GetNode { node_id: n, .. } if *n == kept)).count(), 1);
     assert!(!sent.iter().any(|c| matches!(c, BackendCommand::GetNode { node_id: n, .. } if *n == gone)));
-    assert_eq!(store.saved_panes().documents, Vec::new(), "nothing is open yet, and nothing is waiting");
+    let waiting: Vec<(PaneId, NodeId)> = store.saved_panes().documents.iter().map(|d| (d.pane, d.node_id)).collect();
+    assert_eq!(waiting, vec![(PaneId::ALL[0], kept), (PaneId::ALL[1], kept)], "the panes waiting for the note keep it in what is saved");
 }
 
 /// A link followed from a pane opens in that pane: the resolution names

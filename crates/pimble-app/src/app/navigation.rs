@@ -3,8 +3,8 @@
 use pimble_core::{NodeEntry, StoreId};
 use rinch::prelude::*;
 
-use crate::protocol::BackendCommand;
 use crate::editor::stop_editing;
+use crate::pane_view::opening::{self, Held};
 use crate::panes::PaneId;
 use crate::state::{parse_tree_value, AppStore};
 
@@ -29,6 +29,17 @@ pub(crate) fn open_node_in(store: AppStore, tree_state: UseTreeReturn, pane: Pan
     }
     store.pane(pane).history.update(|h| h.visit(&value));
     show_in_pane(store, tree_state, pane, value);
+}
+
+/// "Open in Split View": the focused pane is split to the right, the tree
+/// value opens in the new half, and the new half takes the keyboard once its
+/// view starts (docs/SPLIT_VIEW_CONTRACT.md decision 2).
+pub(crate) fn open_in_split(store: AppStore, tree_state: UseTreeReturn, value: String) {
+    let focused = store.focused();
+    if let Some(new) = crate::pane_view::split_pane(store, focused, crate::panes::Direction::Right) {
+        open_node_in(store, tree_state, new, value);
+        crate::pane_view::keyboard_when_shown(store, new);
+    }
 }
 
 /// The explorer's back (or forward) arrow: the focused pane steps through
@@ -102,9 +113,11 @@ fn show_in_pane(store: AppStore, tree_state: UseTreeReturn, pane: PaneId, value:
                     shows = judged;
                     (Some(label), Some((s_id, n_id)))
                 }
+                // A node the explorer has no row for (a search hit it has
+                // not loaded): what it is comes with its answer.
                 None => {
-                    store.send(BackendCommand::GetNode { store_id: s_id, node_id: n_id });
-                    (None, None)
+                    shows = Shows::Unknown;
+                    (None, Some((s_id, n_id)))
                 }
             }
         }
@@ -112,45 +125,73 @@ fn show_in_pane(store: AppStore, tree_state: UseTreeReturn, pane: PaneId, value:
         None => (None, None),
     };
 
-    // A view shows once its document is here (`open_in_panes`).
-    state.show_editor.set(false);
-    state.show_board.set(false);
-    state.show_sheet.set(false);
-    state.show_discussion.set(false);
-
     if let Some(title) = title_opt.filter(|_| focused) {
         store.node_title.set(title);
     }
+    store.editor_dirty.set(false);
+    // A new choice: a keyboard owed to what the pane was opened on before
+    // is not owed to this.
+    crate::pane_view::keyboard_not_owed(pane);
 
-    if shows == Shows::Theme {
-        if let Some((s_id, n_id)) = sel_ids {
+    let Some((s_id, n_id)) = sel_ids else {
+        let_go(store, pane);
+        return;
+    };
+    // The node the pane already shows stays as it is: its session goes on.
+    let held = opening::held(store, pane, s_id, n_id);
+    let keeps = match shows {
+        Shows::Theme => held == Held::Theme,
+        Shows::Metanode => held == Held::Metanode,
+        Shows::Document => held == Held::Document,
+        Shows::Unknown | Shows::Nothing => false,
+    };
+    if keeps {
+        opening::cancel(store, pane);
+        return;
+    }
+    match shows {
+        // These need no document: they start at once, and each lets go of
+        // whatever the pane held.
+        Shows::Theme => {
+            opening::cancel(store, pane);
             super::start_theme_editor(store, pane, s_id, n_id);
         }
-        store.editor_dirty.set(false);
-        return;
-    }
-    // Whatever theme the pane showed, it shows this instead.
-    super::stop_theme_editor(store, pane);
-
-    if shows == Shows::Metanode {
-        if let Some((s_id, n_id)) = sel_ids {
+        Shows::Metanode => {
+            opening::cancel(store, pane);
             crate::metanodes::start(store, pane, s_id, n_id);
         }
-        store.editor_dirty.set(false);
-        return;
+        Shows::Nothing => let_go(store, pane),
+        Shows::Document | Shows::Unknown => {
+            // The pane keeps showing the text it showed until the answer
+            // starts the new view, so choosing another note does not blank
+            // it. Its session ends now, as before, and its editor is locked
+            // while the pane waits (`pane.rs`): nothing typed or clicked in
+            // it reaches either document. Any other view goes at once (its
+            // controls write through their sessions).
+            let keep_text = untracked(|| {
+                let state = store.pane(pane);
+                let text = state.active_edit.get().is_some() || opening::waiting(store, pane).is_some();
+                state.show_editor.get() && text && !state.show_board.get()
+            });
+            let_go(store, pane);
+            if keep_text {
+                store.pane(pane).show_editor.set(true);
+            }
+            opening::wait_for(store, pane, s_id, n_id);
+        }
     }
-    // Whatever metanode the pane showed, it shows this instead.
-    crate::metanodes::stop(store, pane);
+}
 
-    // Whatever document the pane held, it lets go of it.
+/// Pane `pane` lets go of whatever it held and shows nothing.
+fn let_go(store: AppStore, pane: PaneId) {
+    opening::cancel(store, pane);
+    super::stop_theme_editor(store, pane);
+    crate::metanodes::stop(store, pane);
     stop_editing(store, pane);
     crate::boards::stop(store, pane);
     crate::sheets::stop(store, pane);
     crate::discussions::stop(store, pane);
-    if let (Shows::Document, Some((s_id, n_id))) = (shows, sel_ids) {
-        store.send(BackendCommand::GetNode { store_id: s_id, node_id: n_id });
-    }
-    store.editor_dirty.set(false);
+    opening::hide_views(store, pane);
 }
 
 /// What a pane shows for a node, judged from its entry.
@@ -165,6 +206,8 @@ enum Shows {
     /// Its document, in the view its type has: text, a canvas, a sheet or
     /// a discussion.
     Document,
+    /// Not known yet: the explorer has no row for it.
+    Unknown,
 }
 
 impl Shows {
