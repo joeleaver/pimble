@@ -330,6 +330,7 @@ impl StructureIndex {
 
     /// Whether the attachments held by host are exactly what the entries
     /// name ([`crate::Tree::check_index`]).
+    #[cfg(any(test, debug_assertions, feature = "index-check"))]
     pub(crate) fn attachments_agree(&self) -> bool {
         let mut derived: HashMap<NodeId, BTreeSet<NodeId>> = HashMap::new();
         for (&id, entry) in &self.entries {
