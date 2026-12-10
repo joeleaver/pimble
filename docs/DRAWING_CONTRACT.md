@@ -1920,9 +1920,16 @@ What held it, and the fixes:
 3. **Freed room stayed in glibc's heap.** A 15 MB document is encoded, decoded and copied a
    few times per call (the MCP's canvas tools now fetch it one time fewer per write and
    reuse the edit's own snapshot for presence and the answer), and glibc keeps the room:
-   `pimble-mcp` held 430 MB free for 77 MB live. Both binaries now call `malloc_trim` on a
-   timer (`pimble_server::memory`, every 5 s in `pimble-mcp`, every 10 s in the app; glibc
-   only).
+   `pimble-mcp` held 430 MB free for 77 MB live. The long-running binaries now call `malloc_trim` on a
+   timer (`pimble_server::memory`, every 5 s in `pimble-mcp`, every 10 s in the app and in
+   `pimble-cli server`; glibc only). Since 2026-12-10 they also set glibc's limits first
+   thing in `main` (`tune_allocator`): at most 8 arenas (the app made about 100) and a
+   fixed 1 MiB mmap threshold, so glibc no longer raises the threshold to the size of
+   each large block freed and keeps those blocks' room in the heap. With copies of three
+   real stores the app's footprint went from 466-541 MB idle and 610-655 MB after a search
+   load, an index rebuild and a two-photo note, to about 430 and 458 MB, with search and
+   typing as fast. Windows' heap has neither glibc's arenas made per contended thread nor
+   its sliding mmap threshold, so this is glibc only.
 4. **A seam bug found on the way**: tiny-skia's `draw_pixmap` of a picture lying far off a
    tile's left edge painted one column past its right edge, so two flattened tiles meeting
    inside a paint tile doubled that column; `render::draw_exact` now fills only the covered

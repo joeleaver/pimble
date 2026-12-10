@@ -90,13 +90,18 @@ fn attach_parent_console() {
 fn attach_parent_console() {}
 
 fn main() {
+    // Before any other thread exists: glibc ignores an arena limit set
+    // after a second thread has allocated (`pimble_server::memory`).
+    pimble_server::memory::tune_allocator();
+
     // The activation token the desktop started this program with (Wayland's
     // `XDG_ACTIVATION_TOKEN`, set by the click on a `pimble:` link): taken
     // before anything else runs, since taking it changes the environment, and
     // so that nothing this program starts inherits it. It goes with the link
     // to the Pimble already open, which comes to the front with it, or to
     // this program's own first window (rinch #2880).
-    // SAFETY: first thing in `main`; no other thread exists yet.
+    // SAFETY: first thing in `main` but the allocator's settings, which
+    // start no thread; no other thread exists yet.
     let activation_token = unsafe { rinch::prelude::take_launch_activation_token() };
 
     // Anything but a lone `pimble:` link may print (an install, the usage, an

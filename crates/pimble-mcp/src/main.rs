@@ -17,8 +17,15 @@ use std::sync::Arc;
 use pimble_mcp::{bridge, connection, http, tools};
 use rmcp::ServiceExt;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Before the runtime's threads exist: glibc ignores an arena limit set
+    // after a second thread has allocated (`pimble_server::memory`).
+    pimble_server::memory::tune_allocator();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("start the tokio runtime");
+    runtime.block_on(run());
+}
+
+async fn run() {
     pimble_server::local::set_host_kind("mcp");
     pimble_server::diagnostics::start("mcp");
     {
