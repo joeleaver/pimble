@@ -207,3 +207,28 @@ async fn match_on_server_equals_match_on_documents() {
         .unwrap();
     assert!(children.hits.is_empty() && children.scanned.is_empty());
 }
+
+/// `matchNodes` looks in at most `MAX_MATCH_STORES` places: one more is
+/// refused with a sentence that says how many it takes, and exactly that
+/// many is matched.
+#[tokio::test]
+async fn match_nodes_takes_a_bounded_list_of_places() {
+    let mut server = TempServer::isolated();
+    server.start().await.expect("server starts");
+    let client = PimbleClient::connect(format!("http://{}", server.addr())).await.expect("client connects");
+    let dir = tempfile::tempdir().unwrap();
+    let (store, root) = client.create_store(dir.path().join("home.pimble"), "Home").await.unwrap();
+    let found = node(&client, store, root, node_types::DOCUMENT, "Found", 1, &["waiting"], &[], "").await;
+    let source = matching(vec![tag("waiting")], Order::Title, false, 50);
+    let mut places: Vec<MatchPlace> = (1..pimble_rpc::MAX_MATCH_STORES).map(|_| MatchPlace { store_id: StoreId::new(), under: None }).collect();
+    places.push(MatchPlace { store_id: store, under: None });
+    let ask = |stores: Vec<MatchPlace>| MatchNodesRequest { stores, source: source.clone(), skip: Vec::new(), today: today() };
+
+    let answer = client.match_nodes(ask(places.clone())).await.expect("as many as it takes");
+    assert_eq!(answer.hits.iter().map(|h| h.entry.id).collect::<Vec<_>>(), vec![found]);
+
+    places.push(MatchPlace { store_id: store, under: None });
+    let refused = client.match_nodes(ask(places)).await.expect_err("one more is refused").to_string();
+    let want = format!("matchNodes takes at most {} places per request, got {}", pimble_rpc::MAX_MATCH_STORES, pimble_rpc::MAX_MATCH_STORES + 1);
+    assert!(refused.contains(&want), "{refused}");
+}

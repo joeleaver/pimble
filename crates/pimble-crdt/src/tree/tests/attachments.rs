@@ -25,6 +25,8 @@ fn an_attachment_edits_only_its_own_document_and_is_in_no_list() {
     assert!(tree.validate_tree().is_empty(), "an attachment is not detached: {:?}", tree.validate_tree());
     assert!(tree.repair(T2).unwrap().is_none(), "repair never places an attachment");
     assert_eq!(tree.attachment_counts(), HashMap::from([(host, 1)]));
+    assert_eq!((tree.attachment_count(host), tree.attachment_count(root), tree.attachment_count(d)), (1, 0, 0));
+    tree.check_index();
 }
 
 #[test]
@@ -52,10 +54,12 @@ fn a_deleted_host_hides_its_attachments_and_an_undelete_brings_them_back() {
     tree.remove_node(folder_id, T2).unwrap();
     assert!(tree.attachments_of(host).is_empty());
     assert!(tree.attachment_counts().is_empty());
+    assert_eq!(tree.attachment_count(host), 0, "a deleted host counts none");
     assert!(tree.has_node(d), "the attachment itself is not tombstoned");
     assert!(tree.repair(T3).unwrap().is_none(), "nor is it adopted by the root");
     tree.undelete_node(folder_id, T3).unwrap();
     assert_eq!(tree.attachments_of(host), vec![d]);
+    assert_eq!(tree.attachment_count(host), 1);
 }
 
 #[test]
@@ -67,6 +71,7 @@ fn an_attachment_is_deleted_and_put_back_without_a_list() {
     let edit = tree.remove_node(d, T2).unwrap();
     assert_eq!(edit.node_ids(), vec![d]);
     assert!(tree.attachments_of(host).is_empty());
+    assert_eq!(tree.attachment_count(host), 0, "a deleted attachment is not counted");
     let edit = tree.undelete_node(d, T3).unwrap();
     assert_eq!(edit.node_ids(), vec![d], "no list takes it back");
     assert_eq!(tree.attachments_of(host), vec![d]);

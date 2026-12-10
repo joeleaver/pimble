@@ -379,6 +379,7 @@ impl Tree {
             let rebuilt = Entry::of(doc, entry.version);
             assert!(entry.derives_the_same(&rebuilt), "the entry of {id} is stale:\n  held:    {entry:?}\n  rebuilt: {rebuilt:?}");
         }
+        assert!(self.index.attachments_agree(), "the attachments held by host are what the entries name");
     }
 
     // ── Reading ──────────────────────────────────────────────────────────

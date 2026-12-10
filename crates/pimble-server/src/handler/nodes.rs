@@ -88,7 +88,7 @@ impl RpcHandler {
         node.access = judge_access(&manager, &principal, &reach, request.store_id, node.id);
         node.attachments = manager
             .tree(request.store_id)
-            .map(|tree| tree.attachments_of(node.id).len() as u32)
+            .map(|tree| tree.attachment_count(node.id) as u32)
             .unwrap_or(0);
 
         Ok(GetNodeResponse { node })
@@ -264,10 +264,10 @@ impl RpcHandler {
         }
         // Each child is judged in the store it lives in: through a mount
         // that is the source store, which is where a write of it would go.
-        let counts = manager.tree(store_id).map(|tree| tree.attachment_counts()).unwrap_or_default();
+        let tree = manager.tree(store_id).ok();
         for child in &mut children {
             child.access = judge_access(&manager, &principal, &reach, store_id, child.id);
-            child.attachments = counts.get(&child.id).copied().unwrap_or(0) as u32;
+            child.attachments = tree.map_or(0, |tree| tree.attachment_count(child.id)) as u32;
         }
         let newly_opened = manager.opened_since();
         drop(manager);

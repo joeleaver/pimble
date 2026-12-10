@@ -96,6 +96,8 @@ async fn list_entries_ship_no_documents() {
     assert!(text.len() > 1_000_000);
     type_text(&client, store_id, big, "seed", &text).await;
     type_text(&client, store_id, small, "seed", "a line").await;
+    // A discussion on the small note: counted for it alone.
+    client.create_attachment(store_id, small, "discussion", "Topic", None, Default::default()).await.unwrap();
 
     let answer = client.list_entries(store_id, folder).await.unwrap();
     let wire = serde_json::to_vec(&answer).unwrap().len();
@@ -115,11 +117,33 @@ async fn list_entries_ship_no_documents() {
     assert!(answer.entries[0].first_line.starts_with("All work and no play"), "{}", answer.entries[0].first_line);
     assert!(answer.entries[0].first_line.len() < 200, "the first line is cut short");
     assert_eq!(answer.entries[1].first_line, "a line");
+    let counted: Vec<u32> = answer.entries.iter().map(|e| e.judged.as_ref().unwrap().attachments).collect();
+    assert_eq!(counted, vec![0, 1, 0], "each entry's own attachments");
 
     // The same entries by id, and nothing named that is not a node.
     let named = client.get_entries(store_id, vec![small, NodeId::new(), big], false).await.unwrap();
     assert_eq!(named.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![small, big]);
+    assert_eq!(named.entries[0].judged.as_ref().unwrap().attachments, 1);
     assert!(serde_json::to_vec(&named).unwrap().len() < 4 * 1024);
+}
+
+/// `getEntries` names at most `MAX_GET_ENTRIES` nodes: one more is refused
+/// with a sentence that says how many it takes, and exactly that many is
+/// answered.
+#[tokio::test]
+async fn get_entries_takes_a_bounded_list() {
+    let (_server, client) = start_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store_id, root) = store_in(&client, dir.path(), "Bounded").await;
+    let mut ids: Vec<NodeId> = (1..pimble_rpc::MAX_GET_ENTRIES).map(|_| NodeId::new()).collect();
+    ids.push(root);
+    let answer = client.get_entries(store_id, ids.clone(), false).await.expect("as many as it takes");
+    assert_eq!(answer.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![root]);
+
+    ids.push(NodeId::new());
+    let refused = client.get_entries(store_id, ids, false).await.expect_err("one more is refused").to_string();
+    let want = format!("getEntries takes at most {} nodes per request, got {}", pimble_rpc::MAX_GET_ENTRIES, pimble_rpc::MAX_GET_ENTRIES + 1);
+    assert!(refused.contains(&want), "{refused}");
 }
 
 #[tokio::test]

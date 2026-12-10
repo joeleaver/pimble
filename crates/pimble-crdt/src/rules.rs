@@ -190,8 +190,8 @@ impl Tree {
     /// editor joins it as it joined a content document; Pimble's roots ride
     /// along). `access` stays `Full`: a judgement whoever answers makes per
     /// caller, never a property of the stored node. `attachments` stays 0:
-    /// counting them walks every document, so a caller answering a list
-    /// counts them once for the list (`Tree::attachment_counts`). An error
+    /// what a caller answering with the node says of it, from
+    /// `Tree::attachment_count` (a deleted host hides them). An error
     /// for an id with no document, a tombstone, or a document whose `node`
     /// root has not arrived yet.
     pub fn node(&self, id: NodeId) -> Result<Node> {

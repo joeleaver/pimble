@@ -176,6 +176,39 @@ async fn judgement_inputs_take_a_seq_set_store_sync_relink() {
     remote.stop().await.unwrap();
 }
 
+/// `addRemoteStore` (`create_replica_from`): a new replica, unlinked until
+/// its link is written, is held `full` before and after, so the write takes
+/// no seq (and nobody could have subscribed to hear one). Every seq its
+/// counter took was a document arriving: the entries' versions are 1 to n
+/// with none missing, where a seq taken by the write would leave 1 unused.
+#[tokio::test]
+async fn judgement_inputs_take_a_seq_create_replica_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = stores_in(dir.path()).await;
+    let remote_dir = tempfile::tempdir().unwrap();
+    let (mut remote, remote_client) = device(remote_dir.path()).await;
+    remote_client.open_store(&s.owner).await.unwrap();
+    let held = tempfile::tempdir().unwrap();
+    let (mut server, client) = device(held.path()).await;
+
+    let endpoint = RemoteEndpoint { url: format!("ws://{}", remote.addr()).parse().unwrap(), auth: AuthMethod::None };
+    let added = client.add_remote_store(endpoint, s.store_id, None).await.expect("the replica is made and linked");
+    assert!(matches!(added.sync_state, pimble_core::SyncState::Synced { .. }), "{:?}", added.sync_state);
+    // Settled: the repair after a structural merge has had its turn.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let all = client.all_entries(s.store_id).await.unwrap();
+    assert_eq!(all.entries.len(), 3, "the root, the folder and the document");
+    assert!(all.entries.iter().all(|e| e.judged.as_ref().unwrap().access == StoreAccess::Full), "{:?}", all.entries);
+    let mut seqs: Vec<u64> = all.entries.iter().map(|e| e.version.seq).collect();
+    seqs.sort();
+    assert_eq!(seqs, (1..=3).collect::<Vec<_>>(), "each seq a document's arrival, none a judgement's");
+    assert_eq!(all.as_of.seq, 3);
+
+    server.stop().await.unwrap();
+    remote.stop().await.unwrap();
+}
+
 /// Each subscription's stream ends within a while of the store's close:
 /// `next` answers an error (the close, with its sentence) or nothing.
 async fn ended<T: serde::de::DeserializeOwned + std::fmt::Debug>(sub: &mut jsonrpsee::core::client::Subscription<T>, what: &str) {

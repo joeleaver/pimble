@@ -5,13 +5,11 @@
 //! judgements and the store's counter together, so its `as_of` names the one
 //! state it read (docs/STRUCTURE_INDEX_FRESHNESS.md); no document is encoded.
 
-use std::collections::HashMap;
-
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::{EntryVersion, Judgement, NodeEntry, NodeId, StoreId};
 use pimble_crdt::{Entry, Tree};
-use pimble_rpc::{AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, to_rpc_error};
+use pimble_rpc::{AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, MAX_GET_ENTRIES, to_rpc_error};
 use pimble_store::{StoreError, StoreManager};
 use tracing::debug;
 
@@ -36,14 +34,15 @@ pub(crate) fn announced_entry(id: NodeId, before: Option<&Entry>, after: Option<
 
 /// One answer's judgements: what `principal` may do with each entry of
 /// `store_id`, read from the same lock as the entries, and the counter they
-/// were read at.
+/// were read at. Each entry's attachments are counted for that entry alone
+/// (`Tree::attachment_count`), so an answer naming a few nodes of a large
+/// store reads only those.
 pub(super) struct Judge<'a> {
     manager: &'a StoreManager,
     pub(super) tree: &'a Tree,
     principal: &'a Principal,
     reach: Option<Reach>,
     store_id: StoreId,
-    attachments: HashMap<NodeId, usize>,
     pub(super) as_of: EntryVersion,
 }
 
@@ -56,7 +55,6 @@ impl<'a> Judge<'a> {
             principal,
             reach: Reach::of(manager, principal, store_id),
             store_id,
-            attachments: tree.attachment_counts(),
             as_of: tree.index().as_of(),
         })
     }
@@ -73,7 +71,7 @@ impl<'a> Judge<'a> {
         let mut entry = self.tree.entry(id)?.node_entry(id)?;
         entry.judged = Some(Judgement {
             access: judge_access(self.manager, self.principal, &self.reach, self.store_id, id),
-            attachments: self.attachments.get(&id).copied().unwrap_or(0) as u32,
+            attachments: self.tree.attachment_count(id) as u32,
             as_of: self.as_of,
         });
         Some(entry)
@@ -112,6 +110,9 @@ impl RpcHandler {
         authorize(&principal, request.store_id, Access::Read)?;
         self.reject_if_vault(request.store_id).await?;
         debug!("Getting {} entries from store {}", request.node_ids.len(), request.store_id);
+        if request.node_ids.len() > MAX_GET_ENTRIES {
+            return Err(to_rpc_error(format!("getEntries takes at most {MAX_GET_ENTRIES} nodes per request, got {}", request.node_ids.len())));
+        }
 
         let manager = self.store_manager.read().await;
         let judge = Judge::of(&manager, &principal, request.store_id)?;

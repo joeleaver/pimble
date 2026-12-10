@@ -13,7 +13,7 @@ use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::metanode::Query;
 use pimble_core::{NodeId, StoreId, StoreKind};
 use pimble_crdt::matching::{find_in_tree, rank, Hit, Matcher};
-use pimble_rpc::{MatchHit, MatchNodesRequest, MatchNodesResponse, ScannedStore};
+use pimble_rpc::{to_rpc_error, MatchHit, MatchNodesRequest, MatchNodesResponse, ScannedStore, MAX_MATCH_STORES};
 use tracing::debug;
 
 use crate::principal::{authorize, principal_of, scope_roots_of, Access};
@@ -24,6 +24,9 @@ use super::RpcHandler;
 impl RpcHandler {
     pub(super) async fn handle_match_nodes(&self, ext: &Extensions, request: MatchNodesRequest) -> Result<MatchNodesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
+        if request.stores.len() > MAX_MATCH_STORES {
+            return Err(to_rpc_error(format!("matchNodes takes at most {MAX_MATCH_STORES} places per request, got {}", request.stores.len())));
+        }
         let nothing = MatchNodesResponse { hits: Vec::new(), scanned: Vec::new() };
         let Query::Match { order, descending, .. } = &request.source.query else { return Ok(nothing) };
         let Some(matcher) = Matcher::of(&request.source.query, request.today) else { return Ok(nothing) };

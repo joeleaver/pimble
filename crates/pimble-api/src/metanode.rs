@@ -11,19 +11,19 @@
 //!
 //! A query metanode (docs/QUERY_METANODES_CONTRACT.md) is the exception:
 //! after its own children come the nodes its match finds, in the match's
-//! order, each marked `found`. They are found afresh from the held
-//! documents every time and never stored anywhere.
+//! order, each marked `found`. They are found afresh every time, by the
+//! server holding each store (`matchNodes`), and never stored anywhere.
 
 use std::collections::{HashMap, HashSet};
 
 use pimble_core::metanode::{leaves_metanode_warning, parse_node_ref, Condition, Metanode, Named, Query, Source, Within};
 use pimble_core::plan::{found_refusal, lives_in, MovePlan};
-use pimble_core::{node_types, Node, NodeId, Place, StoreId};
+use pimble_core::{Node, NodeId, Place, StoreId};
 use pimble_core::internal::internal_kind;
-use pimble_crdt::NodeDoc;
-use pimble_rpc::StoreChangeKind;
+use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, MatchPlace, StoreChangeKind, MAX_MATCH_STORES};
 
-use pimble_crdt::matching::{find_in_tree, rank, Hit, Matcher};
+use pimble_crdt::matching::Matcher;
+use crate::router::merge_hits;
 use crate::{label, Addr, Affected, ApiError, Change, Pimble, View};
 
 /// One node a source found.
@@ -260,12 +260,14 @@ impl Pimble {
             }
             _ => false,
         };
-        if let Some(matcher) = Matcher::of(&source.query, crate::book::SheetBook::local_today()) {
+        // A match the matcher would not run (not a match, or a condition it
+        // does not know) finds nothing and asks nobody.
+        if Matcher::of(&source.query, crate::book::SheetBook::local_today()).is_some() {
             // Never the metanode, what is above it, or its own children.
             let mut skip: HashSet<Addr> = entries.iter().map(|e| e.addr).collect();
             skip.insert(metanode);
             skip.extend(self.ancestors(metanode).await.unwrap_or_default());
-            let (found, stores) = self.find(metanode, &source, &matcher, &skip).await?;
+            let (found, stores) = self.find(metanode, &source, &skip).await?;
             scanned = stores;
             entries.extend(found);
             let names = self.names_in(metanode, &source).await;
@@ -274,84 +276,48 @@ impl Pimble {
         Ok(Forest { metanode, node, spec, source, entries, reason, lists, scanned, reads_content })
     }
 
-    /// What a match finds (docs/QUERY_METANODES_CONTRACT.md section 3): the
-    /// live nodes below the tops of each store it looks in (or below the
-    /// node it names), as held, that every condition holds for and `skip`
-    /// does not name, sorted and cut to the limit. A store's own nodes
-    /// only: a mount in it is judged as a node, and not entered. Answers the
-    /// stores looked in too.
-    async fn find(&self, metanode: Addr, source: &Source, matcher: &Matcher, skip: &HashSet<Addr>) -> Result<(Vec<ForestEntry>, Vec<StoreId>), ApiError> {
-        let Query::Match { within, order, descending, .. } = &source.query else { return Ok((Vec::new(), Vec::new())) };
-        let places: Vec<(StoreId, Option<NodeId>)> = match within {
-            None => vec![(metanode.store, None)],
-            Some(Within::Store(store)) => vec![(*store, None)],
-            Some(Within::Under(node)) => parse_node_ref(node).map(|(s, n)| vec![(s, Some(n))]).unwrap_or_default(),
-            Some(Within::Everywhere) => self.stores().await?.iter().map(|s| (s.id, None)).collect(),
+    /// What a match finds (docs/QUERY_METANODES_CONTRACT.md section 3),
+    /// evaluated where the stores live (`matchNodes`,
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 8): the live nodes below the
+    /// tops of each store it looks in (or below the node it names) that
+    /// every condition holds for and `skip` does not name, sorted and cut
+    /// to the limit, on the date the person sees. A store's own nodes only:
+    /// a mount in it is judged as a node, and not entered. Answers the
+    /// stores looked in too: one this principal may not read, not open, or
+    /// without structure where it is served is not.
+    async fn find(&self, metanode: Addr, source: &Source, skip: &HashSet<Addr>) -> Result<(Vec<ForestEntry>, Vec<StoreId>), ApiError> {
+        let Query::Match { within, .. } = &source.query else { return Ok((Vec::new(), Vec::new())) };
+        let places: Vec<MatchPlace> = match within {
+            None => vec![MatchPlace { store_id: metanode.store, under: None }],
+            Some(Within::Store(store)) => vec![MatchPlace { store_id: *store, under: None }],
+            Some(Within::Under(node)) => parse_node_ref(node).map(|(store_id, n)| vec![MatchPlace { store_id, under: Some(n) }]).unwrap_or_default(),
+            Some(Within::Everywhere) => self.stores().await?.iter().map(|s| MatchPlace { store_id: s.id, under: None }).collect(),
         };
-        let mut hits: Vec<Hit> = Vec::new();
-        // The nodes already read whole on the way, so they are not read again.
-        let mut read: HashMap<Addr, Node> = HashMap::new();
-        let mut scanned = Vec::new();
-        for (store, under) in places {
-            let tops = match under {
-                Some(node) => vec![node],
-                None => match self.store_row(store).await {
-                    Some(row) => row.shown_roots(),
-                    None => continue,
-                },
-            };
-            scanned.push(store);
-            if self.passes_through(store) {
-                // The backend holds these documents: walk them through it.
-                let mut stack: Vec<Addr> = tops.iter().map(|n| Addr::new(store, *n)).collect();
-                let mut seen = HashSet::new();
-                while let Some(at) = stack.pop() {
-                    if !seen.insert(at) {
-                        continue;
-                    }
-                    let Ok(children) = self.children(at).await else { continue };
-                    for (addr, child) in children {
-                        if addr.store != store {
-                            continue;
-                        }
-                        let doc = if child.content.is_empty() { self.doc(addr).await.ok() } else { NodeDoc::load(&child.content).ok() };
-                        let Some(doc) = doc else { continue };
-                        // As an entry holds them: the text's tags filled.
-                        let Ok(fields) = doc.fields() else { continue };
-                        if internal_kind(&fields.node_type).is_some() {
-                            continue;
-                        }
-                        if child.node_type != node_types::MOUNT {
-                            stack.push(addr);
-                        }
-                        if !skip.contains(&addr) && fields.deleted_at.is_none() && matcher.matches_fields(&fields, || Some(&doc)) {
-                            hits.push(Hit { store, node: addr.node, key: matcher.key(order, &fields), title: fields.title.trim().to_lowercase() });
-                            read.insert(addr, child);
-                        }
-                    }
-                }
-                continue;
-            }
-            if let Err(e) = self.hold_store(store).await {
-                tracing::debug!("a match could not look in store {store}: {e}");
-                continue;
-            }
-            let held = self.held.lock().unwrap();
-            let Some(h) = held.store(store) else { continue };
-            // Everything held here is the principal's to read.
-            hits.extend(find_in_tree(&h.tree, store, &tops, matcher, order, &|_| true, &|id| skip.contains(&Addr::new(store, id))));
+        let skip: Vec<(StoreId, NodeId)> = skip.iter().map(|a| (a.store, a.node)).collect();
+        let today = crate::book::SheetBook::local_today();
+        // As many requests as the places need, each within what one may
+        // name; several are merged as one answer would be ordered.
+        let mut answer = MatchNodesResponse { hits: Vec::new(), scanned: Vec::new() };
+        let parts = places.chunks(MAX_MATCH_STORES).count();
+        for stores in places.chunks(MAX_MATCH_STORES) {
+            let request = MatchNodesRequest { stores: stores.to_vec(), source: source.clone(), skip: skip.clone(), today };
+            let got = self.backend().match_nodes(request).await?;
+            answer.hits.extend(got.hits);
+            answer.scanned.extend(got.scanned);
         }
-        rank(&mut hits, *descending, source.limit());
-        let mut found = Vec::with_capacity(hits.len());
-        for hit in hits {
-            let addr = Addr::new(hit.store, hit.node);
-            let node = match read.remove(&addr) {
-                Some(node) => node,
-                None => match self.held_node(addr).await {
-                    Ok(node) => node,
-                    Err(_) => continue,
-                },
-            };
+        if parts > 1 {
+            merge_hits(&mut answer.hits, source);
+        }
+        let mut scanned: Vec<StoreId> = Vec::new();
+        for store in answer.scanned.iter().map(|s| s.store_id) {
+            if !scanned.contains(&store) {
+                scanned.push(store);
+            }
+        }
+        let mut found = Vec::with_capacity(answer.hits.len());
+        for hit in answer.hits {
+            let addr = Addr::new(hit.store_id, hit.entry.id);
+            let Ok(node) = self.held_node(addr).await else { continue };
             found.push(ForestEntry { addr, node, parent: None, children: Vec::new(), depth: 1, found: true });
         }
         Ok((found, scanned))

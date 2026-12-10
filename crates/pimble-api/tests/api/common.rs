@@ -12,7 +12,7 @@ use pimble_api::rpc::RpcBackend;
 use pimble_api::{ApiError, Backend, Change, Moved, NodeInit, Pimble};
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, Node, NodeId, Place, Store, StoreId};
-use pimble_rpc::{PresenceFrame, SearchResultItem};
+use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem};
 use pimble_server::{PimbleServer, ServerConfig};
 
 pub(crate) struct Stack {
@@ -131,6 +131,9 @@ impl Backend for Counting {
     }
     async fn search(&self, query: &str, stores: Vec<StoreId>, semantic: bool, limit: usize) -> Result<Vec<SearchResultItem>, ApiError> {
         self.inner.search(query, stores, semantic, limit).await
+    }
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
+        self.inner.match_nodes(request).await
     }
     async fn backlinks(&self, store: StoreId, node: NodeId) -> Result<Vec<NodeId>, ApiError> {
         self.inner.backlinks(store, node).await

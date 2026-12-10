@@ -32,6 +32,7 @@ mod helpers;
 mod relay_stub;
 
 mod cloud_outage;
+mod judgement;
 mod large;
 mod pictures;
 mod sharing;

@@ -17,13 +17,20 @@ pub struct MatchPlace {
     pub under: Option<NodeId>,
 }
 
+/// The most places one `matchNodes` request may name. Each is a walk of a
+/// store's structure under the server's read lock, so the server refuses
+/// more with a sentence saying so; a match that looks everywhere names one
+/// place per store it can reach.
+pub const MAX_MATCH_STORES: usize = 256;
+
 /// `matchNodes`: the nodes `source` (a metanode's source whose query is a
 /// match) finds in `stores`, none of `skip`, sorted, each once, cut to its
 /// limit. A source that is not a match, or names a condition the server
 /// does not know, finds nothing and looks nowhere.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchNodesRequest {
-    /// Where the match looks, as the client resolved the query's `within`.
+    /// Where the match looks, as the client resolved the query's `within`;
+    /// at most [`MAX_MATCH_STORES`].
     pub stores: Vec<MatchPlace>,
     /// Its query's conditions, order, direction and limit are what is read;
     /// `within` is the client's, already resolved into `stores`.
