@@ -7,7 +7,7 @@ use chrono::Utc;
 use pimble_core::{Node, NodeId};
 use pimble_crdt::{DocMut, NodeUpdateEffect, Tree, TreeEdit};
 use pimble_crdt::HeldDoc;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::LocalStore;
 use crate::error::{Result, StoreError};
@@ -78,8 +78,25 @@ impl LocalStore {
     /// any effect reports `structure`.
     ///
     /// A document at rest is woken first: a merge reads and writes it whole.
+    ///
+    /// A merge that fails part way may have integrated what came before the
+    /// failure: the document is then marked dirty all the same, so its file
+    /// gets what its entry already says.
     pub async fn apply_node_update(&mut self, node_id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
-        let effect = self.resident(|tree| tree.apply_update(node_id, update)).await?;
+        self.wake(&[node_id]).await?;
+        let held_before = self.tree.entry(node_id).map(|entry| (entry.state_vector.clone(), entry.deletes, entry.parked.clone()));
+        let effect = match self.resident(|tree| tree.apply_update(node_id, update)).await {
+            Ok(effect) => effect,
+            Err(e) => {
+                let held_after = self.tree.entry(node_id).map(|entry| (entry.state_vector.clone(), entry.deletes, entry.parked.clone()));
+                if held_after.is_some() && held_after != held_before {
+                    self.note_resident(node_id);
+                    self.dirty.insert(node_id);
+                }
+                self.trim();
+                return Err(e);
+            }
+        };
         self.note_resident(node_id);
         // An update that only parks (it waits behind a gap) changes nothing
         // integrated, but the saved document carries it: it has to reach the
@@ -234,7 +251,14 @@ impl LocalStore {
         let children_ids = self.tree.get_children(node_id).map_err(|_| StoreError::NodeNotFound(node_id))?;
         let mut children = Vec::with_capacity(children_ids.len());
         for child_id in children_ids {
-            children.push(self.get_node(child_id).await?);
+            match self.get_node(child_id).await {
+                Ok(child) => children.push(child),
+                // One child whose file is gone or broken is that child's
+                // problem: its siblings are still listed
+                // (docs/DOCS_AT_REST_CONTRACT.md section 5).
+                Err(e @ StoreError::DocumentUnreadable { .. }) => warn!("{e}; left out of the list of {node_id}'s children"),
+                Err(e) => return Err(e),
+            }
         }
         Ok(children)
     }
@@ -353,6 +377,72 @@ mod tests {
         assert!(!store.list_node_ids().contains(&early_id));
         assert!(store.get_node(early_id).await.is_err());
         assert!(store.tree().validate_tree().is_empty(), "a content-only document is not a tree issue");
+    }
+
+    /// A write that fails, or that changes nothing, leaves no document the
+    /// files do not have: with every clean document at rest after a flush, an
+    /// entry with no file would break every read of its parent and every sync.
+    #[tokio::test]
+    async fn a_write_that_fails_or_changes_nothing_leaves_the_files_in_step() {
+        let dir = tempdir().unwrap();
+        let store_path = dir.path().join("test.pimble");
+        let mut store = LocalStore::create(&store_path, "Store").await.unwrap();
+        store.set_doc_budget(0);
+        let root_id = store.root_node_id();
+        let (folder, _) = store.create_node(Node::folder("Folder"), Some(root_id)).await.unwrap();
+        store.flush().await.unwrap();
+        let held = store.doc_ids();
+        let garbage = vec![0xff, 0x13, 0x07];
+
+        let mut bad = Node::document("Bad content");
+        bad.content = garbage.clone();
+        let bad_id = bad.id;
+        assert!(store.create_node(bad, Some(folder)).await.is_err(), "content that is no update is refused");
+        assert!(!store.tree().is_held(bad_id));
+
+        let mut bad_talk = Node::new("discussion");
+        bad_talk.content = garbage.clone();
+        let talk_id = bad_talk.id;
+        assert!(store.create_attachment(bad_talk, folder).await.is_err());
+        assert!(!store.tree().is_held(talk_id));
+
+        let (unknown, empty) = (NodeId::new(), NodeId::new());
+        assert!(store.apply_node_update(unknown, &garbage).await.is_err());
+        assert!(!store.apply_node_update(empty, &NodeDoc::new().save()).await.unwrap().changed);
+        assert!(!store.tree().is_held(unknown) && !store.tree().is_held(empty), "nothing to keep, nothing held");
+
+        store.flush().await.unwrap();
+        store.trim();
+        assert_eq!(store.resident_footprint().0, 0, "everything is at rest");
+        assert_eq!(store.doc_ids().len(), held.len());
+        for id in store.doc_ids() {
+            assert!(tfs::exists(&node_file(&store_path, id)), "{id} is held, so it has a file");
+        }
+        assert!(store.get_children(folder).await.unwrap().is_empty());
+        assert_eq!(store.get_children(root_id).await.unwrap().len(), 1);
+        store.wake(&[folder, folder]).await.expect("an id named twice is woken once");
+        assert!(store.tree().is_resident(folder));
+    }
+
+    /// A child whose file is gone while it rests is left out of its parent's
+    /// list, with a warning; its siblings are still listed.
+    #[tokio::test]
+    async fn a_child_whose_file_is_gone_is_left_out_of_the_listing() {
+        let dir = tempdir().unwrap();
+        let store_path = dir.path().join("test.pimble");
+        let mut store = LocalStore::create(&store_path, "Store").await.unwrap();
+        store.set_doc_budget(0);
+        let root_id = store.root_node_id();
+        let (gone, _) = store.create_node(Node::document("Gone"), Some(root_id)).await.unwrap();
+        let (kept, _) = store.create_node(Node::document("Kept"), Some(root_id)).await.unwrap();
+        store.flush().await.unwrap();
+        store.trim();
+        assert!(!store.tree().is_resident(gone));
+        tfs::remove_file(node_file(&store_path, gone)).unwrap();
+
+        let listed: Vec<NodeId> = store.get_children(root_id).await.unwrap().into_iter().map(|n| n.id).collect();
+        assert_eq!(listed, vec![kept]);
+        assert!(matches!(store.get_node(gone).await, Err(StoreError::DocumentUnreadable { .. })), "read alone, it says why");
     }
 
     /// An update that only parks (it waits behind a gap) reaches the disk:

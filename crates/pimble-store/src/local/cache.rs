@@ -146,7 +146,9 @@ impl LocalStore {
     /// stood in for by an empty document (nor by its private copy, which is
     /// never the store's truth).
     pub async fn wake(&mut self, ids: &[NodeId]) -> Result<()> {
-        let at_rest: Vec<NodeId> = ids.iter().copied().filter(|&id| self.tree.is_held(id) && !self.tree.is_resident(id)).collect();
+        let mut seen = HashSet::new();
+        let at_rest: Vec<NodeId> =
+            ids.iter().copied().filter(|&id| self.tree.is_held(id) && !self.tree.is_resident(id) && seen.insert(id)).collect();
         for chunk in at_rest.chunks(READ_AHEAD) {
             let this = &*self;
             let reads = futures::future::join_all(chunk.iter().map(|&id| async move {

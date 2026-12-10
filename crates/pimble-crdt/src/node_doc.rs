@@ -392,6 +392,19 @@ impl NodeDoc {
         Some(crate::sync_util::canonical_state_vector(&pending.missing))
     }
 
+    /// True when this document holds nothing at all: nothing integrated,
+    /// no parked update and no deletes waiting for structs it has not seen.
+    /// A delete that arrives before what it deletes waits apart from a
+    /// parked update ([`NodeDoc::missing`] does not see it), so this is the
+    /// check for "a merge left nothing worth keeping".
+    pub fn is_blank(&self) -> bool {
+        let txn = self.doc.transact();
+        let store = txn.store();
+        txn.state_vector().is_empty()
+            && store.pending_update().is_none()
+            && store.pending_ds().is_none_or(|deletes| deletes.is_empty())
+    }
+
     /// Set aside what waits parked in this document
     /// (docs/CONVERGENCE_CONTRACT.md section 5): the parked update and any
     /// deletes waiting with it are dropped, and the document holds exactly

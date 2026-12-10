@@ -8,7 +8,8 @@ use base64::Engine;
 use pimble_client::PimbleClient;
 use pimble_core::{NodeId, StoreId};
 use pimble_rpc::{EditOperation, MAX_SYNC_NODE_CONTENTS};
-use tracing::debug;
+use pimble_store::{Peeked, StoreError, StoreManager};
+use tracing::{debug, warn};
 
 use super::{apply_update_locally, Channels};
 use crate::handler::{Repair, RpcHandler};
@@ -81,7 +82,7 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
             let whole = {
                 let manager = manager.read().await;
                 // Peeked: read whole, at rest or not, and not kept.
-                match manager.peek(store_id, *node_id).await? {
+                match peek_or_skip(&manager, store_id, *node_id).await? {
                     Some(doc) => doc.save(),
                     None => continue,
                 }
@@ -135,7 +136,7 @@ async fn push_node_diff(
     let local_push = {
         let manager = handler.store_manager_handle();
         let manager = manager.read().await;
-        match manager.peek(store_id, node_id).await? {
+        match peek_or_skip(&manager, store_id, node_id).await? {
             Some(doc) => doc.diff_if_peer_lacks_it(remote_sv, remote_diff)?,
             None => None,
         }
@@ -148,6 +149,21 @@ async fn push_node_diff(
     }
 
     Ok(())
+}
+
+/// `node_id`'s document to read for a push, `None` when it is not held, or
+/// when its file is gone or does not load: that document is skipped with a
+/// warning naming it, and the reconcile goes on with the others
+/// (docs/DOCS_AT_REST_CONTRACT.md section 5).
+async fn peek_or_skip<'m>(manager: &'m StoreManager, store_id: StoreId, node_id: NodeId) -> anyhow::Result<Option<Peeked<'m>>> {
+    match manager.peek(store_id, node_id).await {
+        Ok(doc) => Ok(doc),
+        Err(e @ StoreError::DocumentUnreadable { .. }) => {
+            warn!("Sync link for store {}: node {} not pushed: {}", store_id, node_id, e);
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Send one document's update to the remote, answering whether it went

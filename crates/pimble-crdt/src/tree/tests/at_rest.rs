@@ -206,6 +206,47 @@ fn a_transplant_needs_the_subtree_and_the_new_parent() {
     }
 }
 
+/// A move that leaves a share is a transplant: three steps (cut, plant,
+/// tombstone), every document of all three asked for before the first changes
+/// anything, so the wake and the retry make one copy, never two.
+#[test]
+fn a_transplant_out_of_a_share_asks_for_everything_before_it_plants() {
+    let Shape { mut tree, root, folder, a, a1, b, other } = shape();
+    share(&mut tree, folder);
+    let talk = id();
+    tree.add_attachment(talk, a, "discussion", "Talk", None, T1).unwrap();
+    assert!(tree.leaves_a_share(a, other));
+    let mut files = rest(&mut tree, &[folder, a, a1, b, other, talk]);
+    let store = StoreId::new();
+    let mut rounds = 0;
+    let (new_root, edit) = loop {
+        rounds += 1;
+        assert!(rounds <= 8, "still refusing after 8 rounds");
+        let before = entries(&tree);
+        match tree.move_or_transplant(store, a, other, Place::Last, T2, &mut NodeId::new) {
+            Err(CrdtError::AtRest(ids)) => {
+                assert_eq!(entries(&tree), before, "a refusal changes nothing");
+                for id in ids {
+                    let bytes = files.remove(&id).unwrap_or_else(|| panic!("{id} was named but is not at rest"));
+                    assert!(matches!(tree.wake(id, NodeDoc::load(&bytes).unwrap()).unwrap(), Woke::AsIndexed));
+                }
+            }
+            Ok(answer) => break answer,
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    };
+    assert_eq!(rounds, 2, "one refusal naming everything, then the transplant");
+    assert_eq!(tree.get_children(other).unwrap(), vec![new_root], "one copy");
+    assert_eq!(tree.get_children(folder).unwrap(), vec![b]);
+    assert!(!tree.has_node(a) && !tree.has_node(a1));
+    for id in edit.node_ids() {
+        assert!(tree.is_resident(id), "{id} was written, so it is resident");
+    }
+    assert!(tree.validate_tree().is_empty());
+    tree.check_index();
+    let _ = root;
+}
+
 #[test]
 fn repair_reads_entries_and_needs_only_what_it_rewrites() {
     let Shape { mut tree, root, folder, a, b, other, .. } = shape();
@@ -295,4 +336,49 @@ fn a_match_on_text_leaves_documents_at_rest_to_the_caller() {
         })
         .collect();
     assert_eq!(found, vec![a]);
+}
+
+/// A merge into an id the tree does not hold makes a document only when it
+/// worked and left something: otherwise the store would hold an entry with no
+/// file behind it once it put the document to rest.
+#[test]
+fn a_merge_that_fails_or_holds_nothing_makes_no_document() {
+    let Shape { mut tree, a, .. } = shape();
+    let before = entries(&tree);
+    let unknown = id();
+    assert!(tree.apply_update(unknown, &[0xff, 0x13, 0x07]).is_err(), "bytes that are no update");
+    let nothing = NodeDoc::new().save();
+    let effect = tree.apply_update(unknown, &nothing).unwrap();
+    assert!(!effect.changed);
+    assert!(!tree.is_held(unknown) && !tree.is_resident(unknown), "neither makes a document");
+    assert_eq!(entries(&tree), before, "nor changes any entry");
+
+    // An attachment whose content does not merge is not made either.
+    let talk = id();
+    assert!(tree.add_attachment(talk, a, "discussion", "Talk", Some(&[0xff, 0x13, 0x07]), T1).is_err());
+    assert!(!tree.is_held(talk) && !tree.is_resident(talk));
+    assert_eq!(entries(&tree), before);
+    tree.check_index();
+
+    // Deletes that arrive before what they delete wait in the document, and
+    // the document is kept for them: dropping it would lose the deletes.
+    let deletes_first = id();
+    let peer = yrs::Doc::new();
+    let words = peer.get_or_insert_text("content");
+    {
+        use yrs::{ReadTxn, Text, Transact};
+        words.insert(&mut peer.transact_mut(), 0, "gone soon");
+        let seen = peer.transact().state_vector();
+        words.remove_range(&mut peer.transact_mut(), 0, 4);
+        let only_deletes = peer.transact().encode_diff_v1(&seen);
+        assert!(!tree.apply_update(deletes_first, &only_deletes).unwrap().changed);
+    }
+    assert!(tree.is_held(deletes_first), "the waiting deletes keep their document");
+    tree.check_index();
+
+    // An update that does hold something still makes its document.
+    let theirs = NodeDoc::from_plain_text("arrived first").unwrap().save();
+    assert!(tree.apply_update(unknown, &theirs).unwrap().changed);
+    assert!(tree.is_held(unknown));
+    tree.check_index();
 }

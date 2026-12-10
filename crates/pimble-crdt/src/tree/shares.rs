@@ -98,10 +98,28 @@ impl Tree {
         if new_parent == id || self.is_under(new_parent, id) {
             return Err(CrdtError::Serialization(format!("cannot transplant node {id} under its own descendant {new_parent}")));
         }
+        // Every document the three steps touch is asked for before the first
+        // of them changes anything (docs/DOCS_AT_REST_CONTRACT.md section 3):
+        // were the tombstones' documents asked for only after `plant`, a
+        // refusal there would leave the new copy planted, and the retry after
+        // the wake would plant a second one.
+        self.require_node(id)?;
+        self.need(self.transplant_needs(id).into_iter().chain([new_parent]))?;
         let cutting = self.take_cutting(id)?;
         let (planted, mut edit) = self.plant(cutting, new_parent, place, now, new_id)?;
         edit.touched.extend(self.remove_transplanted(id, store, &planted, now)?.touched);
         Ok((planted.root, edit))
+    }
+
+    /// What a transplant of `id` within this tree needs beside the new
+    /// parent: its live subtree and their attachments (what
+    /// [`Tree::take_cutting`] reads) and the parent list the tombstones edit
+    /// (what [`Tree::remove_transplanted`] writes).
+    fn transplant_needs(&self, id: NodeId) -> Vec<NodeId> {
+        let members = self.collect_subtree(id, &|f| f.deleted_at.is_none());
+        let attachments: Vec<NodeId> = members.iter().flat_map(|&member| self.attachments_of(member)).collect();
+        let parent = self.fields_of(id).and_then(|f| f.parent_id).filter(|&p| self.is_held(p));
+        members.into_iter().chain(attachments).chain(parent).collect()
     }
 
     /// The first half of a transplant between two trees: `id` and its live

@@ -148,6 +148,14 @@ impl PresenceHub {
         Some(open)
     }
 
+    /// Forget what was pinned of `store_id`, which closed here: the store
+    /// opened again starts with nothing pinned, so the next
+    /// [`PresenceHub::open_changed`] pins what the sessions have open again
+    /// rather than answer "unchanged".
+    pub(crate) fn forget_store(&self, store_id: StoreId) {
+        self.pinned.lock().unwrap().remove(&store_id);
+    }
+
     pub(crate) async fn add_sub(&self, store_id: StoreId, sub: PresenceSub) {
         self.subs.lock().await.entry(store_id).or_default().push(sub);
     }
@@ -293,6 +301,9 @@ mod tests {
         assert_eq!(open.len(), 1);
         hub.accept(&frame(2, "a:0"), "a");
         assert_eq!(hub.open_changed(store), None, "a caret move changes nothing pinned");
+        // The store closes and opens again: what is open is pinned again.
+        hub.forget_store(store);
+        assert_eq!(hub.open_changed(store), Some(open), "a store opened again is pinned again");
         hub.end_sessions_of(None, "a");
         assert_eq!(hub.open_changed(store), Some(HashSet::new()), "the pin goes with the session");
         assert_eq!(hub.open_changed(store), None);

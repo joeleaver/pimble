@@ -601,12 +601,20 @@ async fn forward_local_change(
 /// it fetched with its own credential has no per-request `Principal` to
 /// forward; the handler's internal entry point authorises nothing
 /// (docs/CLOUD_CONTRACT.md "B: pimble-server" item 4).
+///
+/// A document held here whose file is gone or does not load takes nothing
+/// and is skipped with a warning naming it: that document's trouble, never
+/// the link's (docs/DOCS_AT_REST_CONTRACT.md section 5). The remote sends it
+/// again at a later reconcile, once the file is back.
 pub(super) async fn apply_update_locally(handler: &RpcHandler, store_id: StoreId, node_id: NodeId, link_id: &str, update: &[u8], repair: Repair) -> anyhow::Result<()> {
-    handler
-        .apply_node_update_from(store_id, node_id, update, Some(link_id), repair, Placement::Relayed)
-        .await
-        .map_err(|e| anyhow::anyhow!("local applyEdit for node {} failed: {}", node_id, e.message()))?;
-    Ok(())
+    match handler.apply_node_update_from(store_id, node_id, update, Some(link_id), repair, Placement::Relayed).await {
+        Ok(_) => Ok(()),
+        Err(e) if pimble_store::StoreError::is_unreadable_message(e.message()) => {
+            warn!("Sync link for store {}: node {} not merged: {}", store_id, node_id, e.message());
+            Ok(())
+        }
+        Err(e) => Err(anyhow::anyhow!("local applyEdit for node {} failed: {}", node_id, e.message())),
+    }
 }
 
 // ── Debounced reconcile triggers ────────────────────────────────────

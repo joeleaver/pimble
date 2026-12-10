@@ -447,7 +447,16 @@ pub(super) async fn upload_snapshot(handler: &RpcHandler, client: &PimbleClient,
         return Ok(false);
     };
     let VaultDocId::Node(node_id) = doc_id else { return Ok(false) };
-    let (_, plaintext) = full_doc_state(handler, store_id, &doc_id).await?;
+    let plaintext = match full_doc_state(handler, store_id, &doc_id).await {
+        Ok((_, plaintext)) => plaintext,
+        // Its file is gone or broken here: no snapshot, and the log keeps
+        // everything (docs/DOCS_AT_REST_CONTRACT.md section 5).
+        Err(e) if pimble_store::StoreError::is_unreadable_message(&e.to_string()) => {
+            warn!("Vault link for store {} doc {:?}: no snapshot: {}", store_id, doc_id, e);
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
     // In parts when it is larger than a part and the remote takes them: the
     // remote replaces the snapshot it holds only when the last part lands.
     let sealed = protocol::seal_parts(store_id, node_id, key_id, &key, &plaintext, progress.parts_ok);

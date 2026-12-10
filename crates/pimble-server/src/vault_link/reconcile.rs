@@ -133,7 +133,19 @@ pub(super) async fn full_reconcile(
         }
         // The vector and the diff are read again together, under one lock:
         // an edit merged since the check above is in both or in neither.
-        let (local_sv, diff) = doc_diff(handler, store_id, &doc_id, &known).await?;
+        let (local_sv, diff) = match doc_diff(handler, store_id, &doc_id, &known).await {
+            Ok(read) => read,
+            // A document whose file is gone or broken here waits, marked, for
+            // its file (docs/DOCS_AT_REST_CONTRACT.md section 5); the others
+            // are sent.
+            Err(e) if pimble_store::StoreError::is_unreadable_message(&e.to_string()) => {
+                warn!("Vault link for store {} doc {:?}: not sent: {}", store_id, doc_id, e);
+                progress.mark_dirty(&doc_id);
+                refused = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if !progress.parts_ok && diff.len() > MAX_CATCH_UP_BLOB {
             warn!(
                 "Vault link for store {} doc {:?}: a catch-up push of {} bytes is over what the remote takes in one blob, and it takes nothing in parts; the document waits",
@@ -321,7 +333,12 @@ pub(super) fn refusal_reason(error: &pimble_client::ClientError) -> String {
 /// opposed to failing: the document is left for later and the link stays up.
 pub(crate) fn is_refusal(error: &pimble_client::ClientError) -> bool {
     let message = error.to_string();
-    message.contains(crate::principal::NO_GRANT_FOR_DOCUMENT) || StoreAccess::refusal_in(&message).is_some()
+    message.contains(crate::principal::NO_GRANT_FOR_DOCUMENT)
+        || StoreAccess::refusal_in(&message).is_some()
+        // The remote holds the document but cannot read its file
+        // (docs/DOCS_AT_REST_CONTRACT.md section 5): that document waits for
+        // a later connect, the link goes on.
+        || pimble_store::StoreError::is_unreadable_message(&message)
 }
 
 /// Decrypt one unit of a document's log (a whole blob, or every part of a

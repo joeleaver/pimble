@@ -349,6 +349,14 @@ impl RpcHandler {
             let diff = match manager.node_diff_since(request.store_id, entry.node_id, &client_sv).await {
                 Ok(diff) => diff,
                 Err(StoreError::NodeNotFound(_)) => continue,
+                // A document whose file is gone or broken is left out of the
+                // answer, not the whole answer (docs/DOCS_AT_REST_CONTRACT.md
+                // section 5): the caller pushes its own copy, which is
+                // refused for that document alone.
+                Err(e @ StoreError::DocumentUnreadable { .. }) => {
+                    tracing::warn!("syncNodes: {e}; left out of the answer");
+                    continue;
+                }
                 Err(e) => return Err(to_rpc_error(e)),
             };
             let state_vector = manager.node_state_vector(request.store_id, entry.node_id).map_err(to_rpc_error)?;

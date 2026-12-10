@@ -285,7 +285,7 @@ mod tests {
 
         assert!(partial.repair_tree().await.unwrap().is_none(), "the share lists `late`, which is not here yet: not judged");
         partial.tree().check_index();
-        assert!(partial.node_doc(share).await.unwrap().children().contains(&late), "and the entry is still there for the owner's folder");
+        assert!(partial.peek(share).await.unwrap().unwrap().children().contains(&late), "and the entry is still there for the owner's folder");
         assert_eq!(partial.get_node(moved_out).await.unwrap().parent_id, Some(root), "a stray is not adopted under a single root either");
 
         partial.apply_node_update(late, &owner.node_doc_bytes(late).await.unwrap()).await.unwrap();

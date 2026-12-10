@@ -80,11 +80,20 @@ impl Tree {
             return Err(CrdtError::Serialization(format!("node {id} already exists")));
         }
         self.need([id])?;
+        // The content is merged before the tree holds anything new: bytes
+        // that do not merge leave no document behind. Into a held id's own
+        // document (its content arrived first) it is a merge like any other.
+        if let Some(bytes) = content {
+            if self.is_held(id) {
+                self.apply_update(id, bytes)?;
+            } else {
+                let mut doc = NodeDoc::new();
+                doc.apply_update(bytes)?;
+                self.docs.insert(id, doc);
+            }
+        }
         let mut edit = TreeEdit::default();
         self.hold_new(id);
-        if let Some(bytes) = content {
-            self.apply_update(id, bytes)?;
-        }
         let (_, update) = self.doc_edit(id, |d, txn| d.write_init_attached(txn, node_type, title, host, now))?;
         match content {
             // Nothing else holds any of it: the whole document is the update.

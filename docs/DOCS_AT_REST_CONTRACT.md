@@ -73,14 +73,15 @@ ones; `LocalStore` decides which are resident and moves documents between the tw
   | method | documents it needs |
   | --- | --- |
   | `add_node`, `add_node_with_doc`, `add_attachment` | the parent (or host); the new id if held |
-  | `move_node`, `move_or_transplant` | the node, its stored parent, the new parent |
+  | `move_node` | the node, its stored parent, the new parent |
+  | `move_or_transplant`, `transplant` | a plain move's three; for a transplant, everything its three steps touch, asked for before the first: the live subtree and its attachments, the stored parent, the new parent |
   | `tombstone` (`remove_node`, `remove_transplanted`), `undelete_node` | the subtree it walks and the parent list it edits |
   | `set_title`, `set_tags`, `set_all_tags`, `set_custom`, `remove_custom`, `set_node_type`, `touch_modified` | the node |
   | `repair` | the documents its analysis rewrites (`parent_rewrites`, `list_rewrites`); the analysis itself reads only entries |
   | `repair_held` | the union over every scope it will repair, asked before any scope is repaired (a refusal after one scope's repair would drop that scope's edit) |
   | `take_cutting` | the subtree and its attachments |
   | `plant` | the new parent |
-  | `apply_update(id, ..)` | `id` when held (an unheld id is created, as today) |
+  | `apply_update(id, ..)` | `id` when held (an unheld id is created only when the merge works and leaves something, integrated or parked: bytes that do not merge, or an update that holds nothing, make no document) |
 
   The precondition is checked first, so an `AtRest` error leaves the tree exactly as it
   was, and the caller may wake what it names and call again (section 4).
@@ -201,6 +202,24 @@ wrote per document) is kept for every held document, at rest or not.
   nothing until the next one. That leaves one way to lose an edit, as before Step 2: the
   file is written over and this computer has no copy of what it wrote (its data
   directory was cleared, or the copy could not be written), and no peer has it.
+- **A file that is gone or does not load** while its document rests (deleted, truncated,
+  unreadable; the wake's three tries have failed) makes that document **unreadable**, and
+  only that document (review, 2026-12-10). Before Step 2 it was in memory and nothing
+  noticed; now it must not take the store down with it:
+  - Readers over many documents skip it with a warning naming it (`DocumentUnreadable`)
+    and go on with the rest: a listing (`get_children`), a plain link's reconcile (its
+    pull, its pushes, its whole-document sends), `syncNodes`'s answer (the caller then
+    pushes its own copy), the vault link's catch-up (the document stays marked, and is
+    sent once its file loads) and its snapshots (none is taken; the log keeps
+    everything). A read of that document alone (`getNode`) answers the error.
+  - A write to it is refused, for that document alone. It is not made again from the
+    incoming update: an update merged into nothing parks behind what the file held, and
+    the store does not stand a lesser document in for one it holds (section 4, "Waking").
+    A plain link skips the update with a warning and the remote sends it again at a later
+    reconcile; a peer whose push is refused takes it as a refusal of that document
+    (`is_refusal`), leaves it for a later connect, and keeps its link up.
+  - The document comes back when its file does (a sync tool finishing, a restore): the
+    folder watch wakes it as any changed file, and the next reconcile fills it in.
 
 ### The private copy (Joe, 2026-12-10)
 

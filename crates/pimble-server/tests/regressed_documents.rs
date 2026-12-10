@@ -1,12 +1,17 @@
 //! A document at rest whose file is written over with an older copy (a
 //! backup restore, a sync tool resolving a conflict without a conflict copy)
-//! has nothing in memory to write back: the store takes the file as it is
-//! and reports the document as regressed, and the store's link brings back
-//! what the older copy lacks (docs/DOCS_AT_REST_CONTRACT.md section 5). A
-//! plain link reconciles the document with its remote again; a vault link
+//! has nothing in memory to write back. This computer's private copy of it
+//! (`<state dir>/docs/<id>.yrs`) brings back what it wrote itself; when that
+//! copy is gone too (a cleared data directory), the store takes the file as
+//! it is and reports the document as regressed, and the store's link brings
+//! back what the older copy lacks (docs/DOCS_AT_REST_CONTRACT.md section 5).
+//! A plain link reconciles the document with its remote again; a vault link
 //! reads its log again from the start. Without that, the remote, which
 //! learned this side's newer state at its last connect, would send nothing
 //! until the next one.
+//!
+//! These tests remove the private copy with the file's overwrite, so what
+//! comes back can only have come over the link: the regressed path.
 //!
 //! At the test budget of zero every document nobody has open rests after its
 //! flush, so the overwritten file is the regressed path; with no limit the
@@ -31,6 +36,23 @@ fn node_file(store: &Path, node: NodeId) -> PathBuf {
     store.join("nodes").join(format!("{node}.yrs"))
 }
 
+/// This computer's private copy of `node` (`<state dir>/docs/<node>.yrs`),
+/// wherever under `data` the test server keeps its stores' state.
+fn private_copy(data: &Path, node: NodeId) -> Option<PathBuf> {
+    let name = format!("{node}.yrs");
+    let mut dirs = vec![data.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for path in tfs::read_dir(&dir).unwrap_or_default() {
+            if tfs::is_dir(&path) {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|n| n.to_string_lossy() == name) && path.parent().and_then(Path::file_name).is_some_and(|d| d == "docs") {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 /// The text of `node`'s file as it is on the disk now.
 fn text_on_disk(store: &Path, node: NodeId) -> String {
     tfs::read(node_file(store, node)).ok().and_then(|bytes| NodeDoc::load(&bytes).ok()).map(|doc| doc.text()).unwrap_or_default()
@@ -44,7 +66,7 @@ async fn append(client: &PimbleClient, store_id: StoreId, node: NodeId, words: &
 /// side holds it and the edit is in `node`'s file here, then write `older`
 /// (the file as it was before) over it, and wait for the words to come back:
 /// in what the server answers and in the file.
-async fn written_over_and_brought_back<R, Fut>(client: &PimbleClient, store_id: StoreId, store: &Path, node: NodeId, words: &str, reached: R)
+async fn written_over_and_brought_back<R, Fut>(client: &PimbleClient, store_id: StoreId, store: &Path, data: &Path, node: NodeId, words: &str, reached: R)
 where
     R: Fn() -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -65,6 +87,10 @@ where
     .await;
     assert!(flushed && text_on_disk(store, node).contains(words), "the edit and its stamp are flushed here");
 
+    // This computer's own copy goes too, or it would bring the words back
+    // by itself and the link would never be asked.
+    let copy = private_copy(data, node).expect("this computer keeps a private copy of what it wrote");
+    tfs::remove_file(&copy).expect("the private copy is removed");
     tfs::write(node_file(store, node), &older).expect("the older copy is written over the file");
     let back = wait_until(BOUND, || async { node_text(client, store_id, node).await.contains(words) && text_on_disk(store, node).contains(words) }).await;
     assert!(back, "what the older copy lacked comes back from the link, and is on the disk again");
@@ -88,7 +114,7 @@ async fn a_plain_link_brings_back_what_an_older_copy_lost() {
     assert!(wait_until(BOUND, || async { text_on_disk(&a_path, note).contains("hello") }).await, "the replica holds the note on its disk");
 
     let words = "kept on the remote";
-    written_over_and_brought_back(&client_a, store_id, &a_path, note, words, || async { node_text(&client_b, store_id, note).await.contains(words) }).await;
+    written_over_and_brought_back(&client_a, store_id, &a_path, a_dir.path(), note, words, || async { node_text(&client_b, store_id, note).await.contains(words) }).await;
 }
 
 #[tokio::test]
@@ -104,5 +130,5 @@ async fn a_vault_link_reads_the_log_again_for_what_an_older_copy_lost() {
     assert!(text_on_disk(&store, fx.inside).contains("socks and a map"), "the note is on the disk");
 
     let head = env.head_on_h(fx.store_id, fx.inside).await;
-    written_over_and_brought_back(&client, fx.store_id, &store, fx.inside, "kept on the twin", || async { env.head_on_h(fx.store_id, fx.inside).await > head }).await;
+    written_over_and_brought_back(&client, fx.store_id, &store, dir.path(), fx.inside, "kept on the twin", || async { env.head_on_h(fx.store_id, fx.inside).await > head }).await;
 }

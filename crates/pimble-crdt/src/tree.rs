@@ -435,14 +435,28 @@ impl Tree {
     /// Merge a peer's update into `id`'s document, creating it when unknown,
     /// and refresh its entry from what the merge changed. `AtRest` when `id`
     /// is held at rest.
+    ///
+    /// An unknown id is held only when the merge worked and left something
+    /// to keep (it integrated, or it parked structs or deletes): a document
+    /// made from bytes that do not merge, or from an update that holds
+    /// nothing, would be an entry with nothing worth a file behind it, and
+    /// once put to rest one with no file at all.
     pub fn apply_update(&mut self, id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
         self.need([id])?;
-        let doc = self.docs.entry(id).or_default();
+        let Some(doc) = self.docs.get_mut(&id) else {
+            let mut doc = NodeDoc::new();
+            let effect = doc.apply_update(update)?;
+            if !doc.is_blank() {
+                self.index.refresh(id, &doc);
+                self.docs.insert(id, doc);
+            }
+            return Ok(effect);
+        };
         let merged = doc.apply_update(update);
         match &merged {
             Ok(effect) => self.index.refresh_after(id, doc, *effect),
-            // A failed merge leaves the document as it was, but a document
-            // made for it is held now and has an entry like every other.
+            // A failed merge may have integrated part of the update before it
+            // failed: the entry follows whatever the document holds now.
             Err(_) => self.index.refresh(id, doc),
         }
         merged

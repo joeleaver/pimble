@@ -63,7 +63,7 @@ const READS_AT_ONCE: usize = 16;
 impl LocalStore {
     /// Create a new local store at the given path, with a freshly generated id.
     pub async fn create(path: impl AsRef<Path>, name: impl Into<String>) -> Result<Self> {
-        Self::create_on(&Disk::default(), &Runtime::default(), path, name, None).await
+        Self::create_on(&Disk::default(), &Runtime::default(), path, name, None, None).await
     }
 
     /// Like [`LocalStore::create`], but under a chosen `id` rather than a
@@ -72,12 +72,21 @@ impl LocalStore {
     /// local store under the local store's own id). Refusing an id already
     /// open is the caller's job (`StoreManager`), same as for a fresh id.
     pub async fn create_with_id(path: impl AsRef<Path>, name: impl Into<String>, id: StoreId) -> Result<Self> {
-        Self::create_on(&Disk::default(), &Runtime::default(), path, name, Some(id)).await
+        Self::create_on(&Disk::default(), &Runtime::default(), path, name, Some(id), None).await
     }
 
     /// [`LocalStore::create`] (or, with `id`, [`LocalStore::create_with_id`])
-    /// on `disk`, timed by `runtime`.
-    pub async fn create_on(disk: &Disk, runtime: &Runtime, path: impl AsRef<Path>, name: impl Into<String>, id: Option<StoreId>) -> Result<Self> {
+    /// on `disk`, timed by `runtime`, keeping this computer's own state under
+    /// `state_root` (as [`LocalStore::open_in`]) from the first write on: the
+    /// root's first write leaves its private copy too.
+    pub async fn create_on(
+        disk: &Disk,
+        runtime: &Runtime,
+        path: impl AsRef<Path>,
+        name: impl Into<String>,
+        id: Option<StoreId>,
+        state_root: Option<&Path>,
+    ) -> Result<Self> {
         let disk = disk.clone();
         let path = path.as_ref().to_path_buf();
         let name = name.into();
@@ -107,6 +116,7 @@ impl LocalStore {
 
         // The root folder is the store's first document.
         let tree = Tree::new(root_node_id, &name, &now()).map_err(StoreError::from)?;
+        let state_dir = state_root.map(|root| root.join(manifest.id.to_string()));
 
         let mut store = Self {
             id: manifest.id,
@@ -119,7 +129,7 @@ impl LocalStore {
             tree,
             dirty: HashSet::from([root_node_id]),
             link_access: Default::default(),
-            state_dir: None,
+            state_dir,
             disk_hashes: HashMap::new(),
             folder_merges: Vec::new(),
             cache: super::cache::Cache::new(runtime),
@@ -608,7 +618,7 @@ mod tests {
         let runtime = Runtime::default();
         let path = Path::new("/pimble/replicas/s.pimble");
         disk.create_dir_all(path.parent().unwrap()).await.unwrap();
-        let mut store = LocalStore::create_on(&disk, &runtime, path, "Store", None).await.unwrap();
+        let mut store = LocalStore::create_on(&disk, &runtime, path, "Store", None, None).await.unwrap();
         let root_id = store.root_node_id();
         let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).await.unwrap();
         let (b_id, _) = store.create_node(Node::document("B"), Some(root_id)).await.unwrap();

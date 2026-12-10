@@ -86,6 +86,18 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// What every [`StoreError::DocumentUnreadable`] message says, for a caller
+/// that has the error only as text (an RPC error, another server's): one
+/// document's trouble, never the whole store's.
+pub const DOCUMENT_UNREADABLE: &str = "is held but its file";
+
+impl StoreError {
+    /// Whether `message` (an error as text) is a [`StoreError::DocumentUnreadable`].
+    pub fn is_unreadable_message(message: &str) -> bool {
+        message.contains(DOCUMENT_UNREADABLE)
+    }
+}
+
 impl From<pimble_crdt::MoveRefused> for StoreError {
     /// A move refused before anything was touched (`Tree::check_move`): a
     /// node that is not there is the `NodeNotFound` it always was, the rest
@@ -95,5 +107,17 @@ impl From<pimble_crdt::MoveRefused> for StoreError {
             pimble_crdt::MoveRefused::NotFound(id) => StoreError::NodeNotFound(id),
             other => StoreError::InvalidOperation(other.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_document_says_so_in_its_message() {
+        let e = StoreError::DocumentUnreadable { store_id: StoreId::new(), node_id: NodeId::new(), reason: "could not be read: gone".into() };
+        assert!(StoreError::is_unreadable_message(&e.to_string()));
+        assert!(!StoreError::is_unreadable_message(&StoreError::NodeNotFound(NodeId::new()).to_string()));
     }
 }

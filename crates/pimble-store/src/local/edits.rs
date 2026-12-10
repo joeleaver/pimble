@@ -3,7 +3,7 @@
 
 
 use pimble_core::{LeftShare, Node, NodeId, NodeMetadata, Place, StoreId};
-use pimble_crdt::{Cutting, Planted, NodeUpdateEffect, TreeEdit};
+use pimble_crdt::{Cutting, NodeDoc, Planted, NodeUpdateEffect, TreeEdit};
 use tracing::debug;
 
 use super::{extend, now, LocalStore, NodeRemoval};
@@ -24,15 +24,35 @@ impl LocalStore {
     ///
     /// Only the first edit can need a document at rest (the parent's list):
     /// everything after it edits the new document, resident from then on.
+    /// Content that is no document update is refused before anything
+    /// changes; should a later step fail all the same, what the edits so far
+    /// changed is still marked dirty, so the tree never holds what its files
+    /// will not.
     pub async fn create_node_at(&mut self, node: Node, parent_id: Option<NodeId>, place: Place) -> Result<(NodeId, TreeEdit)> {
         let node_id = node.id;
         let parent = parent_id.unwrap_or_else(|| self.root_node_id());
         if !self.tree.has_node(parent) {
             return Err(StoreError::NodeNotFound(parent));
         }
+        if !node.content.is_empty() {
+            NodeDoc::load(&node.content).map_err(StoreError::from)?;
+        }
 
         let now = now();
         let mut edit = self.resident(|tree| tree.add_node(node_id, Some(parent), place, &node.node_type, &node.metadata.title, &now)).await?;
+        let finished = self.finish_created(&node, &now, &mut edit);
+        self.mark_edit_dirty(&edit);
+        self.trim();
+        finished?;
+
+        debug!("Created node {} in store {}", node_id, self.id);
+        Ok((node_id, edit))
+    }
+
+    /// What creating `node` writes after its place: its content, its entered
+    /// tags and its custom fields, each edit added to `edit` as it is made.
+    fn finish_created(&mut self, node: &Node, now: &str, edit: &mut TreeEdit) -> Result<()> {
+        let node_id = node.id;
         if !node.content.is_empty() {
             let effect = self.tree.apply_update(node_id, &node.content).map_err(StoreError::from)?;
             if effect.changed {
@@ -51,16 +71,18 @@ impl LocalStore {
             .cloned()
             .collect();
         if !entered.is_empty() {
-            extend(&mut edit, self.tree.set_tags(node_id, &entered, &now).map_err(StoreError::from)?);
+            extend(edit, self.tree.set_tags(node_id, &entered, now).map_err(StoreError::from)?);
         }
-        for (key, value) in &node.metadata.custom {
-            extend(&mut edit, self.tree.set_custom(node_id, key, value, &now).map_err(StoreError::from)?);
-        }
-        self.mark_edit_dirty(&edit);
-        self.trim();
+        self.set_custom_all(node_id, &node.metadata.custom, now, edit)
+    }
 
-        debug!("Created node {} in store {}", node_id, self.id);
-        Ok((node_id, edit))
+    /// Write every custom field of `custom` on `node_id`, adding each edit to
+    /// `edit` as it is made.
+    fn set_custom_all(&mut self, node_id: NodeId, custom: &std::collections::HashMap<String, serde_json::Value>, now: &str, edit: &mut TreeEdit) -> Result<()> {
+        for (key, value) in custom {
+            extend(edit, self.tree.set_custom(node_id, key, value, now).map_err(StoreError::from)?);
+        }
+        Ok(())
     }
 
     /// Create an attachment of `host` (docs/DISCUSSIONS_CONTRACT.md section
@@ -74,11 +96,10 @@ impl LocalStore {
         let now = now();
         let content = (!node.content.is_empty()).then_some(node.content.as_slice());
         let mut edit = self.resident(|tree| tree.add_attachment(node_id, host, &node.node_type, &node.metadata.title, content, &now)).await?;
-        for (key, value) in &node.metadata.custom {
-            extend(&mut edit, self.tree.set_custom(node_id, key, value, &now).map_err(StoreError::from)?);
-        }
+        let finished = self.set_custom_all(node_id, &node.metadata.custom, &now, &mut edit);
         self.mark_edit_dirty(&edit);
         self.trim();
+        finished?;
         debug!("Created attachment {} of {} in store {}", node_id, host, self.id);
         Ok((node_id, edit))
     }
@@ -255,27 +276,36 @@ impl LocalStore {
         self.wake(&[node_id]).await?;
         let now = now();
         let mut edit = TreeEdit::default();
+        // What was written before a step failed is still marked dirty.
+        let finished = self.write_metadata(node_id, &info, metadata, &now, &mut edit);
+        self.mark_edit_dirty(&edit);
+        self.trim();
+        finished?;
+        Ok(edit)
+    }
+
+    /// The edits of [`LocalStore::update_node_metadata`], each added to `edit`
+    /// as it is made.
+    fn write_metadata(&mut self, node_id: NodeId, info: &pimble_crdt::NodeInfo, metadata: &NodeMetadata, now: &str, edit: &mut TreeEdit) -> Result<()> {
         if info.title != metadata.title {
-            extend(&mut edit, self.tree.set_title(node_id, &metadata.title, &now).map_err(StoreError::from)?);
+            extend(edit, self.tree.set_title(node_id, &metadata.title, now).map_err(StoreError::from)?);
         }
         // `metadata.tags` is every tag, the #hashtags in the text among them
         // (docs/HASHTAGS_CONTRACT.md): the entered ones are written, and a
         // text tag left out is removed from the text.
         let all_tags = self.tree.live_fields(node_id).map(|f| f.all_tags()).unwrap_or_else(|_| info.tags.clone());
         if all_tags != metadata.tags {
-            extend(&mut edit, self.tree.set_all_tags(node_id, &metadata.tags, &now).map_err(StoreError::from)?);
+            extend(edit, self.tree.set_all_tags(node_id, &metadata.tags, now).map_err(StoreError::from)?);
         }
         for (key, value) in &metadata.custom {
             if info.custom.get(key) != Some(value) {
-                extend(&mut edit, self.tree.set_custom(node_id, key, value, &now).map_err(StoreError::from)?);
+                extend(edit, self.tree.set_custom(node_id, key, value, now).map_err(StoreError::from)?);
             }
         }
         for key in info.custom.keys().filter(|key| !metadata.custom.contains_key(*key)) {
-            extend(&mut edit, self.tree.remove_custom(node_id, key, &now).map_err(StoreError::from)?);
+            extend(edit, self.tree.remove_custom(node_id, key, now).map_err(StoreError::from)?);
         }
-        self.mark_edit_dirty(&edit);
-        self.trim();
-        Ok(edit)
+        Ok(())
     }
 
     /// Repair the tree (see `Tree::repair`), marking only the documents it
