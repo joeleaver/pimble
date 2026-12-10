@@ -643,4 +643,9 @@ fn integers_past_a_double_are_never_taken_for_each_other() {
     // 2^53 + 1 and 2^53 are the same double, but different integers.
     assert!(doc.edit_data(&[Key("big")], Set(&json!(9_007_199_254_740_992_i64))).unwrap());
     assert_eq!(doc.data_json()["big"], json!(9_007_199_254_740_992_i64));
+    // A float past 2^53 is not the integer it rounds to: setting that integer writes.
+    doc.set_data("big", &json!(9_007_199_254_740_992.0)).unwrap();
+    assert!(doc.data_json()["big"].is_f64());
+    assert!(doc.edit_data(&[Key("big")], Set(&json!(9_007_199_254_740_993_i64))).unwrap());
+    assert_eq!(doc.data_json()["big"], json!(9_007_199_254_740_993_i64));
 }

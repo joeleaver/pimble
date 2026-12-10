@@ -236,11 +236,16 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// refuse it.
 fn number_to_json(f: f64) -> serde_json::Value {
     use serde_json::Value;
-    if f.fract() == 0.0 && f.abs() <= MAX_SAFE_INTEGER {
+    if whole_and_safe(f) {
         Value::from(f as i64)
     } else {
         serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
     }
+}
+
+/// Whether `f` is a whole number within ±[`MAX_SAFE_INTEGER`].
+fn whole_and_safe(f: f64) -> bool {
+    f.fract() == 0.0 && f.abs() <= MAX_SAFE_INTEGER
 }
 
 /// Whether `stored` (read back from the document) already says `wanted`.
@@ -251,13 +256,15 @@ fn number_to_json(f: f64) -> serde_json::Value {
 fn same_json(stored: &serde_json::Value, wanted: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (stored, wanted) {
-        (Value::Number(a), Value::Number(b)) => {
-            if a.is_f64() || b.is_f64() {
-                a.as_f64() == b.as_f64()
-            } else {
-                a == b
-            }
-        }
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) if a.is_f64() && b.is_f64() => x == y,
+            // A float and an integer: the same only when the float is a whole
+            // number a double holds exactly, which is what reads back as that
+            // integer. Past that every double stands for several integers.
+            (Some(f), _) if a.is_f64() => whole_and_safe(f) && b.as_i64() == Some(f as i64),
+            (_, Some(f)) if b.is_f64() => whole_and_safe(f) && a.as_i64() == Some(f as i64),
+            _ => a == b,
+        },
         (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b)),
         (Value::Object(a), Value::Object(b)) => {
             a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_json(a, b)))
