@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "pimble-image"
-version = "0.36.2"
+version = "0.37.0"
 dependencies = [
  "image",
  "jpeg-decoder",
