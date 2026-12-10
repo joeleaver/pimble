@@ -19,7 +19,7 @@ use pimble_crdt::NodeDoc;
 use pimble_sheet::{ColumnType, NodeRef, Stored, TableSnap};
 
 use crate::book::{node_ref, sheets_of};
-use crate::matching::Matcher;
+use pimble_crdt::matching::Matcher;
 use crate::{label, Addr, ApiError, Forest, Pimble};
 
 /// The table rows of one table that link to a node.
@@ -255,7 +255,7 @@ impl Pimble {
                 }
                 // The cheap judgement first: most Metanodes do not find it.
                 let Some(matcher) = Matcher::of(&source.query, today) else { continue };
-                if !matcher.matches(&doc, &fields) {
+                if !matcher.matches_fields(&fields, || Some(&doc)) {
                     continue;
                 }
                 match self.forest_kept(metanode).await {

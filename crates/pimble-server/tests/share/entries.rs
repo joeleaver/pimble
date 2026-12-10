@@ -1,6 +1,7 @@
-//! Entries and a share's reach (docs/STRUCTURE_INDEX_CONTRACT.md section 7):
-//! `listEntries`, `getEntries` and `allEntries` answer a scoped member what
-//! `getChildren` and `getNodes` would, and nothing outside the share.
+//! Entries and a share's reach (docs/STRUCTURE_INDEX_CONTRACT.md sections 7
+//! and 8): `listEntries`, `getEntries` and `allEntries` answer a scoped
+//! member what `getChildren` and `getNodes` would, `matchNodes` finds only
+//! in the share, and nothing outside it is answered.
 
 use super::*;
 
@@ -52,6 +53,44 @@ async fn entries_respect_reach() {
     expected.sort();
     assert_eq!(held, expected);
     assert!(all.entries.iter().all(|e| e.judged.as_ref().is_some_and(|j| j.access == StoreAccess::Read)));
+
+    // matchNodes: from the share's root, nothing outside it, and a store
+    // Bob may not read is not looked in (nor refused: a match that looks
+    // everywhere still finds what it may).
+    let other_path = env.h_stores_dir.join(format!("{}.pimble", Uuid::new_v4()));
+    let (other, other_root) = env.h_admin.create_store_with(&other_path, "Not Bob's", StoreKind::Plain, None).await.unwrap();
+    let private = env.h_admin.create_node(other, Some(other_root), "document", "Private").await.unwrap();
+    let documents = pimble_core::metanode::Source {
+        query: pimble_core::metanode::Query::Match {
+            within: None,
+            all: vec![pimble_core::metanode::Condition::Type { node_type: "document".into() }],
+            order: Default::default(),
+            descending: false,
+            limit: 50,
+        },
+        ..Default::default()
+    };
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let match_in = |stores: Vec<pimble_rpc::MatchPlace>| pimble_rpc::MatchNodesRequest { stores, source: documents.clone(), skip: Vec::new(), today };
+    let place = |store_id, under| pimble_rpc::MatchPlace { store_id, under };
+    let found = |answer: &pimble_rpc::MatchNodesResponse| answer.hits.iter().map(|h| (h.store_id, h.entry.id)).collect::<Vec<_>>();
+    let scanned = |answer: &pimble_rpc::MatchNodesResponse| answer.scanned.iter().map(|s| s.store_id).collect::<Vec<_>>();
+
+    let bobs = bob.match_nodes(match_in(vec![place(store_id, None), place(other, None)])).await.unwrap();
+    assert_eq!(found(&bobs), vec![(store_id, inside)], "the share's live documents, nothing outside it");
+    assert_eq!(scanned(&bobs), vec![store_id], "a store Bob may not read is not looked in");
+    assert!(bobs.hits.iter().all(|h| h.entry.judged.as_ref().is_some_and(|j| j.access == StoreAccess::Read)));
+    let from_shared = bob.match_nodes(match_in(vec![place(store_id, Some(shared))])).await.unwrap();
+    assert_eq!(found(&from_shared), vec![(store_id, inside)]);
+    let from_root = bob.match_nodes(match_in(vec![place(store_id, Some(root))])).await.unwrap();
+    assert_eq!(found(&from_root), Vec::new(), "under a node Bob may not read, nothing");
+    let theirs = env.h_admin.match_nodes(match_in(vec![place(store_id, None), place(other, None)])).await.unwrap();
+    let mut whole = found(&theirs);
+    whole.sort();
+    let mut expected = vec![(store_id, inside), (store_id, outside), (other, private)];
+    expected.sort();
+    assert_eq!(whole, expected, "the operator finds in the whole of both stores");
+    assert_eq!(scanned(&theirs), vec![store_id, other]);
 
     // The operator reads the whole store, in full.
     let whole = env.h_admin.all_entries(store_id).await.unwrap();

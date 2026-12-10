@@ -52,6 +52,7 @@ mod cloud;
 mod diagnostics;
 mod edits;
 mod entries;
+mod match_nodes;
 mod flush;
 mod hosted;
 mod hosted_plain;

@@ -30,7 +30,6 @@ pub mod themes;
 pub mod rpc;
 pub mod metanode;
 pub mod references;
-mod matching;
 pub mod view;
 #[cfg(feature = "conformance")]
 pub mod conformance;

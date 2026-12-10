@@ -3,7 +3,7 @@
 
 use pimble_core::{NodeId, StoreId};
 
-use pimble_rpc::{AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, PimbleApiClient};
+use pimble_rpc::{AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, MatchNodesRequest, MatchNodesResponse, PimbleApiClient};
 
 use super::{rpc_error, PimbleClient};
 use crate::error::Result;
@@ -23,5 +23,11 @@ impl PimbleClient {
     /// Every entry of a store this principal may read, tombstones included.
     pub async fn all_entries(&self, store_id: StoreId) -> Result<EntriesResponse> {
         self.client.all_entries(AllEntriesRequest { store_id }).await.map_err(rpc_error)
+    }
+
+    /// A query metanode's match, evaluated by the server over the stores
+    /// `request` names (docs/STRUCTURE_INDEX_CONTRACT.md section 8).
+    pub async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse> {
+        self.client.match_nodes(request).await.map_err(rpc_error)
     }
 }

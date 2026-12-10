@@ -37,18 +37,18 @@ pub(crate) fn announced_entry(id: NodeId, before: Option<&Entry>, after: Option<
 /// One answer's judgements: what `principal` may do with each entry of
 /// `store_id`, read from the same lock as the entries, and the counter they
 /// were read at.
-struct Judge<'a> {
+pub(super) struct Judge<'a> {
     manager: &'a StoreManager,
-    tree: &'a Tree,
+    pub(super) tree: &'a Tree,
     principal: &'a Principal,
     reach: Option<Reach>,
     store_id: StoreId,
     attachments: HashMap<NodeId, usize>,
-    as_of: EntryVersion,
+    pub(super) as_of: EntryVersion,
 }
 
 impl<'a> Judge<'a> {
-    fn of(manager: &'a StoreManager, principal: &'a Principal, store_id: StoreId) -> Result<Self, ErrorObjectOwned> {
+    pub(super) fn of(manager: &'a StoreManager, principal: &'a Principal, store_id: StoreId) -> Result<Self, ErrorObjectOwned> {
         let tree = manager.tree(store_id).map_err(to_rpc_error)?;
         Ok(Self {
             manager,
@@ -63,13 +63,13 @@ impl<'a> Judge<'a> {
 
     /// Whether the principal may read `id`: the whole store, or `id` in its
     /// reach.
-    fn readable(&self, id: NodeId) -> bool {
+    pub(super) fn readable(&self, id: NodeId) -> bool {
         require_in_scope(&self.reach, id, Access::Read).is_ok()
     }
 
     /// `id`'s entry, judged; `None` when no document is held under it or
     /// its `node` root has not arrived.
-    fn entry(&self, id: NodeId) -> Option<NodeEntry> {
+    pub(super) fn entry(&self, id: NodeId) -> Option<NodeEntry> {
         let mut entry = self.tree.entry(id)?.node_entry(id)?;
         entry.judged = Some(Judgement {
             access: judge_access(self.manager, self.principal, &self.reach, self.store_id, id),

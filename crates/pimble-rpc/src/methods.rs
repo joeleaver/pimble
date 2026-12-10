@@ -152,6 +152,12 @@ pub trait PimbleApi {
     #[method(name = "allEntries", with_extensions)]
     async fn all_entries(&self, request: AllEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned>;
 
+    /// A query metanode's match, evaluated over the structure index
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md section 8): each named store over
+    /// what the caller may read, one it may not read skipped. Read.
+    #[method(name = "matchNodes", with_extensions)]
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ErrorObjectOwned>;
+
     // ========================================================================
     // Mount Operations
     // ========================================================================

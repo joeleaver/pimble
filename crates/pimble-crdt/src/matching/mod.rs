@@ -1,21 +1,33 @@
-//! A match's conditions and order, judged over one node's document
-//! (docs/QUERY_METANODES_CONTRACT.md section 3). Pure: [`crate::Pimble`]
-//! walks the held documents of the place a match looks and asks this of
-//! each.
+//! A query metanode's match (docs/QUERY_METANODES_CONTRACT.md section 3):
+//! its conditions and order, judged over one node's entry and, only when a
+//! condition needs it, its document. Pure and wasm-safe, so the server
+//! (`matchNodes`, docs/STRUCTURE_INDEX_CONTRACT.md section 8) and the client
+//! judge with this one copy.
+//!
+//! Tag, no-tag, type and field conditions read the entry (its entered tags
+//! and the text's tags, which the index derives); text and links-to
+//! conditions read the document, and only for a node every cheaper
+//! condition let through ([`Matcher::of`] orders them by cost).
 
 use std::cmp::Ordering;
 
 use chrono::NaiveDate;
 use pimble_core::metanode::{parse_node_ref, tag_key, Condition, FieldOp, Order, Query};
-use pimble_core::{node_types, NodeId, StoreId};
-use pimble_crdt::{HeldDoc, NodeFields};
-use pimble_sheet::input::parse_input;
-use pimble_sheet::{ColumnType, Stored};
+use pimble_core::{node_types, typed, NodeId, StoreId};
+use serde::{Deserialize, Serialize};
+
+use crate::index::{Entry, HeldDoc};
+use crate::node_doc::NodeFields;
+
+mod walk;
+
+pub use walk::{find_in_tree, rank, Hit};
 
 /// A value as a person typed it, read the way a sheet reads typing: a number
 /// (`$1,200`), else a date (`Friday`, `2026-11-06`), else text (any case).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Value {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum Value {
     Number(f64),
     Date(String),
     Text(String),
@@ -27,12 +39,11 @@ impl Value {
         if text.is_empty() {
             return None;
         }
-        let none = |_: &str| None;
-        if let Some(Stored::Number(n)) = parse_input(&ColumnType::Number, text, today, &none) {
+        if let Some(n) = typed::number(text) {
             return Some(Value::Number(n));
         }
-        if let Some(Stored::Date(d)) = parse_input(&ColumnType::Date, text, today, &none) {
-            return Some(Value::Date(d));
+        if let Some(d) = typed::date(text, today) {
+            return Some(Value::Date(d.format("%Y-%m-%d").to_string()));
         }
         Some(Value::Text(text.to_lowercase()))
     }
@@ -76,7 +87,7 @@ enum Prepared {
 }
 
 impl Prepared {
-    /// Cheap ones first: the content is read only for a node the fields let through.
+    /// Cheap ones first: the document is read only for a node the entry let through.
     fn cost(&self) -> u8 {
         match self {
             Prepared::Nothing => 0,
@@ -87,16 +98,33 @@ impl Prepared {
     }
 }
 
+/// A node's document, loaded the first time a condition asks for it and
+/// not at all when none does.
+struct Lazy<F, D> {
+    load: Option<F>,
+    doc: Option<D>,
+}
+
+impl<F: FnOnce() -> Option<D>, D: AsRef<HeldDoc>> Lazy<F, D> {
+    fn get(&mut self) -> Option<&HeldDoc> {
+        if let Some(load) = self.load.take() {
+            self.doc = load();
+        }
+        self.doc.as_ref().map(AsRef::as_ref)
+    }
+}
+
 /// A match's conditions, ready to judge nodes with.
 #[derive(Debug)]
-pub(crate) struct Matcher {
+pub struct Matcher {
     conditions: Vec<Prepared>,
     today: NaiveDate,
 }
 
 impl Matcher {
     /// `None` for a query that is not a match, or one with a condition this
-    /// version does not know (it would find too much without it).
+    /// version does not know (it would find too much without it). `today` is
+    /// the date the person sees, which a date typed as `Friday` is read from.
     pub fn of(query: &Query, today: NaiveDate) -> Option<Matcher> {
         let Query::Match { all, .. } = query else { return None };
         let mut conditions = Vec::new();
@@ -123,33 +151,48 @@ impl Matcher {
         Some(Matcher { conditions, today })
     }
 
-    /// Whether every condition holds for the node `fields` describes. Its
-    /// tags are the entered ones in `fields` and the #hashtags in `doc`'s
-    /// text (docs/HASHTAGS_CONTRACT.md), read only when a tag condition asks
-    /// and the entered tags did not answer it.
-    pub fn matches(&self, doc: &(impl AsRef<HeldDoc> + ?Sized), fields: &NodeFields) -> bool {
-        let doc = doc.as_ref();
-        let mut text: Option<String> = None;
-        let mut text_tags: Option<Vec<String>> = None;
-        let mut tagged = |tag: &str| {
-            fields.tags.iter().chain(&fields.text_tags).any(|t| tag_key(t) == tag)
-                || (fields.text_tags.is_empty() && text_tags.get_or_insert_with(|| doc.text_tags()).iter().any(|t| tag_key(t) == tag))
-        };
-        self.conditions.iter().all(|c| match c {
-            Prepared::Nothing => false,
-            Prepared::Tag(tag) => tagged(tag),
-            Prepared::NoTag(tag) => !tagged(tag),
-            Prepared::Type(t) => is_type(fields, t),
-            Prepared::Field { name, is, value } => self.field_holds(fields, name, *is, value.as_ref()),
-            Prepared::Text(words) => {
-                let haystack = text.get_or_insert_with(|| format!("{}\n{}", fields.title, doc.text()).to_lowercase());
-                words.iter().all(|w| haystack.contains(w.as_str()))
+    /// Whether every condition holds for the node `entry` describes. `doc`
+    /// reaches its document, and is called at most once, only when a text
+    /// or links-to condition is reached; a document it cannot reach holds
+    /// for neither. An entry whose document has no `node` root yet matches
+    /// nothing.
+    pub fn matches<D: AsRef<HeldDoc>>(&self, entry: &Entry, doc: impl FnOnce() -> Option<D>) -> bool {
+        match entry.fields.as_ref() {
+            Some(fields) => self.matches_fields(fields, doc),
+            None => false,
+        }
+    }
+
+    /// [`Matcher::matches`] over a node's fields as an entry holds them:
+    /// `text_tags` filled from the text ([`crate::NodeDoc::fields`]), since a
+    /// tag condition holds for a #hashtag in the text as for an entered tag
+    /// (docs/HASHTAGS_CONTRACT.md).
+    pub fn matches_fields<D: AsRef<HeldDoc>>(&self, fields: &NodeFields, doc: impl FnOnce() -> Option<D>) -> bool {
+        let mut doc = Lazy { load: Some(doc), doc: None };
+        let mut haystack: Option<String> = None;
+        for condition in &self.conditions {
+            let holds = match condition {
+                Prepared::Nothing => false,
+                Prepared::Tag(tag) => tagged(fields, tag),
+                Prepared::NoTag(tag) => !tagged(fields, tag),
+                Prepared::Type(t) => is_type(fields, t),
+                Prepared::Field { name, is, value } => self.field_holds(fields, name, *is, value.as_ref()),
+                Prepared::Text(words) => {
+                    if haystack.is_none() {
+                        haystack = doc.get().map(|d| format!("{}\n{}", fields.title, d.text()).to_lowercase());
+                    }
+                    haystack.as_deref().is_some_and(|text| words.iter().all(|w| text.contains(w.as_str())))
+                }
+                Prepared::LinksTo(target) => match (target, doc.get()) {
+                    (Some((store, node)), Some(d)) => d.links().iter().any(|l| l.target.store == *store && l.target.node == *node),
+                    _ => false,
+                },
+            };
+            if !holds {
+                return false;
             }
-            Prepared::LinksTo(target) => {
-                let Some((store, node)) = target else { return false };
-                doc.links().iter().any(|l| l.target.store == *store && l.target.node == *node)
-            }
-        })
+        }
+        true
     }
 
     fn field_holds(&self, fields: &NodeFields, name: &str, is: FieldOp, value: Option<&Value>) -> bool {
@@ -183,6 +226,12 @@ impl Matcher {
     }
 }
 
+/// Whether the node is tagged `tag` (a [`tag_key`]): an entered tag or a
+/// #hashtag in its text.
+fn tagged(fields: &NodeFields, tag: &str) -> bool {
+    fields.tags.iter().chain(&fields.text_tags).any(|t| tag_key(t) == tag)
+}
+
 /// A node's field by name, any case.
 fn field_value<'a>(fields: &'a NodeFields, name_lower: &str) -> Option<&'a str> {
     fields.fields.iter().find(|(n, _)| n.trim().to_lowercase() == name_lower).map(|(_, v)| v.as_str())
@@ -202,9 +251,12 @@ fn millis(raw: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(raw).map(|t| t.timestamp_millis()).unwrap_or(0)
 }
 
-/// What a found node is sorted by.
-#[derive(Debug, Clone)]
-pub(crate) enum Key {
+/// What a found node is sorted by. It travels with each hit `matchNodes`
+/// answers, so hits from several servers merge in exactly the order one
+/// would have given them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Key {
     Time(i64),
     /// `None` (a field the node does not have) always sorts last.
     Value(Option<Value>),
@@ -213,7 +265,7 @@ pub(crate) enum Key {
 /// `a` before `b` in a match's order: by key (reversed when `descending`,
 /// except that a missing value stays last), then by title, then by id, so
 /// the order is the same every time.
-pub(crate) fn compare(a: (&Key, &str, NodeId), b: (&Key, &str, NodeId), descending: bool) -> Ordering {
+pub fn compare(a: (&Key, &str, NodeId), b: (&Key, &str, NodeId), descending: bool) -> Ordering {
     let flip = |o: Ordering| if descending { o.reverse() } else { o };
     let by_key = match (a.0, b.0) {
         (Key::Time(x), Key::Time(y)) => flip(x.cmp(y)),
@@ -226,42 +278,4 @@ pub(crate) fn compare(a: (&Key, &str, NodeId), b: (&Key, &str, NodeId), descendi
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use pimble_crdt::NodeDoc;
-
-    fn today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 11, 4).unwrap()
-    }
-
-    #[test]
-    fn values_read_as_typed() {
-        assert_eq!(Value::read("$1,200", today()), Some(Value::Number(1200.0)));
-        assert_eq!(Value::read("2026-11-06", today()), Some(Value::Date("2026-11-06".into())));
-        assert_eq!(Value::read("Open", today()), Some(Value::Text("open".into())));
-        assert_eq!(Value::read("  ", today()), None);
-        let fri = Value::read("2026-11-06", today()).unwrap();
-        let mon = Value::read("2026-11-09", today()).unwrap();
-        assert_eq!(fri.compare(&mon), Some(Ordering::Less));
-        assert_eq!(fri.compare(&Value::Number(3.0)), None);
-    }
-    /// A tag condition holds for a #hashtag in the text as for an entered
-    /// tag, in any case, whether the fields read the text or not
-    /// (docs/HASHTAGS_CONTRACT.md).
-    #[test]
-    fn a_tag_condition_finds_a_hashtag_in_the_text() {
-        let query = |c: Condition| Query::Match { within: None, all: vec![c], order: Order::default(), descending: false, limit: 50 };
-        let tagged = Matcher::of(&query(Condition::Tag { tag: "#Waiting".into() }), today()).unwrap();
-        let untagged = Matcher::of(&query(Condition::NoTag { no_tag: "waiting".into() }), today()).unwrap();
-        let mut doc = NodeDoc::new();
-        doc.init("document", "Note", None, "2026-11-04T10:00:00Z").unwrap();
-        doc.replace_content_markdown("Still #waiting on the plumber.").unwrap();
-        for fields in [doc.fields().unwrap(), doc.stored_fields().unwrap()] {
-            assert!(tagged.matches(&doc, &fields));
-            assert!(!untagged.matches(&doc, &fields));
-        }
-        doc.replace_content_markdown("Done, `#waiting` no more.").unwrap();
-        assert!(!tagged.matches(&doc, &doc.fields().unwrap()));
-        assert!(untagged.matches(&doc, &doc.stored_fields().unwrap()));
-    }
-}
+mod tests;

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use async_trait::async_trait;
 use futures::Stream;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, EntryVersion, LeftShare, LinkResolution, MountRef, MountState, Node, NodeEntry, NodeId, Place, Store, StoreId};
-use pimble_rpc::{PresenceFrame, SearchResultItem, StoreChangeKind, StorePeople, WhoCanOpenResponse};
+use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StoreChangeKind, StorePeople, WhoCanOpenResponse};
 
 use crate::ApiError;
 
@@ -192,6 +192,14 @@ pub trait Backend: MaybeSend + MaybeSync {
         Err(ApiError::not_available("Reading nodes as entries is not available here."))
     }
 
+    /// A query metanode's match, evaluated where the stores live
+    /// (`matchNodes`, docs/STRUCTURE_INDEX_CONTRACT.md section 8): the hits
+    /// in the match's order, each judged, and the stores looked in. A store
+    /// the principal may not read is not looked in.
+    async fn match_nodes(&self, _request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
+        Err(ApiError::not_available("Matching nodes where they live is not available here."))
+    }
+
     /// The stateless reconcile: for each `(node, state vector)` what this
     /// side lacks; with `list_unknown`, also the ids not named (everything
     /// a principal may read that this side does not hold). A tombstone is a
@@ -317,6 +325,10 @@ impl<B: Backend + ?Sized> Backend for std::sync::Arc<B> {
 
     async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
         (**self).all_entries(store).await
+    }
+
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
+        (**self).match_nodes(request).await
     }
 
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {

@@ -1,7 +1,7 @@
 //! The RPC API (`pimble_rpc::PimbleApiServer`) on [`RpcHandler`]. A trait
 //! implementation cannot be split across files, so each method here hands
 //! its request to `handle_<method>`, written in the module that does that
-//! work: `stores` (store lifecycle), `nodes` (reads), `entries` (reads
+//! work: `stores` (store lifecycle), `nodes` (reads), `entries` and `match_nodes` (reads
 //! of the structure index), `tree_edits` and
 //! `moves` (structure), `edits` (`applyEdit`, `syncNodes`), `vault` and
 //! `shares` (encrypted stores and sharing), `cloud` and `account` (the
@@ -14,7 +14,7 @@ use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::{NodeId, StoreId};
 use pimble_rpc::dispatch::{async_trait, PendingSubscriptionSink, SubscriptionResult};
 use pimble_rpc::{
-    AddRemoteStoreRequest, AddScopeBlobsRequest, AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, AgentInfo, AppLinkTakenRequest, ApplyEditRequest,
+    AddRemoteStoreRequest, AddScopeBlobsRequest, AllEntriesRequest, EntriesResponse, GetEntriesRequest, ListEntriesRequest, MatchNodesRequest, MatchNodesResponse, AgentInfo, AppLinkTakenRequest, ApplyEditRequest,
     ApplyEditResponse, BacklinksRequest, BacklinksResponse, CloseStoreRequest, CloudAddHostedStoreRequest,
     CloudHostStoreRequest, CloudHostStoreResponse, CloudListHostedStoresResponse, CloudListSharesResponse,
     CloudPeopleRequest, CloudPersonalSyncRequest, CloudPersonalSyncResponse, CloudRelayStoreRequest,
@@ -440,6 +440,10 @@ impl PimbleApiServer for RpcHandler {
 
     async fn all_entries(&self, ext: &Extensions, request: AllEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
         self.handle_all_entries(ext, request).await
+    }
+
+    async fn match_nodes(&self, ext: &Extensions, request: MatchNodesRequest) -> Result<MatchNodesResponse, ErrorObjectOwned> {
+        self.handle_match_nodes(ext, request).await
     }
 
     async fn create_mount(

@@ -10,6 +10,8 @@
 //! - The rules every holder of a store's documents applies alike (`rules`):
 //!   notifications from a merge, scope repair, the documents' root, Recently
 //!   Deleted, link hops, node assembly, move checks
+//! - A query metanode's match (`matching`): its conditions judged over a
+//!   node's entry, and the walk, order and limit, on the server and the client
 //! - The previous layout, until wave 2 switches the workspace over: per-node
 //!   content documents (`ContentDoc`) and the store document (`StoreDocument`)
 //! - Shared error types
@@ -23,6 +25,7 @@ pub mod hashtags;
 pub mod index;
 pub mod links;
 pub mod markdown;
+pub mod matching;
 pub mod mentions;
 pub mod node_doc;
 pub mod order;

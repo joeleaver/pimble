@@ -13,7 +13,7 @@ use base64::Engine as _;
 use futures::StreamExt;
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
-use pimble_rpc::{EditOperation, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
+use pimble_rpc::{EditOperation, MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
 
 use crate::backend::{Backend, ChangeStream, Entries, MaybeSend, MaybeSync, Moved, NodeInit, PresenceStream, StoreChange, SyncedDoc};
 use crate::ApiError;
@@ -126,6 +126,11 @@ impl Backend for RpcBackend {
     async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
         let c = self.client().await?;
         c.all_entries(store).await.map(entries_of).map_err(|e| err(&c, e))
+    }
+
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
+        let c = self.client().await?;
+        c.match_nodes(request).await.map_err(|e| err(&c, e))
     }
 
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {
