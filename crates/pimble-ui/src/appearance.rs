@@ -5,7 +5,7 @@
 //! colors are `#rrggbb` (`COLOR`, `BACKGROUND`); the stored values are never
 //! altered, only the way they are drawn on the current theme.
 
-use pimble_core::{node_types, Node};
+use pimble_core::{node_types, Node, NodeMetadata};
 use rinch::prelude::*;
 use rinch_tabler_icons::{render_tabler_icon, TablerIcon, TablerIconStyle, ALL_ICONS};
 
@@ -17,15 +17,21 @@ pub fn icon_by_name(name: &str) -> Option<TablerIcon> {
 /// The icon a node is drawn with: its own, or its type's as the explorer
 /// draws it.
 pub fn node_icon(node: &Node) -> String {
-    if let Some(icon) = node.metadata.icon() {
+    icon_of(&node.node_type, &node.metadata)
+}
+
+/// [`node_icon`] from the two things it reads: the node's type and its
+/// metadata, which a node's entry (`pimble_core::NodeEntry`) has as well.
+pub fn icon_of(node_type: &str, metadata: &NodeMetadata) -> String {
+    if let Some(icon) = metadata.icon() {
         return icon.to_string();
     }
     // A metanode with a query (docs/QUERY_METANODES_CONTRACT.md section 6),
     // whatever its type.
-    if node.metadata.metanode.as_ref().is_some_and(|m| m.is_query()) {
+    if metadata.metanode.as_ref().is_some_and(|m| m.is_query()) {
         return TablerIcon::FilterSearch.name().to_string();
     }
-    let icon = match node.node_type.as_str() {
+    let icon = match node_type {
         node_types::FOLDER => TablerIcon::Folder,
         node_types::MOUNT => TablerIcon::Link,
         node_types::BOARD => TablerIcon::Chalkboard,

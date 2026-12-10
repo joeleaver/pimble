@@ -96,7 +96,7 @@ fn a_moved_theme_is_seen_in_its_group() {
     let s = t.store_id;
     let mount = Node::document("Mounted");
     let m = mount.id;
-    store.upsert_node(s, mount);
+    store.upsert_node(s, &mount);
     let source = pimble_core::MountRef { source_store: s, source_node: t.folder, source_path: None, source_remote: None };
     store.set_mount_state(s, m, pimble_core::MountState::Live, source);
     store.internal_shown[InternalKind::Theme.index()].set(true);

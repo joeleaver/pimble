@@ -158,7 +158,7 @@ fn a_document_deleted_elsewhere_closes_in_every_pane_holding_it() {
     let (store, events, _commands) = store_with_events();
     let (store_id, parent, shared, other) = two_panes_on_one_document(store);
 
-    let other_node = store.get_node_signal(store_id, other).map(|n| n.with(|n| n.clone()));
+    let other_node = store.get_node_signal(store_id, other).map(|n| pimble_core::Node::from_entry(n.get(), Vec::new()));
     events.send(shown(store_id, Vec::new(), vec![(parent, other_node.into_iter().collect())], vec![shared])).unwrap();
     pump(store);
 
@@ -461,7 +461,7 @@ fn a_new_text_opens_in_the_focused_pane_and_is_named_in_place() {
     assert_eq!(store.selected_id.get(), Some(value.clone()), "and the tree's row is it");
     assert!(
         commands.try_iter().any(|c| matches!(c, BackendCommand::GetNode { store_id: s, node_id: n } if s == store_id && n == node_id)),
-        "a node the cache has not seen is fetched, which starts its session"
+        "the node is fetched, and its answer starts its session"
     );
     for pane in [0, 1] {
         assert_eq!(store.panes[pane].selected.get(), Some(format!("node_{store_id}_{shared}")), "pane {pane} keeps its note");
@@ -494,4 +494,36 @@ fn a_new_sheet_or_a_node_made_elsewhere_opens_nothing() {
     events.send(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id: elsewhere, request: None }).unwrap();
     pump(store);
     assert_eq!(store.selected_id.get(), None, "only the node the explorer asked for opens");
+}
+
+/// Opening a document held only as a row: the row has no content, so the
+/// pane asks for the node and shows nothing yet; the backend's answer opens
+/// it (docs/STRUCTURE_INDEX_CONTRACT.md section 4.4).
+#[test]
+fn a_document_opens_from_the_backends_answer() {
+    let (store, events, commands) = store_with_events();
+    let tree_state = UseTreeReturn::new(UseTreeOptions::default());
+    let store_id = StoreId::new();
+    let mut node = pimble_core::Node::document("Plans");
+    let mut doc = pimble_crdt::NodeDoc::new();
+    doc.init("document", "Plans", None, "2026-12-09T00:00:00Z").unwrap();
+    doc.replace_plain_text("Paint the shed.").unwrap();
+    node.content = doc.save();
+    store.upsert_entry(store_id, node.entry());
+    let pane = store.focused();
+
+    crate::app::open_node(store, tree_state, format!("node_{store_id}_{}", node.id));
+    assert!(
+        commands.try_iter().any(|c| matches!(c, BackendCommand::GetNode { store_id: s, node_id: n } if s == store_id && n == node.id)),
+        "its document is asked for"
+    );
+    assert_eq!(untracked(|| store.pane(pane).active_edit.get()), None, "nothing is shown before it comes");
+    assert!(!untracked(|| store.pane(pane).show_editor.get()));
+
+    events.send(BackendEvent::NodeLoaded { store_id, node: node.clone() }).unwrap();
+    process_backend_events(store, tree_state);
+    assert_eq!(untracked(|| store.pane(pane).active_edit.get()), Some(crate::state::ActiveEdit { store_id, node_id: node.id }));
+    assert!(untracked(|| store.pane(pane).show_editor.get()), "the answer opens it");
+    let held = crate::editor::editor(pane).collab_snapshot().expect("the editor holds the document");
+    assert_eq!(pimble_crdt::NodeDoc::text_of(&held).trim(), "Paint the shed.");
 }

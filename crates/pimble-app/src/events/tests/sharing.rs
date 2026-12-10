@@ -108,7 +108,7 @@ fn sharing_from_an_unhosted_store(store: AppStore) -> (StoreId, NodeId) {
     let pasta = pimble_core::Node::document("Pasta");
     let (store_id, node_id) = (local.id, pasta.id);
     store.upsert_store(local);
-    store.upsert_node(store_id, pasta);
+    store.upsert_node(store_id, &pasta);
     store.ensure_sync_entry(store_id);
     store.cloud_signed_in.set(true);
     store.share_modal_node.set(Some((store_id, node_id)));

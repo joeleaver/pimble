@@ -1,9 +1,10 @@
 //! Opening a node in a pane, and stepping through a pane's history.
 
+use pimble_core::{NodeEntry, StoreId};
 use rinch::prelude::*;
 
 use crate::protocol::BackendCommand;
-use crate::editor::{start_editing, stop_editing};
+use crate::editor::stop_editing;
 use crate::panes::PaneId;
 use crate::state::{parse_tree_value, AppStore};
 
@@ -78,85 +79,50 @@ fn show_in_pane(store: AppStore, tree_state: UseTreeReturn, pane: PaneId, value:
         tree_state.controller.set_anchor(Some(&value));
     }
 
-    // Offline-first: a document opens from the cached content at once and
-    // `start_editing` then reconciles the session with the server (state
-    // vector in, diff out), so a cache that is behind the server (this
-    // window's own earlier session, another window, a replica) is merged
-    // in place rather than reloaded. A node the cache has never seen is
-    // fetched; `NodeLoaded` starts the session then.
+    // What the pane shows is decided from the node's entry; its document
+    // comes with the backend's answer (`GetNode`, then `NodeLoaded`, whose
+    // `open_in_panes` starts the view: the one path a document is opened
+    // through), and the view then reconciles with the server. A row holds
+    // no content (docs/STRUCTURE_INDEX_CONTRACT.md section 4.4).
     let parsed = parse_tree_value(&value);
-    let mut is_board = false;
-    let mut is_sheet = false;
-    let mut is_discussion = false;
-    let mut is_metanode = false;
-    let mut is_theme = false;
-    let (title_opt, content_bytes_opt, is_document, sel_ids) = if let Some((s_id, node_id_opt)) = parsed {
-        if let Some(n_id) = node_id_opt {
-            let result = store.get_node_signal(s_id, n_id).map(|sig| {
+    let mut shows = Shows::Nothing;
+    let (title_opt, sel_ids) = match parsed {
+        Some((s_id, Some(n_id))) => {
+            let judged = store.get_node_signal(s_id, n_id).map(|sig| {
                 sig.with(|node| {
-                    let label = if !node.metadata.title.is_empty() {
-                        node.metadata.title.clone()
-                    } else {
-                        "Untitled".to_string()
-                    };
-                    let is_doc = node.node_type == pimble_core::node_types::DOCUMENT;
-                    let board = node.node_type == pimble_core::node_types::BOARD;
-                    let sheet = node.node_type == pimble_core::node_types::SHEET;
-                    let discussion = node.node_type == pimble_core::node_types::DISCUSSION;
+                    let label = if node.metadata.title.is_empty() { "Untitled".to_string() } else { node.metadata.title.clone() };
                     // A node with no viewer of its own may be shown by its
                     // parent's child viewer (a kanban's column).
                     crate::metanodes::ask_for_parent(store, s_id, node);
-                    let metanode = crate::metanodes::shows_as_metanode(store, s_id, node);
-                    let theme = node.node_type == pimble_core::node_types::THEME;
-                    (label, node.content.clone(), is_doc, board, sheet, discussion, metanode, theme)
+                    (label, Shows::of(store, s_id, node))
                 })
             });
-            match result {
-                // A metanode shows its outline whatever its type
-                // (docs/METANODES_CONTRACT.md section 1.4).
-                Some((label, _, _, _, _, _, true, _)) => {
-                    is_metanode = true;
-                    (Some(label), None, false, Some((s_id, n_id)))
-                }
-                // A theme node opens in the theme editor
-                // (docs/THEMES_CONTRACT.md section 9).
-                Some((label, _, _, _, _, _, false, true)) => {
-                    is_theme = true;
-                    (Some(label), None, false, Some((s_id, n_id)))
-                }
-                Some((label, content, is_doc, board, sheet, discussion, false, false)) => {
-                    is_board = board;
-                    is_sheet = sheet;
-                    is_discussion = discussion;
-                    (Some(label), Some(content), is_doc, Some((s_id, n_id)))
+            match judged {
+                Some((label, judged)) => {
+                    shows = judged;
+                    (Some(label), Some((s_id, n_id)))
                 }
                 None => {
                     store.send(BackendCommand::GetNode { store_id: s_id, node_id: n_id });
-                    (None, None, false, None)
+                    (None, None)
                 }
             }
-        } else {
-            let title = store.get_store_signal(s_id)
-                .map(|sig| sig.with(|s| s.name.clone()));
-            match title {
-                Some(t) => (Some(t), Some(Vec::new()), false, None),
-                None => (None, None, false, None),
-            }
         }
-    } else {
-        (None, None, false, None)
+        Some((s_id, None)) => (store.get_store_signal(s_id).map(|sig| sig.with(|s| s.name.clone())), None),
+        None => (None, None),
     };
 
-    state.show_editor.set(is_document);
-    state.show_board.set(is_board);
-    state.show_sheet.set(is_sheet);
-    state.show_discussion.set(is_discussion);
+    // A view shows once its document is here (`open_in_panes`).
+    state.show_editor.set(false);
+    state.show_board.set(false);
+    state.show_sheet.set(false);
+    state.show_discussion.set(false);
 
     if let Some(title) = title_opt.filter(|_| focused) {
         store.node_title.set(title);
     }
 
-    if is_theme {
+    if shows == Shows::Theme {
         if let Some((s_id, n_id)) = sel_ids {
             super::start_theme_editor(store, pane, s_id, n_id);
         }
@@ -166,7 +132,7 @@ fn show_in_pane(store: AppStore, tree_state: UseTreeReturn, pane: PaneId, value:
     // Whatever theme the pane showed, it shows this instead.
     super::stop_theme_editor(store, pane);
 
-    if is_metanode {
+    if shows == Shows::Metanode {
         if let Some((s_id, n_id)) = sel_ids {
             crate::metanodes::start(store, pane, s_id, n_id);
         }
@@ -176,34 +142,41 @@ fn show_in_pane(store: AppStore, tree_state: UseTreeReturn, pane: PaneId, value:
     // Whatever metanode the pane showed, it shows this instead.
     crate::metanodes::stop(store, pane);
 
-    if is_document {
-        let content_bytes = content_bytes_opt.unwrap_or_default();
-        if let Some((s_id, n_id)) = sel_ids {
-            start_editing(store, pane, s_id, n_id, &content_bytes);
-        }
-    } else if is_board {
-        // A board node (docs/IMAGE_MARKUP_CONTRACT.md section 1): the pane
-        // shows its board, the editor stays mounted and hidden.
-        let content_bytes = content_bytes_opt.unwrap_or_default();
-        if let Some((s_id, n_id)) = sel_ids {
-            crate::boards::start(store, pane, s_id, n_id, &content_bytes);
-        }
-    } else if is_sheet {
-        // A sheet node (docs/SHEETS_CONTRACT.md section 1): the pane shows
-        // its tables, the editor stays mounted and hidden.
-        let content_bytes = content_bytes_opt.unwrap_or_default();
-        if let Some((s_id, n_id)) = sel_ids {
-            crate::sheets::start(store, pane, s_id, n_id, &content_bytes);
-        }
-    } else if is_discussion {
-        // A discussion (docs/DISCUSSIONS_CONTRACT.md): the pane shows its
-        // thread, the editor stays mounted and hidden.
-        let content_bytes = content_bytes_opt.unwrap_or_default();
-        if let Some((s_id, n_id)) = sel_ids {
-            crate::discussions::start(store, pane, s_id, n_id, &content_bytes);
-        }
-    } else {
-        stop_editing(store, pane);
+    // Whatever document the pane held, it lets go of it.
+    stop_editing(store, pane);
+    crate::boards::stop(store, pane);
+    crate::sheets::stop(store, pane);
+    crate::discussions::stop(store, pane);
+    if let (Shows::Document, Some((s_id, n_id))) = (shows, sel_ids) {
+        store.send(BackendCommand::GetNode { store_id: s_id, node_id: n_id });
     }
     store.editor_dirty.set(false);
+}
+
+/// What a pane shows for a node, judged from its entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    Nothing,
+    /// Its outline (docs/METANODES_CONTRACT.md section 1.4), whatever its
+    /// type: a metanode, or a node a child viewer shows.
+    Metanode,
+    /// The theme editor (docs/THEMES_CONTRACT.md section 9).
+    Theme,
+    /// Its document, in the view its type has: text, a canvas, a sheet or
+    /// a discussion.
+    Document,
+}
+
+impl Shows {
+    fn of(store: AppStore, store_id: StoreId, node: &NodeEntry) -> Shows {
+        use pimble_core::node_types::{BOARD, DISCUSSION, DOCUMENT, SHEET, THEME};
+        if crate::metanodes::shows_as_metanode(store, store_id, node) {
+            return Shows::Metanode;
+        }
+        match node.node_type.as_str() {
+            THEME => Shows::Theme,
+            DOCUMENT | BOARD | SHEET | DISCUSSION => Shows::Document,
+            _ => Shows::Nothing,
+        }
+    }
 }

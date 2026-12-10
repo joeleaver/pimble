@@ -8,7 +8,7 @@ use pimble_core::plan::{self, StoreFacts, TreeView};
 use pimble_core::{NodeId, StoreAccess, StoreId};
 use rinch::prelude::untracked;
 
-use crate::state::{parse_tree_value, AppStore};
+use crate::state::{parse_tree_value, AppStore, NodeShape, RowEntry};
 
 /// `AppStore` seen as a tree ([`AppStore::view`]).
 #[derive(Clone, Copy)]
@@ -69,7 +69,7 @@ impl TreeView for AppView {
     }
 
     fn held_access(&self, store_id: StoreId, node_id: NodeId) -> Option<StoreAccess> {
-        self.0.get_node_signal(store_id, node_id).map(|sig| untracked(|| sig.with(|n| n.access)))
+        self.0.get_node_signal(store_id, node_id).map(|sig| untracked(|| sig.with(|n| n.access())))
     }
 
     fn label(&self, store_id: StoreId, node_id: NodeId) -> String {

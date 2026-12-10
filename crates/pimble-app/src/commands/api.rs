@@ -154,6 +154,11 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             Some(BackendEvent::MetanodeRead { store_id, node_id, forest, lives })
         }
 
+        C::SetField { store_id, node_id, name, value } => {
+            let edited = api.edit(Addr::new(store_id, node_id), move |doc, now| doc.set_field(&name, value.as_deref(), now)).await;
+            renamed(ctx, store_id, node_id, edited).await
+        }
+
         C::SetMetanode { store_id, node_id, viewer, source } => {
             let edited = api.set_metanode(Addr::new(store_id, node_id), viewer.as_deref(), source.as_ref()).await;
             renamed(ctx, store_id, node_id, edited).await

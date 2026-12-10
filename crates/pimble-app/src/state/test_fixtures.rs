@@ -11,8 +11,8 @@ pub(crate) fn store_with_a_child() -> (AppStore, StoreId, NodeId) {
     let child = Node::document("Recipes");
     let (store_id, child_id) = (store.id, child.id);
     app.upsert_store(store);
-    app.upsert_node(store_id, root.clone());
-    app.upsert_node(store_id, child);
+    app.upsert_node(store_id, &root);
+    app.upsert_node(store_id, &child);
     app.set_children(store_id, root.id, vec![(store_id, child_id)]);
     (app, store_id, child_id)
 }
@@ -51,7 +51,7 @@ pub(super) fn a_replica_of_two_shares() -> (AppStore, StoreId, [NodeId; 2], [Nod
     app.set_children(store_id, trips.id, vec![(store_id, rome.id)]);
     let ids = ([recipes.id, trips.id], [pasta.id, rome.id]);
     for node in [recipes, trips, pasta, rome] {
-        app.upsert_node(store_id, node);
+        app.upsert_node(store_id, &node);
     }
     (app, store_id, ids.0, ids.1)
 }
@@ -83,9 +83,9 @@ pub(crate) fn a_store_with_themes() -> (AppStore, WithThemes) {
     inner.parent_id = Some(ids.folder);
     for mut n in [book, code, folder] {
         n.parent_id = Some(root);
-        app.upsert_node(store_id, n);
+        app.upsert_node(store_id, &n);
     }
-    app.upsert_node(store_id, inner);
+    app.upsert_node(store_id, &inner);
     app.set_children(store_id, root, vec![(store_id, ids.book), (store_id, recipes), (store_id, ids.code), (store_id, ids.folder)]);
     app.set_children(store_id, ids.folder, vec![(store_id, ids.inner)]);
     (app, ids)

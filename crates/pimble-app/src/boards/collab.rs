@@ -6,7 +6,7 @@ use super::*;
 
 /// Start showing board node `node_id` in pane `pane`: hold its document,
 /// subscribe to it (once per node), and reconcile with the server's copy.
-/// `content` is the node's document as the cache has it; another pane of
+/// `content` is the node's document as the backend answered it; another pane of
 /// this window holding the node is the fresher copy and is joined instead.
 pub(crate) fn start(store: AppStore, pane: PaneId, store_id: StoreId, node_id: NodeId, content: &[u8]) {
     // Whatever the pane held goes first: its editor's session, or a board.
@@ -88,8 +88,7 @@ pub(crate) fn start(store: AppStore, pane: PaneId, store_id: StoreId, node_id: N
     crate::pictures::retry_missing();
 }
 
-/// Stop showing pane `pane`'s board, if it shows one: the node cache gets the
-/// document as this pane last had it.
+/// Stop showing pane `pane`'s board, if it shows one.
 pub(crate) fn stop(store: AppStore, pane: PaneId) {
     tools::end_text(store, pane);
     // A picture not placed yet goes; a paint selection's pixels stay where
@@ -120,9 +119,6 @@ pub(crate) fn stop(store: AppStore, pane: PaneId) {
         // made for a mark that never came) is dropped.
         state.markup.set(false);
         state.show_board.set(false);
-    } else if let Some(sig) = store.get_node_signal(session.store_id, session.node_id) {
-        let bytes = session.doc.save();
-        sig.update(|node| node.content = bytes);
     }
     state.board.set(None);
     state.board_marks.set((0, true));

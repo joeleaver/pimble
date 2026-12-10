@@ -4,17 +4,26 @@
 //! elsewhere (a column's parent arrived or became a kanban, the plugins
 //! changed).
 
-use pimble_core::{Node, NodeId, StoreId};
+use pimble_core::{NodeEntry, NodeId, StoreId};
 use rinch::prelude::*;
 
 use crate::editor::start_editing;
 use crate::panes::PaneId;
+use crate::protocol::BackendCommand;
 use crate::state::{parse_tree_value, AppStore};
 
 /// Every pane opened on `node` (of `store_id`) shows it as what it is now.
-pub(crate) fn open_in_panes(store: AppStore, store_id: StoreId, node: &Node) {
+/// A pane whose view of it has to start takes the node's document from
+/// `content`, the backend's answer with it; without one (the pane is
+/// judged again from the node's entry) the node is asked for, and the
+/// answer starts the view.
+pub(crate) fn open_in_panes(store: AppStore, store_id: StoreId, node: &NodeEntry, content: Option<&[u8]>) {
     let node_id = node.id;
-    let content_bytes = &node.content;
+    let mut ask = false;
+    let mut content_bytes = || {
+        ask |= content.is_none();
+        content
+    };
     crate::metanodes::ask_for_parent(store, store_id, node);
     for pane in store.panes_showing(store_id, node_id) {
         if pane == store.focused() {
@@ -47,26 +56,32 @@ pub(crate) fn open_in_panes(store: AppStore, store_id: StoreId, node: &Node) {
             crate::metanodes::stop(store, pane);
         }
         if node.node_type == pimble_core::node_types::DISCUSSION && !already_discussing {
-            // A discussion (docs/DISCUSSIONS_CONTRACT.md).
-            state.show_editor.set(false);
-            state.show_board.set(false);
-            state.show_sheet.set(false);
-            state.show_discussion.set(true);
-            crate::discussions::start(store, pane, store_id, node_id, content_bytes);
+            if let Some(content) = content_bytes() {
+                // A discussion (docs/DISCUSSIONS_CONTRACT.md).
+                state.show_editor.set(false);
+                state.show_board.set(false);
+                state.show_sheet.set(false);
+                state.show_discussion.set(true);
+                crate::discussions::start(store, pane, store_id, node_id, content);
+            }
         }
         if node.node_type == pimble_core::node_types::SHEET && !already_sheeting {
-            // A sheet node (docs/SHEETS_CONTRACT.md section 1).
-            state.show_editor.set(false);
-            state.show_board.set(false);
-            state.show_sheet.set(true);
-            crate::sheets::start(store, pane, store_id, node_id, content_bytes);
+            if let Some(content) = content_bytes() {
+                // A sheet node (docs/SHEETS_CONTRACT.md section 1).
+                state.show_editor.set(false);
+                state.show_board.set(false);
+                state.show_sheet.set(true);
+                crate::sheets::start(store, pane, store_id, node_id, content);
+            }
         }
         if node.node_type == pimble_core::node_types::BOARD && !already_boarding {
-            // A board node (docs/IMAGE_MARKUP_CONTRACT.md): the pane shows
-            // its board, its editor hidden.
-            state.show_editor.set(false);
-            state.show_board.set(true);
-            crate::boards::start(store, pane, store_id, node_id, content_bytes);
+            if let Some(content) = content_bytes() {
+                // A board node (docs/IMAGE_MARKUP_CONTRACT.md): the pane
+                // shows its board, its editor hidden.
+                state.show_editor.set(false);
+                state.show_board.set(true);
+                crate::boards::start(store, pane, store_id, node_id, content);
+            }
         }
         let already_theming = untracked(|| state.theme.get())
             .is_some_and(|t| t.store_id == store_id && t.node_id == node_id);
@@ -76,18 +91,23 @@ pub(crate) fn open_in_panes(store: AppStore, store_id: StoreId, node: &Node) {
             crate::app::start_theme_editor(store, pane, store_id, node_id);
         }
         if node.node_type == pimble_core::node_types::DOCUMENT && !already_editing {
-            // `open_node` could not tell this was a document (a search hit
-            // the tree had not loaded), so the pane is still hidden: show
-            // it with the session.
-            state.show_editor.set(true);
-            start_editing(store, pane, store_id, node_id, content_bytes);
+            if let Some(content) = content_bytes() {
+                // The pane's document arrived (`open_node` asked for it, or
+                // could not tell this was a document: a search hit the tree
+                // had not loaded): show it with the session.
+                state.show_editor.set(true);
+                start_editing(store, pane, store_id, node_id, content);
+            }
         }
+    }
+    if ask {
+        store.send(BackendCommand::GetNode { store_id, node_id });
     }
 }
 
 /// The nodes the panes hold that the window has, once each.
-fn held_in_panes(store: AppStore) -> Vec<(StoreId, Node)> {
-    let mut held: Vec<(StoreId, Node)> = Vec::new();
+fn held_in_panes(store: AppStore) -> Vec<(StoreId, NodeEntry)> {
+    let mut held: Vec<(StoreId, NodeEntry)> = Vec::new();
     for pane in PaneId::ALL {
         let Some((store_id, Some(node_id))) = untracked(|| store.pane(pane).selected.get()).and_then(|v| parse_tree_value(&v)) else { continue };
         if held.iter().any(|(s, n)| *s == store_id && n.id == node_id) {
@@ -106,7 +126,7 @@ fn held_in_panes(store: AppStore) -> Vec<(StoreId, Node)> {
 pub(super) fn rejudge_children(store: AppStore, store_id: StoreId, parent: NodeId) {
     for (s, node) in held_in_panes(store) {
         if s == store_id && node.parent_id == Some(parent) {
-            open_in_panes(store, s, &node);
+            open_in_panes(store, s, &node, None);
         }
     }
 }
@@ -115,6 +135,6 @@ pub(super) fn rejudge_children(store: AppStore, store_id: StoreId, parent: NodeI
 /// show its node now or no longer.
 pub(crate) fn rejudge_panes(store: AppStore) {
     for (store_id, node) in held_in_panes(store) {
-        open_in_panes(store, store_id, &node);
+        open_in_panes(store, store_id, &node, None);
     }
 }

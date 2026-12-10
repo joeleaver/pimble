@@ -92,13 +92,9 @@ impl Chip {
 }
 
 /// The chips of a node: every tag, each text tag with its places in `content`
-/// (the node's document; counted only when it has text tags).
-pub(crate) fn chips(tags: &[String], text_tags: &[String], content: &[u8]) -> Vec<Chip> {
-    let counts = if text_tags.is_empty() {
-        Vec::new()
-    } else {
-        pimble_crdt::NodeDoc::load(content).map(|d| d.text_tag_counts()).unwrap_or_default()
-    };
+/// (`counts`, as the editor holding the node's document read them; a text
+/// tag counted nowhere is in one place).
+pub(crate) fn chips(tags: &[String], text_tags: &[String], counts: &[(String, usize)]) -> Vec<Chip> {
     let same = pimble_crdt::hashtags::same_tag;
     tags.iter()
         .map(|tag| {
@@ -114,11 +110,16 @@ pub(crate) fn chips(tags: &[String], text_tags: &[String], content: &[u8]) -> Ve
         .collect()
 }
 
-/// The chips of `(s, n)` as this window has them, tracked.
+/// The chips of `(s, n)` as this window has them, tracked: its tags from
+/// its entry, how often each is in the text from the focused pane's editor
+/// when that holds it.
 fn node_chips(store: AppStore, node: Option<(StoreId, NodeId)>) -> Vec<Chip> {
     let Some((s, n)) = node else { return Vec::new() };
     let Some(sig) = store.node_data.with(|map| map.get(&(s, n)).copied()) else { return Vec::new() };
-    sig.with(|node| chips(&node.metadata.tags, &node.metadata.text_tags, &node.content))
+    let pane = store.pane(store.focused_pane.get());
+    let editing = pane.active_edit.get().is_some_and(|e| (e.store_id, e.node_id) == (s, n));
+    let counts = if editing { pane.text_tag_counts.get() } else { Vec::new() };
+    sig.with(|node| chips(&node.metadata.tags, &node.metadata.text_tags, &counts))
 }
 
 /// The panel's "Tags" section.
@@ -249,7 +250,7 @@ mod tests {
         doc.init("document", "Note", None, "2026-11-20T10:00:00Z").unwrap();
         doc.replace_content_markdown("About #Pimble and #pimble, and #home.").unwrap();
         let node = doc.fields().unwrap().into_node(NodeId::new());
-        let chips = chips(&node.metadata.tags, &node.metadata.text_tags, &doc.save());
+        let chips = chips(&node.metadata.tags, &node.metadata.text_tags, &doc.text_tag_counts());
         assert_eq!(chips.iter().map(|c| (c.tag.as_str(), c.in_text)).collect::<Vec<_>>(), [("Pimble", Some(2)), ("home", Some(1))]);
         assert_eq!(chips[0].tooltip(), "From the text: #Pimble (2 places). \u{d7} removes it from the text.");
         let entered = chips_of_entered();

@@ -84,7 +84,7 @@ fn selection_target(store: AppStore) -> Option<(StoreId, NodeId, String)> {
     let (store_id, node_id) = parse_tree_value(&untracked(|| store.selected_id.get())?)?;
     let node_id = node_id.or_else(|| store.root_node_id(store_id))?;
     let (store_id, node_id, title) = match store.get_node_signal(store_id, node_id).map(|s| untracked(|| s.get())) {
-        Some(node) => match node.mount_ref() {
+        Some(node) => match crate::state::NodeShape::mount_ref(&node) {
             Some(mount) => (mount.source_store, mount.source_node, node.metadata.title.clone()),
             None => (store_id, node_id, node.metadata.title.clone()),
         },

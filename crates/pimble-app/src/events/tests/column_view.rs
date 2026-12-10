@@ -66,7 +66,7 @@ fn a_pane_shows_a_column_once_its_kanban_arrives_and_stops_when_it_leaves() {
     assert!(sent.iter().any(|c| matches!(c, BackendCommand::GetMetanode { node_id, .. } if *node_id == column.id)), "the column's forest is asked for");
 
     let archive = Node::folder("Archive");
-    store.upsert_node(store_id, archive.clone());
+    store.upsert_node(store_id, &archive);
     column.parent_id = Some(archive.id);
     loaded(&events, store, store_id, &column);
     assert_eq!(shown_as_metanode(store), None, "moved out of the kanban, it is a plain node again");
@@ -80,7 +80,7 @@ fn the_plugins_loading_after_a_restore_show_the_column() {
     let store_id = StoreId::new();
     let board = kanban("Board");
     let column = column_under(board.id);
-    store.upsert_node(store_id, board);
+    store.upsert_node(store_id, &board);
     open_in_first_pane(store, store_id, column.id);
     loaded(&events, store, store_id, &column);
     assert_eq!(shown_as_metanode(store), None, "no plugin provides a column viewer yet");

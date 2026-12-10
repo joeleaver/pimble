@@ -11,8 +11,7 @@
 use std::cell::{Cell, RefCell};
 
 use pimble_core::{NodeId, StoreId};
-use pimble_crdt::NodeDoc;
-use pimble_discussion::{Anchor, Discussion};
+use pimble_discussion::Anchor;
 use rinch::prelude::*;
 
 use crate::panes::PaneId;
@@ -84,9 +83,8 @@ fn anchored(store: AppStore, pane: PaneId) -> (Option<StoreId>, Vec<(NodeId, Vec
         .unwrap_or_default()
         .into_iter()
         .filter(|(id, _)| !super::inline_in(pane, active.store_id, *id))
-        .filter_map(|(id, node)| {
-            let doc = NodeDoc::load(&node?.content).ok()?;
-            match Discussion::of_node(&doc).read().anchor {
+        .filter_map(|(id, held)| {
+            match held?.snap.anchor {
                 Some(Anchor::Text { sticky }) => Some((id, sticky)),
                 _ => None,
             }
@@ -169,10 +167,10 @@ fn markers(store: AppStore, store_id: Option<StoreId>, lines: &[MarginLine], rig
     let mut out: Vec<Marker> = Vec::new();
     for line in lines {
         let Ok(id) = NodeId::parse(&line.key) else { continue };
-        let Some(node) = store.get_node_signal(store_id, id).map(|sig| sig.get()) else { continue };
-        let count = NodeDoc::load(&node.content).map(|doc| Discussion::of_node(&doc).read().live_count()).unwrap_or(0);
-        let unread = super::unread_of(store_id, id, &node) > 0;
-        let title = super::row_of(store_id, id, Some(&node), 0.0).topic;
+        let Some(held) = super::listed(store, store_id, id) else { continue };
+        let count = held.snap.live_count();
+        let unread = super::unread_of(store_id, id, &held.snap) > 0;
+        let title = super::row_of(store_id, id, Some(&held), 0.0).topic;
         match out.iter_mut().find(|m| (m.top - line.top).abs() < 0.5) {
             Some(marker) => {
                 marker.ids.push(id);

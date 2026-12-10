@@ -8,16 +8,18 @@ use rinch::prelude::*;
 use rinch::testing::TestApp;
 
 use super::explorer::{render_explorer, start_rename};
-use crate::protocol::{BackendCommand, BackendHandle};
-use crate::state::AppStore;
-use pimble_core::{Node, NodeId, Store, StoreId};
+use crate::protocol::{BackendCommand, BackendEvent, BackendHandle};
+use crate::state::{AppStore, RowEntry};
+use pimble_core::{Node, NodeEntry, NodeId, Store, StoreId};
 
 struct Explorer {
     app: TestApp,
     store: AppStore,
     tree: UseTreeReturn,
     commands: crossbeam_channel::Receiver<BackendCommand>,
+    events: crossbeam_channel::Sender<BackendEvent>,
     store_id: StoreId,
+    root: NodeId,
     plain: NodeId,
     named: NodeId,
 }
@@ -27,7 +29,7 @@ struct Explorer {
 fn explorer() -> Explorer {
     let store = AppStore::new();
     let (cmd_tx, commands) = crossbeam_channel::unbounded::<BackendCommand>();
-    let (_event_tx, event_rx) = crossbeam_channel::bounded(1);
+    let (events, event_rx) = crossbeam_channel::unbounded();
     store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
     let mut info = Store::new_local("Notes", "/tmp/notes.pimble".into());
     let root = Node::folder("Notes");
@@ -35,10 +37,11 @@ fn explorer() -> Explorer {
     let plain = Node::document("");
     let named = Node::folder("Recipes");
     let (store_id, plain_id, named_id) = (info.id, plain.id, named.id);
+    let root = root.entry();
     store.upsert_store(info);
-    store.upsert_node(store_id, root.clone());
-    store.upsert_node(store_id, plain);
-    store.upsert_node(store_id, named);
+    store.upsert_entry(store_id, root.clone());
+    store.upsert_node(store_id, &plain);
+    store.upsert_node(store_id, &named);
     store.set_children(store_id, root.id, vec![(store_id, plain_id), (store_id, named_id)]);
 
     let tree_cell: Rc<Cell<Option<UseTreeReturn>>> = Rc::new(Cell::new(None));
@@ -55,7 +58,7 @@ fn explorer() -> Explorer {
         tree_scroll
     });
     let tree = tree_cell.get().expect("the explorer was built");
-    Explorer { app, store, tree, commands, store_id, plain: plain_id, named: named_id }
+    Explorer { app, store, tree, commands, events, store_id, root: root.id, plain: plain_id, named: named_id }
 }
 
 fn row_value(store_id: StoreId, node_id: NodeId) -> String {
@@ -157,10 +160,10 @@ fn row_item(app: &TestApp, value: &str) -> NodeHandle {
 }
 
 /// Node `id` of the explorer's store as it is now, changed by `f`.
-fn change_node(e: &Explorer, id: NodeId, f: impl FnOnce(&mut Node)) {
+fn change_node(e: &Explorer, id: NodeId, f: impl FnOnce(&mut NodeEntry)) {
     let mut node = e.store.get_node_signal(e.store_id, id).map(|sig| untracked(|| sig.get())).expect("the node is held");
     f(&mut node);
-    e.store.upsert_node(e.store_id, node);
+    e.store.upsert_entry(e.store_id, node);
 }
 
 #[test]
@@ -170,14 +173,14 @@ fn discussions_appear_and_go_on_a_row_already_drawn() {
     let item = row_item(&e.app, &value).node_id();
     assert!(e.app.query_all(".pimble-tree-discussions").is_empty(), "no discussions, no count");
 
-    change_node(&e, e.named, |n| n.attachments = 2);
+    change_node(&e, e.named, |n| n.set_attachments(2));
     e.app.settle();
     let shown = e.app.query_all(".pimble-tree-discussions");
     assert_eq!(shown.len(), 1, "the count appears when a discussion does");
     assert!(e.app.text(&shown[0]).contains('2'), "and says how many");
     assert_eq!(row_item(&e.app, &value).node_id(), item, "the row was not drawn again");
 
-    change_node(&e, e.named, |n| n.attachments = 0);
+    change_node(&e, e.named, |n| n.set_attachments(0));
     e.app.settle();
     assert!(e.app.query_all(".pimble-tree-discussions").is_empty(), "the count goes with the last one");
     assert_eq!(row_item(&e.app, &value).node_id(), item);
@@ -235,11 +238,11 @@ fn the_unread_dot_follows_what_is_read() {
         .unwrap();
     discussion.content = doc.save();
     let discussion_id = discussion.id;
-    e.store.upsert_node(e.store_id, discussion);
+    crate::discussions::take(e.store, e.store_id, &discussion);
     e.store.attachments.update(|map| {
         map.insert((e.store_id, e.named), vec![discussion_id]);
     });
-    change_node(&e, e.named, |n| n.attachments = 1);
+    change_node(&e, e.named, |n| n.set_attachments(1));
     e.app.settle();
     let item = row_item(&e.app, &value).node_id();
     let dot_shown = |app: &TestApp| {
@@ -270,7 +273,7 @@ fn a_node_just_made_mounts_with_an_empty_focused_rename_box() {
     crate::state::set_pending_create(e.store_id, root, String::new());
     let value = crate::state::take_pending_create(e.store_id, root, made_id).expect("the node the explorer asked for");
     assert_eq!(value, row_value(e.store_id, made_id));
-    e.store.upsert_node(e.store_id, made);
+    e.store.upsert_node(e.store_id, &made);
     e.store.set_children(e.store_id, root, vec![(e.store_id, e.plain), (e.store_id, e.named), (e.store_id, made_id)]);
     e.store.bump_tree_structure();
     e.app.settle();
@@ -282,4 +285,47 @@ fn a_node_just_made_mounts_with_an_empty_focused_rename_box() {
     assert_eq!(e.app.value(&boxes[0]).as_deref(), Some(""), "typed from nothing, not after the name it was made with");
     assert_eq!(e.app.focused().map(|f| f.node_id()), Some(boxes[0].node_id()), "the box has the keyboard");
     assert!(!crate::state::take_pending_rename(&value), "the rename was taken once");
+}
+
+/// The label a row draws.
+fn row_label(app: &TestApp, value: &str) -> String {
+    fn find(node: &NodeHandle) -> Option<NodeHandle> {
+        if node.get_attribute("class").is_some_and(|c| c.split_whitespace().any(|c| c == "rinch-tree__label")) {
+            return Some(node.clone());
+        }
+        node.children().iter().find_map(find)
+    }
+    let label = find(&row_item(app, value)).expect("the row has a label");
+    app.text(&label).trim().to_string()
+}
+
+/// A folder's children loaded: each row holds the child's entry (its
+/// `first_line`, never its document), and its label is drawn from that
+/// line, so a row whose line changes with no document anywhere follows it.
+#[test]
+fn rows_hold_no_content() {
+    let mut e = explorer();
+    let mut soup = Node::document("");
+    let mut doc = pimble_crdt::NodeDoc::new();
+    doc.init("document", "", None, "2026-12-09T00:00:00Z").unwrap();
+    doc.replace_plain_text("Soup for four\nThen the bread.").unwrap();
+    soup.content = doc.save();
+    let listed = vec![Node::from_entry(untracked(|| e.store.get_node_signal(e.store_id, e.plain).unwrap().get()), Vec::new()), soup.clone()];
+    e.events
+        .send(BackendEvent::ChildrenLoaded { store_id: e.store_id, parent_id: e.root, children_store_id: e.store_id, children: listed })
+        .unwrap();
+    crate::events::process_backend_events(e.store, e.tree);
+    e.app.settle();
+
+    let held = untracked(|| e.store.get_node_signal(e.store_id, soup.id).expect("its row is held").get());
+    assert_eq!(held.first_line, "Soup for four", "the row holds the entry's first line");
+    let value = row_value(e.store_id, soup.id);
+    assert_eq!(row_label(&e.app, &value), "Soup for four", "and draws its label from it");
+    assert!(untracked(|| e.store.discussion_docs.with(|d| d.is_empty())), "nothing keeps a document of a row");
+
+    // No document holds this line: a label drawn from content would not
+    // follow it.
+    change_node(&e, soup.id, |n| n.first_line = "Stew".to_string());
+    e.app.settle();
+    assert_eq!(row_label(&e.app, &value), "Stew");
 }

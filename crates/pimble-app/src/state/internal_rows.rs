@@ -164,7 +164,7 @@ mod tests {
         let s = t.store_id;
         let mount = Node::document("Mounted");
         let m = mount.id;
-        app.upsert_node(s, mount);
+        app.upsert_node(s, &mount);
         app.set_children(s, t.root, vec![(s, t.recipes), (s, m)]);
         let source = pimble_core::MountRef { source_store: s, source_node: t.folder, source_path: None, source_remote: None };
         app.set_mount_state(s, m, pimble_core::MountState::Live, source);

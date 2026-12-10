@@ -111,7 +111,7 @@ fn a_replica_with_two_roots(store: AppStore) -> (StoreId, [NodeId; 2], [NodeId; 
     store.set_children(store_id, recipes.id, vec![(store_id, pasta.id)]);
     store.set_children(store_id, trips.id, vec![(store_id, rome.id)]);
     for node in [recipes, trips, pasta, rome] {
-        store.upsert_node(store_id, node);
+        store.upsert_node(store_id, &node);
     }
     (store_id, ids.0, ids.1)
 }
@@ -153,7 +153,7 @@ fn a_changed_access_is_kept_and_has_the_shown_nodes_judged_again() {
 
     // The answer carries the judgement, and the app believes it: the
     // document under Trips takes no edits now, its neighbour still does.
-    let mut rome_now = store.get_node_signal(store_id, rome).unwrap().with(|n| n.clone());
+    let mut rome_now = pimble_core::Node::from_entry(store.get_node_signal(store_id, rome).unwrap().get(), Vec::new());
     rome_now.access = Read;
     let before = store.tree_structure_version.get();
     events.send(shown(store_id, vec![rome_now], Vec::new(), Vec::new())).unwrap();
@@ -179,7 +179,7 @@ fn a_children_list_is_taken_as_it_is() {
     let (store, events, _commands) = store_with_events();
     let (store_id, [_, trips], [_, rome]) = a_replica_with_two_roots(store);
 
-    let mut listed = store.get_node_signal(store_id, rome).unwrap().with(|n| n.clone());
+    let mut listed = pimble_core::Node::from_entry(store.get_node_signal(store_id, rome).unwrap().get(), Vec::new());
     listed.metadata.title = "Rome in May".to_string();
     listed.access = Read;
     events
@@ -216,7 +216,7 @@ fn a_shown_change_updates_exactly_what_it_touched() {
     store.set_children(other_store, mount, vec![(store_id, pasta)]);
 
     let soup = pimble_core::Node::document("Soup");
-    let mut renamed = store.get_node_signal(store_id, pasta).unwrap().with(|n| n.clone());
+    let mut renamed = pimble_core::Node::from_entry(store.get_node_signal(store_id, pasta).unwrap().get(), Vec::new());
     renamed.metadata.title = "Pasta, fresh".to_string();
     let before = store.tree_structure_version.get();
     events.send(shown(store_id, vec![renamed.clone()], vec![(recipes, vec![soup.clone(), renamed])], Vec::new())).unwrap();
@@ -234,9 +234,9 @@ fn a_shown_change_updates_exactly_what_it_touched() {
     assert!(!store.has_children_loaded(store_id, soup.id));
 
     // Trips is deleted: its row and what is under it go.
-    let mut trips_node = store.get_node_signal(store_id, trips).unwrap().with(|n| n.clone());
-    trips_node.children = vec![rome];
-    store.upsert_node(store_id, trips_node);
+    let mut trips_node = store.get_node_signal(store_id, trips).unwrap().get();
+    trips_node.stored_children = vec![rome];
+    store.upsert_entry(store_id, trips_node);
     events.send(shown(store_id, Vec::new(), Vec::new(), vec![trips])).unwrap();
     pump(store);
     assert!(store.get_node_signal(store_id, rome).is_none(), "what was under it went with it");
@@ -256,7 +256,7 @@ fn a_child_arriving_late_gives_its_unopened_folder_a_chevron() {
     let walks = pimble_core::Node::folder("Walks");
     let walks_id = walks.id;
     store.set_children(store_id, recipes, vec![(store_id, pasta), (store_id, walks_id)]);
-    store.upsert_node(store_id, walks.clone());
+    store.upsert_node(store_id, &walks);
     assert!(!store.has_children_loaded(store_id, walks_id));
 
     let storr = pimble_core::Node::document("The Storr");
@@ -306,7 +306,7 @@ fn a_new_share_marker_rebuilds_the_row() {
     let (store, events, _commands) = store_with_events();
     let store_id = StoreId::new();
     let mut node = pimble_core::Node::document("Recipes");
-    store.upsert_node(store_id, node.clone());
+    store.upsert_node(store_id, &node);
     let before = store.tree_structure_version.get();
 
     node.metadata.set_share(Some(&pimble_core::ShareMarker {
@@ -348,7 +348,7 @@ fn a_replica_with_rome_open(store: AppStore) -> (StoreId, [NodeId; 2], [NodeId; 
     store.set_children(store_id, trips.id, vec![(store_id, rome.id)]);
     let ids = ([recipes.id, trips.id], [pasta.id, rome.id]);
     for node in [recipes, trips, pasta, rome] {
-        store.upsert_node(store_id, node);
+        store.upsert_node(store_id, &node);
     }
     store.select_in_pane(crate::panes::PaneId::FIRST, Some(format!("node_{store_id}_{}", ids.1[1])));
     store.node_title.set("Rome".to_string());
@@ -503,7 +503,7 @@ fn an_ended_share_is_not_shown_at_start_up() {
     // one was on the screen, so it is said.
     let mut recipes_node = pimble_core::Node::folder("Recipes");
     recipes_node.id = recipes;
-    store.upsert_node(store_id, recipes_node);
+    store.upsert_node(store_id, &recipes_node);
     opened.ended_roots = vec![trips, recipes];
     events.send(BackendEvent::StoreOpened { store: opened }).unwrap();
     pump(store);

@@ -98,12 +98,18 @@ pub struct PaneState {
     /// each in the same place instead of splitting again. Forgotten when
     /// either pane closes.
     pub beside: Signal<Option<PaneId>>,
+    /// How many places each tag is in the text of the document the pane's
+    /// editor holds (docs/HASHTAGS_CONTRACT.md), read from the editor's own
+    /// document when it opens and as typing rests: what Properties says of
+    /// a text tag. Empty while the editor holds none.
+    pub text_tag_counts: Signal<Vec<(String, usize)>>,
 }
 
 impl PaneState {
     pub(super) fn new() -> Self {
         Self {
             selected: Signal::new(None),
+            text_tag_counts: Signal::new(Vec::new()),
             show_editor: Signal::new(false),
             active_edit: Signal::new(None),
             pending_anchor: Signal::new(None),

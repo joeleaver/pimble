@@ -20,7 +20,7 @@ fn reached_through(store: AppStore) -> Option<String> {
     let value = store.pane(pane).selected.get()?;
     if let Some(found) = crate::state::found_row(&value) {
         let (s, n) = found.metanode;
-        let name = untracked(|| store.get_node_signal(s, n).map(|sig| sig.with(crate::state::display_label_from_node)));
+        let name = untracked(|| store.get_node_signal(s, n).map(|sig| sig.with(crate::state::entry_label)));
         return Some(format!("Found by {}.", name.unwrap_or_else(|| "a Metanode".to_string())));
     }
     // The innermost mount crossed is the last segment of the value's path.
@@ -29,7 +29,7 @@ fn reached_through(store: AppStore) -> Option<String> {
     let (s, n) = last.split_once('_')?;
     let (s, n) = (StoreId(s.parse().ok()?), NodeId(n.parse().ok()?));
     let (name, metanode) = untracked(|| {
-        store.get_node_signal(s, n).map(|sig| sig.with(|node| (crate::state::display_label_from_node(node), crate::metanodes::is_metanode(node))))
+        store.get_node_signal(s, n).map(|sig| sig.with(|node| (crate::state::entry_label(node), crate::metanodes::is_metanode(node))))
     })?;
     Some(if metanode { format!("Shown by the Metanode {name}.") } else { format!("Shown through the mount {name}.") })
 }

@@ -6,19 +6,12 @@ use super::*;
 use super::found::FOUND_ROWS;
 use super::internal_rows::{group_rows, GROUP_ROWS};
 
-/// Extract plain-text content from node content bytes, for tree previews / labels.
-///
-/// `content` is a yrs snapshot (or empty). Blocks are joined by `\n`; `""` for
-/// empty or unreadable content, in which case the caller falls back to the
-/// node's title.
-pub fn get_node_content_text(content: &[u8]) -> String {
-    pimble_crdt::NodeDoc::text_of(content)
-}
-
-/// What a node is called (`pimble_core::plan::display_label`, the one rule),
-/// with the content decode the rule asks for, which `pimble-core` cannot do.
+/// What a whole node the backend answered is called
+/// (`pimble_core::plan::display_label`, the one rule), with the content
+/// decode the rule asks for, which `pimble-core` cannot do. A row never
+/// needs it: it holds an entry, labelled by [`super::entry_label`].
 pub fn display_label_from_node(node: &Node) -> String {
-    pimble_core::plan::display_label(node, get_node_content_text)
+    pimble_core::plan::display_label(node, pimble_crdt::NodeDoc::text_of)
 }
 
 /// Build the mount-path suffix for a tree value (decision 7): one
@@ -369,7 +362,7 @@ impl AppStore {
         // query metanode has finds to show whether or not it has children.
         let node_reports_children = !has_loaded_children && self.node_data.with(|map| {
             map.get(&(child_store, child_id))
-                .map_or(false, |sig| sig.with(|n| !n.children.is_empty() || n.metadata.metanode.as_ref().is_some_and(|m| m.is_query())))
+                .map_or(false, |sig| sig.with(|n| !n.stored_children.is_empty() || n.metadata.metanode.as_ref().is_some_and(|m| m.is_query())))
         });
 
         if has_children {
@@ -400,7 +393,7 @@ impl AppStore {
         untracked(|| {
             self.node_data.with(|map| {
                 map.get(&(store_id, node_id))
-                    .map(|sig| sig.with(|node| display_label_from_node(node)))
+                    .map(|sig| sig.with(super::entry_label))
                     .unwrap_or_else(|| "Untitled".to_string())
             })
         })
@@ -446,7 +439,7 @@ mod tests {
         let mut board = Node::document("Recipes");
         board.id = child_id;
         board.metadata.metanode = pimble_core::metanode::Metanode::from_stored(Some("kanban"), None);
-        app.upsert_node(store_id, board);
+        app.upsert_node(store_id, &board);
         let with = app.row_snapshot(store_id, child_id);
         // The last segment is the child viewer's icon: a kanban of its own has none.
         assert!(with.ends_with("kanban|layout-kanban|"), "{with}");
@@ -523,12 +516,12 @@ mod tests {
         let sibling = Node::document("Sibling");
         let sibling_id = sibling.id;
         let root = app.root_node_id(store_id).unwrap();
-        app.upsert_node(store_id, sibling);
+        app.upsert_node(store_id, &sibling);
         app.set_children(store_id, root, vec![(store_id, child_id), (store_id, sibling_id)]);
         let before = untracked(|| app.build_tree_data_structural());
 
         if let Some(sig) = app.get_node_signal(store_id, child_id) {
-            sig.update(|n| n.access = StoreAccess::Read);
+            sig.update(|n| n.set_access(StoreAccess::Read));
         }
         let after = untracked(|| app.build_tree_data_structural());
         assert_ne!(before[0].children[0].label, after[0].children[0].label, "the read-only node's row never re-renders");
@@ -537,7 +530,7 @@ mod tests {
 
         // And back, when the owner makes the account an editor again.
         if let Some(sig) = app.get_node_signal(store_id, child_id) {
-            sig.update(|n| n.access = StoreAccess::Full);
+            sig.update(|n| n.set_access(StoreAccess::Full));
         }
         let again = untracked(|| app.build_tree_data_structural());
         assert_eq!(before[0].children[0].label, again[0].children[0].label);
@@ -578,9 +571,9 @@ mod tests {
         store.shared_by = Some("ann@example.com".to_string());
         let store_id = store.id;
         app.upsert_store(store);
-        app.upsert_node(store_id, recipes.clone());
-        app.upsert_node(store_id, trips.clone());
-        app.upsert_node(store_id, pasta.clone());
+        app.upsert_node(store_id, &recipes);
+        app.upsert_node(store_id, &trips);
+        app.upsert_node(store_id, &pasta);
         app.set_children(store_id, recipes.id, vec![(store_id, pasta.id)]);
 
         let data = untracked(|| app.build_tree_data_structural());
@@ -603,7 +596,7 @@ mod tests {
         // appears.
         let before = store_row.label.clone();
         let walks = Node::folder("Walks");
-        app.upsert_node(store_id, walks.clone());
+        app.upsert_node(store_id, &walks);
         if let Some(sig) = app.get_store_signal(store_id) {
             sig.update(|s| s.roots.push(walks.id));
         }

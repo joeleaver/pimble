@@ -155,6 +155,7 @@ impl AppStore {
             deleted_modal_pending: Signal::new(false),
             deleted_modal_error: Signal::new(String::new()),
             attachments: Signal::new(HashMap::new()),
+            discussion_docs: Signal::new(HashMap::new()),
             read_version: Signal::new(0),
             personal_sync: Signal::new(crate::persistence::load_personal_sync()),
             notices: Signal::new(Vec::new()),

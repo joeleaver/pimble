@@ -69,13 +69,13 @@ impl AppStore {
         untracked(|| self.mount_data.with(|map| map.get(&(store_id, node_id)).copied()))
     }
 
-    /// Update mount info for a node. Call this whenever a node is inserted into the cache.
+    /// Update mount info for a node. Call this whenever a row takes an entry.
     /// Picks up `mount_ref` straight from the node's own data
     /// (`Node::mount_ref()`) when present, so a mount's target is known as
     /// soon as its node is seen, without waiting on `getMountState`.
-    pub fn track_mount_info(&self, store_id: StoreId, node: &pimble_core::Node) {
+    pub fn track_mount_info(&self, store_id: StoreId, node: &impl super::NodeShape) {
         if node.is_mount() {
-            let key = (store_id, node.id);
+            let key = (store_id, node.id());
             let mount_ref = node.mount_ref();
             let existing = self.mount_data.with(|map| map.get(&key).copied());
             if let Some(sig) = existing {

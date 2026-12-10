@@ -96,6 +96,12 @@ pub enum BackendCommand {
     /// ordinary node again; `source` `None` keeps the source it has.
     /// Answers with `Shown`, as an appearance change does.
     SetMetanode { store_id: StoreId, node_id: NodeId, viewer: Option<String>, source: Option<pimble_core::metanode::Source> },
+    /// Set the node's field `name` to `value`, or with `None` remove it
+    /// (docs/SHEETS_CONTRACT.md section 8): made on the node's document as
+    /// the API holds it, so it replaces the value it finds there. Answers
+    /// with the update for this window's views of the node and `Shown`, as
+    /// an appearance change does.
+    SetField { store_id: StoreId, node_id: NodeId, name: String, value: Option<String> },
     /// A plugin's call through the Pimble API (docs/PLUGINS_CONTRACT.md wave
     /// 2), already checked against what the person approved for it: made
     /// through this window's own backend, so the server judges it with the

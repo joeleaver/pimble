@@ -5,9 +5,11 @@
 //! note it became; and held while read, subscribed as a pane holds a note, so
 //! a peer's edit of it recomputes the sheets that read it.
 //!
-//! The node cache is what a read note's tables are computed from (a pane of
-//! this window holding the note has a fresher copy, and that wins): a read
-//! note's updates are merged into the cache here as they arrive.
+//! A read note's tables are computed from its document as the reads hold it
+//! here (a pane of this window holding the note has a fresher copy, and that
+//! wins): the backend's answer with the note, asked for when it is first
+//! read and again whenever it may be behind, and a peer's updates merged in
+//! as they arrive. A row of the explorer holds no content.
 
 use std::collections::HashSet;
 
@@ -36,6 +38,62 @@ thread_local! {
     static READS: RefCell<HashMap<NodeRef, Read>> = RefCell::new(HashMap::new());
     /// The `resolveLink`s asked here, by URL: their answers are this module's.
     static ASKED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// The documents of the notes read, as the backend answered with them
+    /// and peers' updates since.
+    static DOCS: RefCell<HashMap<NodeRef, Vec<u8>>> = RefCell::new(HashMap::new());
+    /// The notes asked for (`GetNode`) whose answer has not come.
+    static FETCHING: RefCell<HashSet<NodeRef>> = RefCell::new(HashSet::new());
+}
+
+/// Whether note `n` is read: named by a formula, or what such a note became.
+fn is_read(n: &NodeRef) -> bool {
+    READS.with(|r| {
+        r.borrow().iter().any(|(key, read)| {
+            key == n || matches!(&read.resolution, Some(LinkResolution::Live { store_id, node_id }) if node_ref(*store_id, *node_id) == *n)
+        })
+    })
+}
+
+/// Note `n`'s tables, from the document the reads hold of it.
+pub(super) fn sheets_of(n: &NodeRef) -> Option<SheetsSnap> {
+    let bytes = DOCS.with(|d| d.borrow().get(n).cloned())?;
+    let doc = NodeDoc::load(&bytes).ok()?;
+    Some(Sheets::of_node(&doc).read())
+}
+
+/// Note `n` is read and its document is not here: it is asked for, once
+/// until it comes.
+pub(super) fn fetch(store: AppStore, n: NodeRef) {
+    if FETCHING.with(|f| f.borrow_mut().insert(n)) {
+        store.send(BackendCommand::GetNode { store_id: n.store, node_id: n.node });
+    }
+}
+
+/// The backend answered with note `n` and its document: a note read (or
+/// asked for) takes it, merged into what is held (the answer may cross a
+/// peer's update).
+pub(super) fn node_loaded(n: NodeRef, content: &[u8]) {
+    let asked = FETCHING.with(|f| f.borrow_mut().remove(&n));
+    if !asked && !is_read(&n) {
+        return;
+    }
+    DOCS.with(|d| {
+        let mut d = d.borrow_mut();
+        let held = d.get(&n).map(|held| merged(held, content)).unwrap_or_else(|| content.to_vec());
+        d.insert(n, held);
+    });
+}
+
+/// `theirs` merged into the document `held`; `theirs` alone when `held`
+/// cannot be read.
+fn merged(held: &[u8], theirs: &[u8]) -> Vec<u8> {
+    match NodeDoc::load(held) {
+        Ok(mut doc) => match doc.apply_update(theirs) {
+            Ok(_) => doc.save(),
+            Err(_) => theirs.to_vec(),
+        },
+        Err(_) => theirs.to_vec(),
+    }
 }
 
 /// How note `n` is read, asking for its resolution the first time.
@@ -72,8 +130,9 @@ pub(crate) fn link_resolved(store: AppStore, url: &PimbleUrl, resolution: &LinkR
         }
     });
     if let LinkResolution::Live { store_id, node_id } = resolution {
-        if store.get_node_signal(*store_id, *node_id).is_none() {
-            store.send(BackendCommand::GetNode { store_id: *store_id, node_id: *node_id });
+        let at = node_ref(*store_id, *node_id);
+        if DOCS.with(|d| !d.borrow().contains_key(&at)) {
+            fetch(store, at);
         }
     }
     recompute_all(store);
@@ -133,9 +192,15 @@ pub(super) fn sync(store: AppStore) {
         // again (it may have been deleted or put back meanwhile).
         r.retain(|n, read| wanted.contains(n) || read.resolution.is_none());
     });
-    // Its store's subscription brings its changes from now on; what the
-    // cache has may be as old as its last fetch.
+    // And so is its document.
+    let held: Vec<NodeRef> = DOCS.with(|d| d.borrow().keys().copied().collect());
+    for n in held.into_iter().filter(|n| !is_read(n)) {
+        DOCS.with(|d| d.borrow_mut().remove(&n));
+    }
+    // Its store's subscription brings its changes from now on; what is held
+    // of it may be as old as its last answer.
     for t in subscribe {
+        FETCHING.with(|f| f.borrow_mut().insert(t));
         store.send(BackendCommand::GetNode { store_id: t.store, node_id: t.node });
     }
 }
@@ -147,15 +212,15 @@ pub(crate) fn holds(store_id: StoreId, node_id: NodeId) -> bool {
     READS.with(|r| r.borrow().values().any(|read| read.subscribed == Some(t)))
 }
 
-/// A peer's update of a node: a read note's cached copy takes it (the
-/// sheets reading it recompute after, `apply_remote`).
-pub(crate) fn remote(store: AppStore, store_id: StoreId, node_id: NodeId, bytes: &[u8]) {
-    if !holds(store_id, node_id) {
-        return;
-    }
-    if let Some(sig) = store.get_node_signal(store_id, node_id) {
-        sig.update(|node| node.content = merged(&node.content, bytes));
-    }
+/// A peer's update of a node: a read note's document takes it (the sheets
+/// reading it recompute after, `apply_remote`).
+pub(crate) fn remote(store_id: StoreId, node_id: NodeId, bytes: &[u8]) {
+    let n = node_ref(store_id, node_id);
+    DOCS.with(|d| {
+        if let Some(held) = d.borrow_mut().get_mut(&n) {
+            *held = merged(held, bytes);
+        }
+    });
 }
 
 /// The connection came back (or `only` was heard again after a gap): every
@@ -163,6 +228,7 @@ pub(crate) fn remote(store: AppStore, store_id: StoreId, node_id: NodeId, bytes:
 pub(crate) fn reconnected(store: AppStore, only: Option<StoreId>) {
     let held: Vec<NodeRef> = READS.with(|r| r.borrow().values().filter_map(|read| read.subscribed).collect::<HashSet<_>>().into_iter().collect());
     for t in held.into_iter().filter(|t| only.is_none_or(|o| o == t.store)) {
+        FETCHING.with(|f| f.borrow_mut().insert(t));
         store.send(BackendCommand::GetNode { store_id: t.store, node_id: t.node });
     }
 }
