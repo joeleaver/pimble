@@ -497,7 +497,7 @@ mod tests {
     fn a_half_size_copy_averages_only_the_pixels_it_covers() {
         // 3x3, gray: each pixel's value is 10 * (index + 1), opaque.
         let mut src = Pixmap::new(3, 3).unwrap();
-        for (i, px) in src.data_mut().chunks_exact_mut(4).enumerate() {
+        for (i, px) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let v = 10 * (i as u8 + 1);
             px.copy_from_slice(&[v, v, v, 255]);
         }
@@ -508,6 +508,6 @@ mod tests {
         assert_eq!(at(1, 0), (30 + 60) / 2, "last column: two pixels");
         assert_eq!(at(0, 1), (70 + 80) / 2, "last row: two pixels");
         assert_eq!(at(1, 1), 90, "the corner alone");
-        assert!(out.data().chunks_exact(4).all(|px| px[3] == 255), "opaque throughout");
+        assert!(out.data().as_chunks::<4>().0.iter().all(|px| px[3] == 255), "opaque throughout");
     }
 }

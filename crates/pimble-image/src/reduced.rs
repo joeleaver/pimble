@@ -138,7 +138,7 @@ fn block_average(pixels: &[u8], size: (u32, u32), channels: usize, r: u32) -> Op
     for (y, row) in pixels.chunks_exact(row_len).take(size.1 as usize).enumerate() {
         average.add_row(row, channels);
         let y = y as u32 + 1;
-        if y % r == 0 || y == size.1 {
+        if y.is_multiple_of(r) || y == size.1 {
             average.emit(&mut out);
         }
     }
@@ -250,7 +250,7 @@ fn png_streamed(bytes: &[u8], r: u32) -> Option<Reduced> {
         }
         average.add_row(data, channels);
         y += 1;
-        if y % r == 0 || y == full.1 {
+        if y.is_multiple_of(r) || y == full.1 {
             average.emit(&mut out);
         }
     }

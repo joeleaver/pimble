@@ -171,7 +171,7 @@ fn a_picture_element_asks_for_the_detail_it_is_drawn_at() {
 
 /// A JPEG, `w` × `h`, its left half red and its right half blue.
 fn jpeg(w: u32, h: u32) -> Vec<u8> {
-    let rgb: Vec<u8> = halves(w, h).chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let rgb: Vec<u8> = halves(w, h).as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode(&rgb, w, h, image::ExtendedColorType::Rgb8).unwrap();
     out
