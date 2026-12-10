@@ -77,11 +77,15 @@ impl LocalStore {
         if copy == file {
             return false;
         }
-        let before = (doc.state_vector(), doc.delete_set_digest());
-        if let Err(e) = doc.apply_update(copy) {
-            warn!("Store {}: this computer's copy of document {id} does not load ({e}); the folder's file alone is the document", self.id);
-            return false;
+        match doc.apply_update(copy) {
+            // What the merged document saves differs from the file's: the
+            // copy added structs, deletes, or something that waits for what
+            // has not arrived (which `save` carries just the same).
+            Ok(effect) => effect.stored,
+            Err(e) => {
+                warn!("Store {}: this computer's copy of document {id} does not load ({e}); the folder's file alone is the document", self.id);
+                false
+            }
         }
-        (doc.state_vector(), doc.delete_set_digest()) != before
     }
 }

@@ -305,3 +305,81 @@ async fn reopen_after_edits_at_rest_keeps_them() {
     assert!(store.get_node(c).await.is_err(), "deleted");
     assert!(store.tree().is_held(c), "a tombstone, held");
 }
+
+/// A peer's note: its id, the update that makes it (its fields, no children),
+/// the update that then adds a child to its list, and the later update that
+/// only deletes that child. Merged before the child arrives, the deletes-only
+/// update deletes what is not there yet, so it waits (yrs's pending delete
+/// set) and integrates nothing.
+struct PeerNote {
+    id: NodeId,
+    made: Vec<u8>,
+    child_added: Vec<u8>,
+    child_deleted: Vec<u8>,
+}
+
+fn peer_note(parent: NodeId) -> PeerNote {
+    let mut peer = NodeDoc::new();
+    peer.init("document", "Peer's note", Some(parent), "2026-12-10T10:00:00Z").unwrap();
+    let made = peer.save();
+    let sv = peer.state_vector();
+    peer.insert_child(0, NodeId::new()).unwrap();
+    let child_added = peer.diff_since(&sv).unwrap();
+    let sv = peer.state_vector();
+    peer.remove_child_at(0).unwrap();
+    PeerNote { id: NodeId::new(), made, child_added, child_deleted: peer.diff_since(&sv).unwrap() }
+}
+
+/// A deletes-only update for a document not held before makes a document
+/// whose only content waits: it is written before it rests, so the updates
+/// that bring what the deletes delete wake it from its file and the deletes
+/// take effect. Before 2026-12-10 nothing marked it dirty, it rested with no
+/// file, and the next update failed to wake it.
+#[tokio::test]
+async fn a_new_document_holding_only_waiting_deletes_is_written_before_it_rests() {
+    let dir = TempDir::new().unwrap();
+    let (path, root, _) = made_store(dir.path()).await;
+    let mut store = opened(&path, 0).await;
+    let note = peer_note(root);
+
+    let effect = store.apply_node_update(note.id, &note.child_deleted).await.unwrap();
+    assert!(!effect.changed && effect.stored, "nothing to announce, but something to save");
+    assert!(store.tree().is_held(note.id));
+    store.flush().await.unwrap();
+    assert!(!store.tree().is_resident(note.id), "at budget 0 it rests once written");
+    assert!(node_file(&path, note.id).exists(), "and its file holds the waiting deletes");
+
+    store.apply_node_update(note.id, &note.made).await.unwrap();
+    let effect = store.apply_node_update(note.id, &note.child_added).await.unwrap();
+    assert!(effect.changed && effect.structure);
+    assert!(store.tree().entry(note.id).unwrap().raw_children.is_empty(), "the waiting delete took effect");
+    store.flush().await.unwrap();
+
+    let reopened = opened(&path, 0).await;
+    let entry = reopened.tree().entry(note.id).unwrap();
+    assert!(entry.raw_children.is_empty());
+    assert_eq!(entry.fields.as_ref().unwrap().title, "Peer's note");
+}
+
+/// A deletes-only update into a document already held (woken, clean) marks it
+/// dirty, so its waiting deletes reach its file before it rests again, and
+/// take effect when what they delete arrives. Before 2026-12-10 it rested
+/// clean and the deletes were lost: the child they removed came back.
+#[tokio::test]
+async fn waiting_deletes_merged_into_a_held_document_reach_its_file() {
+    let dir = TempDir::new().unwrap();
+    let (path, root, _) = made_store(dir.path()).await;
+    let mut store = opened(&path, 0).await;
+    let note = peer_note(root);
+    store.apply_node_update(note.id, &note.made).await.unwrap();
+    store.flush().await.unwrap();
+    assert!(!store.tree().is_resident(note.id), "held, written and at rest");
+
+    let effect = store.apply_node_update(note.id, &note.child_deleted).await.unwrap();
+    assert!(!effect.changed && effect.stored);
+    store.flush().await.unwrap();
+    assert!(!store.tree().is_resident(note.id), "written, then at rest");
+
+    store.apply_node_update(note.id, &note.child_added).await.unwrap();
+    assert!(store.tree().entry(note.id).unwrap().raw_children.is_empty(), "the waiting delete took effect");
+}

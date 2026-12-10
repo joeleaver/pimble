@@ -247,6 +247,7 @@ impl LocalStore {
         let moved = before.state_vector != after.state_vector || before.deletes != after.deletes;
         let effect = NodeUpdateEffect {
             changed: true,
+            stored: true,
             structure: !Entry::stored_eq(&before, &after) || before.raw_children != after.raw_children || before.left != after.left,
             content: moved,
             data: moved,

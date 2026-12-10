@@ -465,7 +465,10 @@ impl LocalStore {
         self.disk_hashes.insert(node_id, hash);
         self.weigh(node_id, bytes.len());
         let doc = self.tree.resident(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
-        if doc.state_vector() == on_disk.state_vector() && doc.delete_set_digest() == on_disk.delete_set_digest() {
+        if doc.state_vector() == on_disk.state_vector()
+            && doc.delete_set_digest() == on_disk.delete_set_digest()
+            && doc.waiting_digest() == on_disk.waiting_digest()
+        {
             // The file holds everything held here: nothing to write back.
             self.dirty.remove(&node_id);
         } else {

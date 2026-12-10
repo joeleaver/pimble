@@ -203,7 +203,8 @@ impl StoreManager {
 
     /// Merge a peer's update into a node's document, creating the document
     /// when unknown (authorise first). Marks it dirty only when the merge
-    /// changed something (docs/history/HARDENING_CONTRACT.md decision 8);
+    /// changed what the document saves (`NodeUpdateEffect::stored`; decision 8
+    /// of docs/history/HARDENING_CONTRACT.md);
     /// repairs nothing, so a caller applies a batch and then runs
     /// `repair_tree` once when any effect reports `structure`.
     pub async fn apply_node_update(&mut self, store_id: StoreId, node_id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {

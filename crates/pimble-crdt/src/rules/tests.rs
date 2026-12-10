@@ -33,7 +33,7 @@ fn entries(before: &Tree, after: &Tree, id: NodeId) -> (Option<Entry>, Option<En
 }
 
 fn structural() -> NodeUpdateEffect {
-    NodeUpdateEffect { changed: true, structure: true, content: false, data: false }
+    NodeUpdateEffect { changed: true, stored: true, structure: true, content: false, data: false }
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn derive_changes_from_entries_names_each_kind() {
     assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), structural()), vec![NodeChange::MetadataUpdated { node_id: x }]);
 
     // Content, on top of nothing structural.
-    let content = NodeUpdateEffect { changed: true, structure: false, content: true, data: false };
+    let content = NodeUpdateEffect { changed: true, stored: true, structure: false, content: true, data: false };
     let (b, a) = entries(&tree, &tree, x);
     assert_eq!(derive_changes(x, root, b.as_ref(), a.as_ref(), content), vec![NodeChange::ContentUpdated { node_id: x }]);
 

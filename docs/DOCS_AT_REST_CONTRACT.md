@@ -99,13 +99,25 @@ ones; `LocalStore` decides which are resident and moves documents between the tw
   `parked` is read again after **every** merge, even one that integrated nothing: an update
   that only parks reports `changed = false` and changes `missing()` and nothing else. A
   write through `resident_mut` (`set_aside_parked`) derives the whole entry again on drop.
+- A merge's effect says, beside `changed` (what a client sees and what is announced),
+  `stored`: whether what `NodeDoc::save` encodes changed. That is `changed`, or a change to
+  what waits unintegrated: a parked update, or deletes that arrived before what they delete
+  (yrs's pending delete set, which `missing()` does not see).
+  `NodeDoc::waiting_digest` digests both and is `None` when nothing waits. No entry keeps it:
+  no reader over the whole store needs it (a document's waiting deletes show in its state
+  vector as the structs it lacks). The store marks dirty on `stored`, never on `changed`
+  (section 4).
 
 ## 4. The document cache (`pimble-store`)
 
 `LocalStore` keeps, beside the tree:
 
 - `dirty: HashSet<NodeId>` (today's): **pinned**. A dirty document is never put to rest;
-  `flush` writes it and it becomes evictable.
+  `flush` writes it and it becomes evictable. A merge marks its document dirty when its
+  effect is `stored` (section 3) or the merge made the document; "held more than the
+  file" (a private copy's merge, the folder watch's) compares what waits unintegrated too
+  (`waiting_digest`). A merge that only parks deletes is otherwise clean, and would rest
+  with its deletes in no file (found in review, 2026-12-10).
 - `open: HashSet<NodeId>`: **pinned**. The documents someone has open, set by the server
   from presence (`docs/PRESENCE_CONTRACT.md`: a session's `open` document, from a client
   of this server or from a link). Subscriptions are per store

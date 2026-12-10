@@ -71,24 +71,25 @@ impl LocalStore {
     /// Merge a peer's update (a delta, a reconciliation diff, or a whole
     /// snapshot) into `node_id`'s document, creating the document when
     /// nothing is held under that id (so authorise first: an update for any
-    /// id makes a document). A no-op merge (decision 8 of
-    /// docs/history/HARDENING_CONTRACT.md — every part of `update` already
-    /// reflected here) marks nothing dirty. Nothing is repaired or stamped
-    /// here: the caller applies a batch, then runs `repair_tree` once when
-    /// any effect reports `structure`.
+    /// id makes a document). A merge that changes nothing the document saves
+    /// (decision 8 of docs/history/HARDENING_CONTRACT.md: every part of
+    /// `update` already reflected here, and nothing new waiting) marks nothing
+    /// dirty. Nothing is repaired or stamped here: the caller applies a
+    /// batch, then runs `repair_tree` once when any effect reports
+    /// `structure`.
     ///
     /// A document at rest is woken first: a merge reads and writes it whole.
     ///
-    /// A merge that fails part way may have integrated what came before the
-    /// failure: the document is then marked dirty all the same, so its file
-    /// gets what its entry already says.
+    /// A merge that fails part way may have integrated, or parked, what came
+    /// before the failure: the document is then marked dirty all the same,
+    /// so its file gets what the document already holds.
     pub async fn apply_node_update(&mut self, node_id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
         self.wake(&[node_id]).await?;
-        let held_before = self.tree.entry(node_id).map(|entry| (entry.state_vector.clone(), entry.deletes, entry.parked.clone()));
+        let held_before = self.held_state(node_id);
         let effect = match self.resident(|tree| tree.apply_update(node_id, update)).await {
             Ok(effect) => effect,
             Err(e) => {
-                let held_after = self.tree.entry(node_id).map(|entry| (entry.state_vector.clone(), entry.deletes, entry.parked.clone()));
+                let held_after = self.held_state(node_id);
                 if held_after.is_some() && held_after != held_before {
                     self.note_resident(node_id);
                     self.dirty.insert(node_id);
@@ -98,18 +99,30 @@ impl LocalStore {
             }
         };
         self.note_resident(node_id);
-        // An update that only parks (it waits behind a gap) changes nothing
-        // integrated, but the saved document carries it: it has to reach the
-        // disk like any change. Before 2026-11-22 it did only when something
-        // else changed the document, so a restart could lose it after a
-        // link had recorded reading the entry that brought it
-        // (docs/ONE_CODEBASE_CONTRACT.md, "Built: wave 0").
-        let parked = !effect.changed && self.tree.entry(node_id).is_some_and(|entry| entry.parked.is_some());
-        if effect.changed || parked {
+        // Dirty on what the saved document holds, not on what a client sees:
+        // an update that only parks (it waits behind a gap, or deletes what
+        // has not arrived) integrates nothing, yet `save` carries it, so it
+        // has to reach the disk before the document may rest. Before
+        // 2026-12-10 a deletes-only update was not marked, and the document
+        // could rest with no file holding its waiting deletes. A document
+        // held only since this merge has no file at all yet.
+        let newly_held = held_before.is_none() && self.tree.is_held(node_id);
+        if effect.stored || newly_held {
             self.dirty.insert(node_id);
         }
         self.trim();
         Ok(effect)
+    }
+
+    /// What `node_id`'s document saves, as far as a merge can change it: its
+    /// entry's state vector, delete digest and parked update, and the digest
+    /// of what waits unintegrated (`NodeDoc::waiting_digest`, which no entry
+    /// keeps). `None` when nothing is held under the id. The document is
+    /// resident here (the merge woke it), so nothing is read from disk.
+    fn held_state(&self, node_id: NodeId) -> Option<(Vec<u8>, [u8; 32], Option<Vec<u8>>, Option<[u8; 32]>)> {
+        let entry = self.tree.entry(node_id)?;
+        let waiting = self.tree.resident(node_id).and_then(|doc| doc.waiting_digest());
+        Some((entry.state_vector.clone(), entry.deletes, entry.parked.clone(), waiting))
     }
 
     /// v1-encoded state vector of `node_id`'s document, from its entry (the

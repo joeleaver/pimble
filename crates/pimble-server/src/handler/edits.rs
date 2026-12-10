@@ -236,9 +236,10 @@ impl RpcHandler {
                 );
             }
             if !effect.changed {
-                // Parked: nothing to announce, but the document (which
+                // Parked (an update behind a gap, or deletes of what has not
+                // arrived): nothing to announce, but the document (which
                 // carries it) is written like any change.
-                if missing.is_some() {
+                if effect.stored {
                     self.schedule_content_flush(store_id);
                 }
                 return Ok(effect);
