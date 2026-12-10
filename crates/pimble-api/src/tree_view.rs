@@ -1,17 +1,16 @@
 //! The API's [`TreeView`]: what `pimble_core::plan` judges (docs/API_CONTRACT.md
-//! wave 3), read from the documents [`Pimble`] holds. The judgements are pure
+//! wave 3), read from the entries [`Pimble`] holds. The judgements are pure
 //! and synchronous, so a plan is made in two halves: first everything it
 //! needs is held (the nodes, the target, a mount's source, their ancestors),
 //! then it is judged over what is held, with nothing read in between.
 //!
 //! The stores' facts come from their rows as last listed; a node's access is
 //! what the server judged when it handed the node over, else its store's
-//! (`plan::node_access`, the same rule `HeldStore::node` answers with);
-//! labels are `plan::display_label` over the node's document.
+//! (`plan::node_access`, the same rule `HeldStore::shown` answers with);
+//! labels are `plan::entry_label` over the node's entry.
 
 use pimble_core::plan::{self, MovePlan, MoveStep, Refusal, StoreFacts, TreeView};
-use pimble_core::{node_types, Node, NodeId, Place, RelaySide, StoreAccess, StoreId, StoreKind};
-use pimble_crdt::NodeDoc;
+use pimble_core::{node_types, NodeEntry, NodeId, Place, RelaySide, StoreAccess, StoreId, StoreKind};
 
 use crate::backend::Moved;
 use crate::held::{Held, HeldStore};
@@ -26,7 +25,7 @@ impl From<Refusal> for ApiError {
     }
 }
 
-/// What is held, seen as a tree. Lives only while the held documents are
+/// What is held, seen as a tree. Lives only while the held entries are
 /// locked ([`Pimble::view`]).
 struct HeldView<'a>(&'a Held);
 
@@ -35,10 +34,10 @@ impl HeldView<'_> {
         self.0.store(store)
     }
 
-    /// A live held node's fields as a `Node`, without its content (what
-    /// mounts and share markers are read from).
-    fn bare(&self, store: StoreId, node: NodeId) -> Option<Node> {
-        Some(self.held(store)?.tree.live_fields(node).ok()?.into_node(node))
+    /// A live held node's document part (what mounts and share markers are
+    /// read from).
+    fn bare(&self, store: StoreId, node: NodeId) -> Option<&NodeEntry> {
+        self.held(store)?.state.entry(node).filter(|e| e.is_live())
     }
 }
 
@@ -57,11 +56,15 @@ impl TreeView for HeldView<'_> {
     }
 
     fn parent(&self, store: StoreId, node: NodeId) -> Option<NodeId> {
-        self.held(store)?.tree.live_fields(node).ok()?.parent_id
+        self.bare(store, node)?.parent_id
     }
 
+    /// The live children held: a child not held is not known here, as the
+    /// plan's other questions about it are not.
     fn children(&self, store: StoreId, node: NodeId) -> Option<Vec<NodeId>> {
-        self.held(store)?.tree.get_children(node).ok()
+        let held = self.held(store)?;
+        self.bare(store, node)?;
+        Some(held.state.live_children(node).into_iter().filter(|c| held.state.holds(*c)).collect())
     }
 
     fn internal_kind(&self, store: StoreId, node: NodeId) -> Option<pimble_core::internal::InternalKind> {
@@ -81,12 +84,12 @@ impl TreeView for HeldView<'_> {
     }
 
     fn held_access(&self, store: StoreId, node: NodeId) -> Option<StoreAccess> {
-        self.held(store)?.judged.get(&node).map(|j| j.access)
+        self.held(store)?.state.judgement(node).map(|j| j.access)
     }
 
     fn label(&self, store: StoreId, node: NodeId) -> String {
-        match self.held(store).and_then(|h| h.node(node)) {
-            Some(n) => plan::display_label(&n, NodeDoc::text_of),
+        match self.bare(store, node) {
+            Some(entry) => plan::entry_label(entry),
             None => plan::UNTITLED.to_string(),
         }
     }
@@ -94,7 +97,7 @@ impl TreeView for HeldView<'_> {
 
 impl Pimble {
     /// Judge over what is held now, reading nothing: `judge` gets the held
-    /// documents as a [`TreeView`] for any of `pimble_core::plan`'s
+    /// entries as a [`TreeView`] for any of `pimble_core::plan`'s
     /// functions. What is not held reads as "not known"; [`Pimble::plan_move`],
     /// [`Pimble::create_parent`] and [`Pimble::can_delete`] hold what they
     /// need first.
@@ -106,9 +109,9 @@ impl Pimble {
 
     /// Hold `addr`, and its store's row (listed again when a store opened
     /// since).
-    async fn hold_node(&self, addr: Addr) -> Result<Node, ApiError> {
+    async fn hold_node(&self, addr: Addr) -> Result<NodeEntry, ApiError> {
         self.store_row(addr.store).await;
-        self.held_node(addr).await
+        self.held_entry(addr).await
     }
 
     /// Hold a row a plan starts from: the node, and when it is a mount, its
@@ -123,7 +126,7 @@ impl Pimble {
         let open = self.stores().await?.iter().any(|s| s.id == source.store);
         if open {
             // Not there is the server's to say; the plan reads it as not known.
-            let _ = self.held_node(source).await;
+            let _ = self.held_entry(source).await;
         }
         Ok(source)
     }
@@ -175,11 +178,11 @@ impl Pimble {
         // shares it stays in. Not known reads as no.
         let _ = self.ancestors(parent).await;
         if let Place::After(anchor) = place {
-            let _ = self.held_node(Addr { store: parent.store, node: anchor }).await;
+            let _ = self.held_entry(Addr { store: parent.store, node: anchor }).await;
         }
         // Whether one node is already where it goes needs the list in full.
         if let [one] = nodes {
-            if one.store == parent.store && self.held_doc_fields(*one).and_then(|f| f.parent_id) == Some(parent.node) {
+            if one.store == parent.store && self.held_any(*one).and_then(|e| e.parent_id) == Some(parent.node) {
                 let _ = self.children(parent).await;
             }
         }

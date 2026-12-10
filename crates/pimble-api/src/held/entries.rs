@@ -161,6 +161,15 @@ impl EntryState {
         self.entries.values()
     }
 
+    /// Every held id, for the refresh that asks them again.
+    pub fn ids(&self) -> Vec<NodeId> {
+        self.entries.keys().copied().collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Whether `id` is held with a judgement that is current (rule 5): taken
     /// in this session, as of at least the store's floor and the node's.
     pub fn fresh(&self, id: NodeId) -> bool {
@@ -172,12 +181,14 @@ impl EntryState {
     /// The children of `id` as they are live: its stored list, each held
     /// child kept only if it names `id` as its parent and is neither deleted
     /// nor an attachment. A child not held is kept unless it was asked for
-    /// and not handed over, so a count is right before it is read.
+    /// and not handed over, so a count is right before it is read; on a
+    /// `complete` store every node the principal may read is held, so one
+    /// not held is not live for it and is left out (`Tree::get_children`).
     pub fn live_children(&self, id: NodeId) -> Vec<NodeId> {
         let Some(entry) = self.entries.get(&id) else { return Vec::new() };
         let live = |c: &NodeId| match self.entries.get(c) {
             Some(child) => child.parent_id == Some(id) && child.deleted_at.is_none() && child.attached_to.is_none(),
-            None => !self.absent.contains(c),
+            None => !self.complete && !self.absent.contains(c),
         };
         entry.stored_children.iter().copied().filter(live).collect()
     }
@@ -220,9 +231,11 @@ impl EntryState {
 
     /// Take a change heard on the stream of session `stream_session`. Rule
     /// 1 drops another stream's, rule 2 resubscribes on another epoch, rule
-    /// 3 takes its entry (for a node held, or any once the store is
-    /// complete; never a judgement, rule 4), and rule 6 raises the floors
-    /// and derives a moved or new subtree's access from its parent.
+    /// 3 takes its entry (for a node held, a node the change made, or any
+    /// once the store is complete; never a judgement, rule 4), and rule 6
+    /// raises the floors and derives a moved or new subtree's access from
+    /// its parent. A node made elsewhere is announced with its whole entry,
+    /// so it is held from that, as its parent's list names it.
     pub fn hear(&mut self, stream_session: u64, change: &StoreChange) -> Heard {
         if self.session != Some(stream_session) {
             return Heard::Dropped;
@@ -248,7 +261,8 @@ impl EntryState {
         }
         let mut entry = None;
         if let Some(incoming) = &change.entry {
-            if self.complete || self.entries.contains_key(&incoming.id) {
+            let made = matches!(change.kind, StoreChangeKind::NodeCreated { node_id, .. } if node_id == incoming.id);
+            if self.complete || made || self.entries.contains_key(&incoming.id) {
                 self.absent.remove(&incoming.id);
                 if self.take_document_part(incoming) {
                     entry = Some(incoming.id);

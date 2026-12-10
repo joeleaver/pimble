@@ -124,7 +124,7 @@ impl Todo {
     async fn read(&self) -> Option<Forest> {
         match self.api.metanode_source(self.metanode).await {
             Ok(forest) => {
-                let outline = Outline::of(self.metanode, forest.node.access.allows_write(), &forest.entries, display_label);
+                let outline = Outline::of(self.metanode, forest.node.access.allows_write(), &forest.entries, entry_label);
                 // Something chosen that is no longer listed is let go,
                 // unless it is being named: an item just made is chosen
                 // before the list has read it.

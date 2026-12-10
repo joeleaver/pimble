@@ -13,7 +13,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{Node, NodeId, NodeMetadata, PimbleUrl, StoreAccess};
+use crate::{MountRef, Node, NodeId, NodeMetadata, PimbleUrl, StoreAccess};
 
 /// A point in one open store's history: `epoch` is drawn at random each
 /// time the store's index is built (every open), `seq` is that index's own
@@ -125,6 +125,24 @@ pub struct NodeEntry {
     /// The judgement, in every answer; `None` on a notification's entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judged: Option<Judgement>,
+}
+
+impl NodeEntry {
+    /// The mount's reference, when the node is one ([`Node::mount_ref`]).
+    pub fn mount_ref(&self) -> Option<MountRef> {
+        self.metadata.custom.get("mount_ref").and_then(|v| serde_json::from_value(v.clone()).ok())
+    }
+
+    /// Whether the node is live: not deleted.
+    pub fn is_live(&self) -> bool {
+        self.deleted_at.is_none()
+    }
+
+    /// What the principal may do with the node as judged, or `fallback`
+    /// (the store's access) when it carries no judgement.
+    pub fn access_or(&self, fallback: StoreAccess) -> StoreAccess {
+        self.judged.map_or(fallback, |j| j.access)
+    }
 }
 
 impl Node {

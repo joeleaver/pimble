@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures::stream::AbortHandle;
 use pimble_api::backend::{ChangeStream, SyncedDoc};
 use pimble_api::rpc::RpcBackend;
-use pimble_api::{ApiError, Backend, Change, Moved, NodeInit, Pimble};
+use pimble_api::{ApiError, Backend, Change, Entries, Moved, NodeInit, Pimble};
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, Node, NodeId, Place, Store, StoreId};
 use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem};
@@ -91,6 +91,18 @@ impl Backend for Counting {
     async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
         self.inner.children(store, node).await
+    }
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        self.inner.entries(store, nodes, include_deleted).await
+    }
+    async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        self.inner.child_entries(store, node).await
+    }
+    async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        self.inner.all_entries(store).await
     }
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {
         self.inner.sync(store, have, list_unknown).await

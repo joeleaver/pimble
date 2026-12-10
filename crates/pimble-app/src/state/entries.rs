@@ -4,27 +4,21 @@
 //! or asks the backend for it (`BackendCommand::GetNode`); a row only ever
 //! needs the node's structure, its label and what its menu snapshots.
 //!
-//! The API still answers whole nodes (until wave 5 of the contract), so the
-//! entry of each node that arrives is taken here, once: its first line and
-//! the kinds of data it holds are read from the document as it arrives, and
-//! the document itself is let go of.
+//! The API answers listings, shown changes and judgements as entries
+//! (docs/STRUCTURE_INDEX_CONTRACT.md wave 5); a node a view asked for whole
+//! (`GetNode`, a theme chain) has its entry taken here, once: its first line
+//! and the kinds of data it holds are read from the document as it arrives,
+//! and the document itself goes to the views that asked, not the row.
 
-use pimble_core::{DataKinds, MountRef, Node, NodeEntry, NodeId, NodeMetadata, StoreAccess};
-use yrs::{Map, Transact};
+use pimble_core::{MountRef, Node, NodeEntry, NodeId, NodeMetadata, StoreAccess};
 
-/// The entry of a node as the backend answered it: everything a row holds.
-/// Its stored children are the list the answer carried (the live list: the
-/// API filters it today), its judgement the answer's `access` and
-/// `attachments`, and its first line and data kinds read from its document,
-/// the one decode a row's label ever costs.
+/// The entry of a node the backend answered whole: everything a row holds.
+/// Its stored children are the list the answer carried, its judgement the
+/// answer's `access` and `attachments`, and its first line and data kinds
+/// read from its document (`pimble_crdt::entry_of_node`), the one decode a
+/// row's label ever costs.
 pub fn row_entry(node: &Node) -> NodeEntry {
-    let mut entry = node.entry();
-    if let Ok(doc) = pimble_crdt::NodeDoc::load(&node.content) {
-        entry.first_line = pimble_core::plan::first_line(&doc.text());
-        let txn = doc.ydoc().transact();
-        entry.data_kinds = DataKinds::of_keys(doc.data_root().keys(&txn));
-    }
-    entry
+    pimble_crdt::entry_of_node(node)
 }
 
 /// What a row reads of an entry beyond its fields: the judgement the

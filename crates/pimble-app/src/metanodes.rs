@@ -28,7 +28,7 @@ use rinch::prelude::*;
 use crate::appearance::{display_color, IconGlyph};
 use crate::panes::PaneId;
 use crate::protocol::BackendCommand;
-use crate::state::{display_label_from_node, ActiveEdit, AppStore, Found, LinkOpen, NodeShape};
+use crate::state::{ActiveEdit, AppStore, Found, LinkOpen, NodeShape};
 
 /// How long changes rest before the forests they touched are read again: a
 /// match walks its whole store each time, and typing is a change a keystroke.
@@ -306,7 +306,7 @@ fn show_finds(store: AppStore, key: (StoreId, NodeId), forest: &Forest, lives: &
         let refusal = pimble_core::plan::found_refusal(&reason, &lives_in);
         // Its row holds the node's entry, as every row does.
         store.track_mount_info(entry.addr.store, &entry.node);
-        store.upsert_node(entry.addr.store, &entry.node);
+        store.upsert_entry(entry.addr.store, entry.node.clone());
         found.push(Found { store_id: entry.addr.store, node_id: entry.addr.node, lives_in, refusal });
     }
     let changed = untracked(|| store.finds.with(|f| f.get(&key) != Some(&found)));
@@ -413,7 +413,7 @@ fn fill(store: AppStore, pane: PaneId, forest: Result<&Forest, &str>) {
             store_id: entry.addr.store,
             node_id: entry.addr.node,
             depth: entry.depth,
-            label: display_label_from_node(&entry.node),
+            label: crate::state::entry_label(&entry.node),
             icon: store.node_icon(entry.addr.store, &entry.node),
             color: entry.node.metadata.color().map(str::to_string),
         })

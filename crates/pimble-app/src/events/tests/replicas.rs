@@ -1,6 +1,7 @@
 //! Replicas and partial replicas: hosted lists, shared roots, access, `Shown`, ended shares.
 
 use super::*;
+use crate::state::RowEntry;
 
 /// "Add Hosted Store..." lists a share of a store already open here when
 /// this device does not hold that share's root yet — the server extends
@@ -179,9 +180,9 @@ fn a_children_list_is_taken_as_it_is() {
     let (store, events, _commands) = store_with_events();
     let (store_id, [_, trips], [_, rome]) = a_replica_with_two_roots(store);
 
-    let mut listed = pimble_core::Node::from_entry(store.get_node_signal(store_id, rome).unwrap().get(), Vec::new());
+    let mut listed = store.get_node_signal(store_id, rome).unwrap().get();
     listed.metadata.title = "Rome in May".to_string();
-    listed.access = Read;
+    listed.set_access(Read);
     events
         .send(BackendEvent::ChildrenLoaded { store_id, parent_id: trips, children_store_id: store_id, children: vec![listed] })
         .unwrap();

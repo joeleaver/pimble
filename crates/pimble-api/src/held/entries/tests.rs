@@ -377,7 +377,8 @@ fn all_entries_keeps_tombstones() {
 
 /// `live_children`: the stored list less held children that name another
 /// parent, are deleted or are attachments, and less ids known absent;
-/// ids not held are kept.
+/// ids not held are kept while the store is not held whole, and left out
+/// once it is (every node the principal may read is held then).
 #[test]
 fn live_children_reads_the_held_entries() {
     let mut f = Fixture::new();
@@ -394,7 +395,26 @@ fn live_children_reads_the_held_entries() {
     entries.push(judged(part(live, Some(f.reading), "Live", at(5), &[]), StoreAccess::Read, at(40)));
     f.state.take_answer(next_ask(), &answer(at(40), entries), Covered::Nothing);
     f.state.absent.insert(absent);
+    assert_eq!(f.state.live_children(f.reading), vec![live]);
+    f.state.complete = false;
     assert_eq!(f.state.live_children(f.reading), vec![unheld, live]);
+}
+
+/// A node made elsewhere is held from the change that announces it, on a
+/// store not held whole too: the change carries its whole entry. A change
+/// to a node not held carries an entry that is not taken.
+#[test]
+fn a_node_made_elsewhere_is_held_from_its_announcement() {
+    let mut f = Fixture::new();
+    f.state.complete = false;
+    let made = NodeId::new();
+    let kind = StoreChangeKind::NodeCreated { node_id: made, parent_id: f.reading };
+    f.hear(heard(kind, Some(at(41)), Some(part(made, Some(f.reading), "New", at(41), &[]))));
+    assert_eq!(f.title(made), "New");
+    let other = NodeId::new();
+    let kind = StoreChangeKind::MetadataUpdated { node_id: other };
+    f.hear(heard(kind, Some(at(42)), Some(part(other, Some(f.reading), "Renamed", at(42), &[]))));
+    assert!(!f.state.holds(other));
 }
 
 /// Rule 6 for a node made elsewhere: judged as its parent is, as of the

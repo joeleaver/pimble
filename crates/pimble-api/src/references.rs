@@ -14,11 +14,11 @@
 use std::collections::{HashMap, HashSet};
 
 use pimble_core::metanode::{parse_node_ref, Query, Source, Within};
-use pimble_core::{Node, Store, StoreId};
+use pimble_core::{NodeEntry, Store, StoreId};
 use pimble_crdt::NodeDoc;
 use pimble_sheet::{ColumnType, NodeRef, Stored, TableSnap};
 
-use crate::book::{node_ref, sheets_of};
+use crate::book::node_ref;
 use pimble_crdt::matching::Matcher;
 use crate::{label, Addr, ApiError, Forest, Pimble};
 
@@ -27,8 +27,8 @@ use crate::{label, Addr, ApiError, Forest, Pimble};
 pub struct RowsHere {
     /// The node the table is in.
     pub at: Addr,
-    /// That node, as the walk read it (its document as the content).
-    pub node: Node,
+    /// That node's entry, as the walk read it.
+    pub node: NodeEntry,
     /// Titles from its store's name down to it, "Work/Projects/Budget".
     pub path: String,
     /// The table's id and name.
@@ -43,14 +43,14 @@ pub struct RowsHere {
 #[derive(Debug, Clone)]
 pub struct ShownIn {
     pub metanode: Addr,
-    pub node: Node,
+    pub node: NodeEntry,
 }
 
 /// One node whose text links to a node.
 #[derive(Debug, Clone)]
 pub struct LinksHere {
     pub addr: Addr,
-    pub node: Node,
+    pub node: NodeEntry,
 }
 
 /// The generations of the stores something was derived from: still good
@@ -61,7 +61,7 @@ type Deps = Vec<(StoreId, u64)>;
 #[derive(Debug, Clone)]
 struct TableLinks {
     at: Addr,
-    node: Node,
+    node: NodeEntry,
     path: String,
     table: String,
     table_name: String,
@@ -72,7 +72,7 @@ struct TableLinks {
 #[derive(Debug, Clone, Default)]
 struct Scan {
     /// Its query Metanodes, live, each with its source.
-    metanodes: Vec<(Addr, Node, Source)>,
+    metanodes: Vec<(Addr, NodeEntry, Source)>,
     tables: Vec<TableLinks>,
 }
 
@@ -109,7 +109,7 @@ impl Pimble {
         }
         let held = self.held.lock().unwrap();
         let h = held.store(store)?;
-        (h.live && h.complete).then_some(h.generation)
+        (h.live() && h.state.complete).then_some(h.generation)
     }
 
     /// The generations of `stores` now, when every one can be kept.
@@ -146,12 +146,12 @@ impl Pimble {
         let mut stores: HashSet<StoreId> = HashSet::from([store.id]);
         for w in walked {
             stores.insert(w.addr.store);
-            if let Some(spec) = &w.node.metadata.metanode {
+            if let Some(spec) = &w.entry.metadata.metanode {
                 if matches!(spec.source.query, Query::Match { .. }) && !scan.metanodes.iter().any(|(a, _, _)| *a == w.addr) {
-                    scan.metanodes.push((w.addr, w.node.clone(), spec.source.clone()));
+                    scan.metanodes.push((w.addr, w.entry.clone(), spec.source.clone()));
                 }
             }
-            let snap = sheets_of(&w.node);
+            let snap = self.sheets_at(w.addr, &w.entry).await;
             for table in &snap.tables {
                 let cols: Vec<&str> = table.columns.iter().filter(|c| matches!(c.ty, ColumnType::NodeLink { .. })).map(|c| c.id.as_str()).collect();
                 if cols.is_empty() {
@@ -176,7 +176,7 @@ impl Pimble {
                 }
                 scan.tables.push(TableLinks {
                     at: w.addr,
-                    node: w.node.clone(),
+                    node: w.entry.clone(),
                     path: w.path.clone(),
                     table: table.id.clone(),
                     table_name: table.name.clone(),
@@ -281,7 +281,7 @@ impl Pimble {
             let addr = Addr::new(target.store, id);
             // An internal node (a theme's free text) is not listed among
             // what links here (docs/THEMES_CONTRACT.md section 3.1a).
-            match self.held_node(addr).await {
+            match self.held_entry(addr).await {
                 Ok(node) if pimble_core::internal::internal_kind(&node.node_type).is_none() => out.push(LinksHere { addr, node }),
                 _ => {}
             }

@@ -492,8 +492,9 @@ pub(crate) struct HeldStore {
   exactly as today. A client takes an entry for a node it holds, and for any node once the
   store is `complete` (a new node is heard of this way, as today).
 - **The document cache** holds documents that a caller read whole (`Pimble::doc`, `edit`,
-  `refresh`, a theme node, a sheet for references): at most 64 documents per `Pimble`,
-  least recently used first out, kept current by the subscription's bytes while held,
+  `refresh`, a theme node, a sheet for references): at most 64 documents per held store
+  (the cache is `HeldStore::docs`, as above; built so in wave 5 U3), least recently used
+  first out, kept current by the subscription's bytes while held,
   and reconciled on resubscribe (below), exactly as held documents are today. 64 is a
   starting value measured in wave 5 (section 9), not a decision for Joe: it bounds MCP
   agents that edit many notes in a row and is far below a store. A document is never kept

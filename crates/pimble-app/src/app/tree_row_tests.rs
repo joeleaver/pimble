@@ -310,7 +310,9 @@ fn rows_hold_no_content() {
     doc.init("document", "", None, "2026-12-09T00:00:00Z").unwrap();
     doc.replace_plain_text("Soup for four\nThen the bread.").unwrap();
     soup.content = doc.save();
-    let listed = vec![Node::from_entry(untracked(|| e.store.get_node_signal(e.store_id, e.plain).unwrap().get()), Vec::new()), soup.clone()];
+    // The entry the API answers: its first line read from the document,
+    // the document itself not sent.
+    let listed = vec![untracked(|| e.store.get_node_signal(e.store_id, e.plain).unwrap().get()), crate::state::row_entry(&soup)];
     e.events
         .send(BackendEvent::ChildrenLoaded { store_id: e.store_id, parent_id: e.root, children_store_id: e.store_id, children: listed })
         .unwrap();

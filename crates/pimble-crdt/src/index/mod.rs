@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pimble_core::custom_keys;
-use pimble_core::{plan, MountRef, NodeEntry, NodeId, ShareMarker};
+use pimble_core::{plan, MountRef, Node, NodeEntry, NodeId, ShareMarker};
 use yrs::{Map, Transact};
 
 use crate::node_doc::{NodeDoc, NodeFields, NodeUpdateEffect};
@@ -244,6 +244,18 @@ impl Entry {
 }
 
 /// The kinds of plugin data `doc`'s `data` root holds, from its keys.
+/// The entry of a node answered whole (`Node::entry`), with what only its
+/// document says: its first line and the kinds of data it holds. A
+/// document that does not load leaves them empty.
+pub fn entry_of_node(node: &Node) -> NodeEntry {
+    let mut entry = node.entry();
+    if let Ok(doc) = NodeDoc::load(&node.content) {
+        entry.first_line = plan::first_line(&doc.text());
+        entry.data_kinds = data_kinds_of(&doc);
+    }
+    entry
+}
+
 fn data_kinds_of(doc: &NodeDoc) -> DataKinds {
     let txn = doc.ydoc().transact();
     DataKinds::of_keys(doc.data_root().keys(&txn))

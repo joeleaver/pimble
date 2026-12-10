@@ -1,6 +1,6 @@
 //! The node documents a caller read whole (docs/STRUCTURE_INDEX_CONTRACT.md
 //! section 6.2): `Pimble::doc`, `edit`, `refresh`, a theme node, a sheet for
-//! references. At most [`DOC_CACHE_CAPACITY`] per `Pimble`, the least
+//! references. At most [`DOC_CACHE_CAPACITY`] per held store, the least
 //! recently used first out; kept current by the subscription's bytes while
 //! held and reconciled by state vector on resubscribe. A document is never
 //! kept because a listing named it, and one being edited is an entry like

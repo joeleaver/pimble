@@ -35,7 +35,7 @@ pub mod view;
 pub mod conformance;
 mod tree_view;
 
-pub use api::{now, Change, Edited, MovedTo, Pimble, Walked};
+pub use api::{now, Change, Edited, Footprint, MovedTo, Pimble, Walked};
 pub use backend::{Backend, Entries, MaybeSend, MaybeSync, Moved, NodeInit, StoreChange};
 pub use backend::StoreCapabilities;
 pub use error::ApiError;

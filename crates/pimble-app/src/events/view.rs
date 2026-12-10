@@ -63,7 +63,7 @@ pub(super) fn row_data_changed(store: AppStore, store_id: StoreId, node: &NodeEn
 /// and the children of a row left expanded on this device. Answers whether
 /// the tree has to be rebuilt to show it (the list or a row's snapshot
 /// changed).
-pub(super) fn take_children(store: AppStore, list_store: StoreId, parent_id: NodeId, children_store_id: StoreId, children: &[Node]) -> bool {
+pub(super) fn take_children(store: AppStore, list_store: StoreId, parent_id: NodeId, children_store_id: StoreId, children: &[NodeEntry]) -> bool {
     let child_pairs: Vec<(StoreId, NodeId)> = children.iter().map(|n| (children_store_id, n.id)).collect();
     let mut changed = untracked(|| store.get_children_signal(list_store, parent_id).map_or(true, |sig| sig.with(|held| *held != child_pairs)));
     if changed {
@@ -77,13 +77,7 @@ pub(super) fn take_children(store: AppStore, list_store: StoreId, parent_id: Nod
     }
 
     for child in children {
-        let entry = row_entry(child);
-        changed |= row_data_changed(store, children_store_id, &entry);
-        store.track_mount_info(children_store_id, &entry);
-        store.upsert_entry(children_store_id, entry);
-        if child.node_type == pimble_core::node_types::DISCUSSION {
-            crate::discussions::hold(store, children_store_id, child.id, child.content.clone());
-        }
+        changed |= hold_entry(store, children_store_id, child);
         // A row left expanded on this device opens again: its children are
         // fetched as soon as it is here.
         if store.is_expanded(children_store_id, child.id) && !store.has_children_loaded(children_store_id, child.id) && !store.children_on_their_way(children_store_id, child.id) {
@@ -92,7 +86,7 @@ pub(super) fn take_children(store: AppStore, list_store: StoreId, parent_id: Nod
         }
         // A mount's state is the server's (derived from its source's link),
         // asked once; its changes arrive as `MountStateChanged`.
-        if child.is_mount() && store.get_mount_signal(children_store_id, child.id).is_none_or(|m| untracked(|| m.with(|m| m.mount_state.is_none()))) {
+        if child.node_type == pimble_core::node_types::MOUNT && store.get_mount_signal(children_store_id, child.id).is_none_or(|m| untracked(|| m.with(|m| m.mount_state.is_none()))) {
             store.send(BackendCommand::GetMountState { store_id: children_store_id, node_id: child.id });
         }
     }
@@ -130,7 +124,7 @@ pub(super) fn apply_view(store: AppStore, view: &pimble_api::View) {
     for node in &view.nodes {
         let shown = store.get_node_signal(store_id, node.id).is_some() || !store.panes_showing(store_id, node.id).is_empty();
         if shown {
-            structural |= take_node(store, store_id, node);
+            structural |= take_entry(store, store_id, node);
         }
     }
     for &gone in &view.gone {
@@ -151,21 +145,41 @@ pub(super) fn apply_view(store: AppStore, view: &pimble_api::View) {
     }
 }
 
-/// Take one node as the API holds it: its row's entry, the views waiting on
-/// its document (formulas, embeds, discussions), and every pane opened on
-/// it (the first time a pane's document arrives, its session starts here:
-/// the one path a document is opened through). The content goes to those
-/// views and no further: a row holds no content. Answers whether its row's
-/// snapshot changed, which needs the tree rebuilt to show.
+/// Hold `entry` as its row's: what the row draws, and the mount it is.
+/// Answers whether the row's snapshot changed, which needs the tree rebuilt
+/// to show.
+fn hold_entry(store: AppStore, store_id: StoreId, entry: &NodeEntry) -> bool {
+    store.track_mount_info(store_id, entry);
+    let row_changed = row_data_changed(store, store_id, entry);
+    // Data-only: updates the per-node signal, no tree rebuild.
+    store.upsert_entry(store_id, entry.clone());
+    row_changed
+}
+
+/// Take one node's entry as the API holds it (a change shown, a judgement
+/// asked again): its row's, and every pane opened on it, judged again from
+/// it (a pane whose view has to start asks for the node's document, and its
+/// answer, `take_node`, starts it). Answers whether its row's snapshot
+/// changed.
+pub(super) fn take_entry(store: AppStore, store_id: StoreId, entry: &NodeEntry) -> bool {
+    let row_changed = hold_entry(store, store_id, entry);
+    crate::notice_show::names_arrived(store, &[(store_id, entry.id)]);
+    super::panes::open_in_panes(store, store_id, entry, None);
+    super::panes::rejudge_children(store, store_id, entry.id);
+    row_changed
+}
+
+/// Take one node the backend answered whole: its row's entry, the views
+/// waiting on its document (formulas, embeds, discussions), and every pane
+/// opened on it (the first time a pane's document arrives, its session
+/// starts here: the one path a document is opened through). The content
+/// goes to those views and no further: a row holds no content. Answers
+/// whether its row's snapshot changed, which needs the tree rebuilt to show.
 pub(super) fn take_node(store: AppStore, store_id: StoreId, node: &Node) -> bool {
     let node_id = node.id;
     let content_bytes = &node.content;
     let entry = row_entry(node);
-    store.track_mount_info(store_id, &entry);
-    let row_changed = row_data_changed(store, store_id, &entry);
-
-    // Data-only: updates the per-node signal, no tree rebuild.
-    store.upsert_entry(store_id, entry.clone());
+    let row_changed = hold_entry(store, store_id, &entry);
     // A formula in a sheet may name this node (its tables, its title), and
     // a sheet may embed or read it.
     crate::sheets::node_loaded(store, store_id, node_id, content_bytes);

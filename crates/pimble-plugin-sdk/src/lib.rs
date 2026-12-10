@@ -109,7 +109,7 @@ pub use rinch;
 pub mod prelude {
     pub use crate::{pimble_api, rinch};
     pub use crate::{ToolAnswer, ToolFuture, ToolRequest};
-    pub use crate::{child_viewer, clicked_again, display_label, manifest, recipe, viewer, Host, ManifestExt, Mount, Seen};
+    pub use crate::{child_viewer, clicked_again, display_label, entry_label, manifest, recipe, viewer, Host, ManifestExt, Mount, Seen};
     pub use crate::pimble_ui;
     pub use pimble_api::{plan, Addr, ApiError, Forest, ForestEntry, Judged, MetanodeEdit, Pimble};
     pub use pimble_core::Place;
@@ -166,6 +166,13 @@ pub fn recipe(id: &str, label: &str, title: &str, icon: Option<&str>, viewer: &s
 /// line of its text, else its title.
 pub fn display_label(node: &pimble_core::Node) -> String {
     pimble_core::plan::display_label(node, pimble_crdt::NodeDoc::text_of)
+}
+
+/// [`display_label`] from a node's entry, as a forest, a listing or a walk
+/// answers it (`pimble_core::plan::entry_label`): the first line its entry
+/// carries stands for its text.
+pub fn entry_label(entry: &pimble_core::NodeEntry) -> String {
+    pimble_core::plan::entry_label(entry)
 }
 
 /// Building a manifest.

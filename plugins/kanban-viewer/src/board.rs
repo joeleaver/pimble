@@ -22,7 +22,7 @@
 //! through the same judgement and the same move as the menu and the keys.
 
 use pimble_plugin_sdk::pimble_api::{Addr, Forest};
-use pimble_plugin_sdk::pimble_core::{Node, NodeId, Place, StoreId};
+use pimble_plugin_sdk::pimble_core::{NodeEntry, NodeId, Place, StoreAccess, StoreId};
 
 /// A card: a node of the second level.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,12 +95,14 @@ pub enum Step {
     Right,
 }
 
-fn writable(node: &Node) -> bool {
-    node.access.allows_write()
+/// Whether this principal may change `node`, as judged (an entry with no
+/// judgement is the node read whole, which may be changed).
+fn writable(node: &NodeEntry) -> bool {
+    node.access_or(StoreAccess::Full).allows_write()
 }
 
 /// The columns of a forest's tops, `skip` left out (the tops that are lanes).
-fn columns_of(forest: &Forest, skip: &[Addr], label: &impl Fn(&Node) -> String) -> Vec<Column> {
+fn columns_of(forest: &Forest, skip: &[Addr], label: &impl Fn(&NodeEntry) -> String) -> Vec<Column> {
     forest
         .tops()
         .filter(|col| !skip.contains(&col.addr))
@@ -116,10 +118,10 @@ fn columns_of(forest: &Forest, skip: &[Addr], label: &impl Fn(&Node) -> String) 
                 .map(|card| Card {
                     addr: card.addr,
                     label: label(&card.node),
-                    icon: pimble_plugin_sdk::pimble_ui::appearance::node_icon(&card.node),
+                    icon: pimble_plugin_sdk::pimble_ui::appearance::icon_of(&card.node.node_type, &card.node.metadata),
                     color: card.node.metadata.color().map(str::to_string),
                     background: card.node.metadata.background().map(str::to_string),
-                    subtasks: card.node.children.len(),
+                    subtasks: card.child_count,
                     writable: writable(&card.node),
                 })
                 .collect(),
@@ -130,30 +132,30 @@ fn columns_of(forest: &Forest, skip: &[Addr], label: &impl Fn(&Node) -> String) 
 /// The board a metanode's forest draws, with `lanes`: for each top that is a
 /// kanban, the top's address on the board and that kanban's own forest, in
 /// the tops' order. `label` names a node as the explorer does
-/// (`pimble_plugin_sdk::display_label`).
-pub fn board_of(forest: &Forest, lanes: &[(Addr, Forest)], label: impl Fn(&Node) -> String) -> Board {
+/// (`pimble_plugin_sdk::entry_label`).
+pub fn board_of(forest: &Forest, lanes: &[(Addr, Forest)], label: impl Fn(&NodeEntry) -> String) -> Board {
     let tops: Vec<Addr> = lanes.iter().map(|(top, _)| *top).collect();
     let unnamed = columns_of(forest, &tops, &label);
     let mut out = Vec::new();
     // The unnamed lane: the whole board without lanes, and with them only
     // when some children are not kanbans.
     if lanes.is_empty() || !unnamed.is_empty() {
-        out.push(Lane { metanode: forest.metanode, node: None, label: None, color: None, writable: writable(&forest.node), columns: unnamed });
+        out.push(Lane { metanode: forest.metanode, node: None, label: None, color: None, writable: forest.node.access.allows_write(), columns: unnamed });
     }
     for (top, lane) in lanes {
         // The lane's name and color are its node's on the board (the mount's
         // label for a mounted lane, as the explorer shows it).
-        let on_board = forest.get(*top).map(|e| &e.node).unwrap_or(&lane.node);
+        let on_board = forest.get(*top).map_or_else(|| pimble_plugin_sdk::pimble_crdt::entry_of_node(&lane.node), |e| e.node.clone());
         out.push(Lane {
             metanode: lane.metanode,
             node: Some(*top),
-            label: Some(label(on_board)),
+            label: Some(label(&on_board)),
             color: on_board.metadata.color().map(str::to_string),
-            writable: writable(&lane.node),
+            writable: lane.node.access.allows_write(),
             columns: columns_of(lane, &[], &label),
         });
     }
-    Board { metanode: Some(forest.metanode), writable: writable(&forest.node), lanes: out }
+    Board { metanode: Some(forest.metanode), writable: forest.node.access.allows_write(), lanes: out }
 }
 
 /// What a kanban's column opened on its own draws (the `kanban-column`

@@ -1,37 +1,43 @@
 //! [`Pimble`]: the API every client uses (docs/API_CONTRACT.md decisions 3,
-//! 4 and 11, section 3b). Reads are answered from held documents; the one
-//! write runs a closure on a held document and sends what it changed; the
+//! 4 and 11, section 3b). Structure is read from held entries
+//! (docs/STRUCTURE_INDEX_CONTRACT.md section 6.2), and the few documents a
+//! caller reads whole are held in a bounded cache per store; the one write
+//! runs a closure on a cached document and sends what it changed; the
 //! structural calls go to the backend, which merges and repairs them. The
-//! store subscriptions that keep held documents current are drained before
+//! store subscriptions that keep what is held current are drained before
 //! every read, so no task has to be spawned to listen (the library runs in
 //! the browser and in tokio alike); a caller that wants every change as it
 //! comes awaits [`Pimble::next_change`].
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::channel::mpsc;
-use futures::stream::SelectAll;
+use futures::stream::{AbortHandle, SelectAll};
 use futures::{FutureExt, Stream, StreamExt};
-use pimble_core::{node_types, BlobId, BlobUrl, DeletedNode, Node, NodeId, Place, Store, StoreId};
+use pimble_core::{node_types, BlobId, BlobUrl, DeletedNode, Node, NodeEntry, NodeId, Place, Store, StoreId};
 use pimble_crdt::NodeDoc;
 use pimble_rpc::BoardPresence;
 
-use crate::backend::{Backend, MaybeSend, NodeInit, StoreChange};
+use crate::backend::{Backend, Entries, MaybeSend, NodeInit, StoreChange};
 use crate::held::Held;
 use crate::identity::Me;
 use crate::presence::{PresenceFrames, Whereabouts, AGENT_TTL_MS};
 use crate::{Addr, ApiError};
 
+pub(crate) mod entries;
+pub use entries::Footprint;
+mod reading;
 mod search;
 mod subscriptions;
 
-/// What a held store's subscription brought, or that it ended.
+/// What a held store's subscription brought, or that it ended, tagged with
+/// the session the subscription began (its acknowledgement).
 enum Event {
-    Change(StoreChange),
-    Ended(StoreId),
+    Change(u64, StoreChange),
+    Ended(StoreId, u64),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,13 +52,18 @@ pub enum Change {
     Store(StoreChange),
     /// A store's subscription was made again (the connection came back); what
     /// is held there was brought up to date. `changed` names the held
-    /// documents the catch-up changed, which is what anything shown of the
-    /// store has to read again.
+    /// entries and documents the refresh changed or let go of, which is
+    /// what anything shown of the store has to read again.
     Resynced { store: StoreId, changed: Vec<NodeId> },
     /// What this principal may do with these held nodes was derived again
     /// from where a change put them (`Held::apply`), and differs from what
     /// it was: nothing in their own documents changed to say so.
     Rejudged { store: StoreId, nodes: Vec<NodeId> },
+    /// How this principal holds `store` changed on the server (a role, a
+    /// read-only root, a scope root): every judgement held of it is no
+    /// longer current, and no document says which changed. Whatever shows
+    /// the store's nodes asks them again ([`Pimble::rejudge`]).
+    AccessChanged { store: StoreId },
 }
 
 /// What one write did. `changed` is whether merging it into the document
@@ -81,11 +92,12 @@ pub struct MovedTo {
 }
 
 /// One node of a walk through a store (`Pimble::walk`): where it is in the
-/// tree as the person sees it, mounts included.
+/// tree as the person sees it, mounts included, as its entry (no document
+/// is read by a walk).
 #[derive(Debug, Clone)]
 pub struct Walked {
     pub addr: Addr,
-    pub node: Node,
+    pub entry: NodeEntry,
     pub parent: Option<Addr>,
     /// Titles from the store's name down to it.
     pub path: String,
@@ -105,6 +117,9 @@ pub struct Pimble {
     /// Subscriptions made while someone awaited the others; joined to them
     /// at the next drain.
     new_subs: Mutex<Vec<Events>>,
+    /// Each store's current subscription, to end when a newer one replaces
+    /// it or the store is forgotten.
+    streams: Mutex<HashMap<StoreId, AbortHandle>>,
     /// Rung when a subscription is added, so a listener waiting with none
     /// (or only quiet ones) takes it in.
     wake: mpsc::UnboundedSender<()>,
@@ -144,6 +159,7 @@ impl Pimble {
             held: Mutex::new(Held::default()),
             subs: futures::lock::Mutex::new(SelectAll::new()),
             new_subs: Mutex::new(Vec::new()),
+            streams: Mutex::new(HashMap::new()),
             wake,
             woken: futures::lock::Mutex::new(woken),
             watched: Mutex::new(HashSet::new()),
@@ -214,241 +230,12 @@ impl Pimble {
         self.stores().await.ok()?.into_iter().find(|s| s.id == id)
     }
 
-    // ── Reading ──────────────────────────────────────────────────────────
-
-    /// A node as the server judged it for this principal (access, how many
-    /// discussions it has), its document held from now on.
-    pub async fn node(&self, addr: Addr) -> Result<Node, ApiError> {
-        self.node_fetched(addr).await.map(|(node, _)| node)
-    }
-
-    /// [`Pimble::node`], and whether it was fetched just now.
-    async fn node_fetched(&self, addr: Addr) -> Result<(Node, bool), ApiError> {
-        if self.passes_through(addr.store) {
-            return Ok((self.backend.fetch_one(addr.store, addr.node).await?, true));
-        }
-        self.ensure_live(addr.store).await?;
-        {
-            let held = self.held.lock().unwrap();
-            if let Some(h) = held.store(addr.store) {
-                if h.fresh(addr.node) {
-                    if let Some(node) = h.node(addr.node) {
-                        return Ok((node, false));
-                    }
-                }
-            }
-        }
-        let node = self.backend.fetch_one(addr.store, addr.node).await?;
-        let mut held = self.held.lock().unwrap();
-        let h = held.store_mut(addr.store);
-        h.take(&node);
-        Ok((h.node(addr.node).unwrap_or(node), true))
-    }
-
-    /// A node held (fetched when it is not), without asking the server for
-    /// a fresh judgement: what walks and lists read.
-    pub(crate) async fn held_node(&self, addr: Addr) -> Result<Node, ApiError> {
-        if self.passes_through(addr.store) {
-            return self.backend.fetch_one(addr.store, addr.node).await;
-        }
-        self.ensure_live(addr.store).await?;
-        {
-            let held = self.held.lock().unwrap();
-            if let Some(h) = held.store(addr.store).filter(|h| h.live) {
-                if let Some(node) = h.node(addr.node) {
-                    return Ok(node);
-                }
-            }
-        }
-        self.node(addr).await
-    }
-
-    /// A copy of a node's document as held, to read from.
-    pub async fn doc(&self, addr: Addr) -> Result<NodeDoc, ApiError> {
-        if self.passes_through(addr.store) {
-            let node = self.backend.fetch_one(addr.store, addr.node).await?;
-            return NodeDoc::load(&node.content).map_err(ApiError::unreadable);
-        }
-        self.held_node(addr).await?;
-        let held = self.held.lock().unwrap();
-        let doc = held.store(addr.store).and_then(|h| h.tree.doc(addr.node)).ok_or_else(|| ApiError::not_found("That node is not here."))?;
-        NodeDoc::load(&doc.save()).map_err(ApiError::unreadable)
-    }
-
-    /// A node's children, through a mount to its source's: each with the
-    /// address it lives at (a mount's children live in the source store).
-    pub async fn children(&self, addr: Addr) -> Result<Vec<(Addr, Node)>, ApiError> {
-        let (store, nodes) = self.listing(addr).await?;
-        Ok(nodes.into_iter().map(|n| (Addr { store, node: n.id }, n)).collect())
-    }
-
-    /// [`Pimble::children`] as a list answers it: the store the children
-    /// live in (a mount's source store, for a mount, even when it has none
-    /// yet), and them, in order.
-    pub async fn listing(&self, addr: Addr) -> Result<(StoreId, Vec<Node>), ApiError> {
-        if self.passes_through(addr.store) {
-            return self.backend.children(addr.store, addr.node).await;
-        }
-        let parent = self.held_node(addr).await?;
-        if parent.node_type == node_types::MOUNT && parent.mount_ref().is_some() {
-            // The server resolves a mount (opening or replicating its
-            // source), so its children are always asked of it.
-            let (store, nodes) = self.backend.children(addr.store, addr.node).await?;
-            self.ensure_live(store).await?;
-            let mut held = self.held.lock().unwrap();
-            let h = held.store_mut(store);
-            for n in &nodes {
-                h.take(n);
-            }
-            return Ok((store, nodes));
-        }
-        let missing = {
-            let held = self.held.lock().unwrap();
-            let Some(h) = held.store(addr.store) else { return Ok((addr.store, Vec::new())) };
-            h.listed(addr.node).into_iter().filter(|c| (!h.live || h.tree.doc(*c).is_none()) && !h.absent.contains(c)).collect::<Vec<_>>()
-        };
-        if !missing.is_empty() {
-            let got = self.backend.fetch(addr.store, missing.clone()).await?;
-            let mut held = self.held.lock().unwrap();
-            let h = held.store_mut(addr.store);
-            for n in &got {
-                h.take(n);
-            }
-            for id in missing {
-                if !got.iter().any(|n| n.id == id) {
-                    h.absent.insert(id);
-                }
-            }
-        }
-        let held = self.held.lock().unwrap();
-        let Some(h) = held.store(addr.store) else { return Ok((addr.store, Vec::new())) };
-        let ids = h.tree.get_children(addr.node).unwrap_or_default();
-        Ok((addr.store, ids.into_iter().filter_map(|id| h.node(id)).collect()))
-    }
-
-    /// Hold every document of `store` this principal may read: two
-    /// reconciles, not a walk. After it, names and lists in the store are
-    /// lookups, and a node made there is heard of and held.
-    pub async fn hold_store(&self, store: StoreId) -> Result<(), ApiError> {
-        self.ensure_live(store).await?;
-        let have = {
-            let held = self.held.lock().unwrap();
-            match held.store(store) {
-                Some(h) if h.complete && h.live => return Ok(()),
-                Some(h) => h.state_vectors(),
-                None => Vec::new(),
-            }
-        };
-        let (docs, unknown) = self.backend.sync(store, have, true).await?;
-        {
-            let mut held = self.held.lock().unwrap();
-            let h = held.store_mut(store);
-            for d in docs {
-                h.merge(d.node, &d.diff, false);
-            }
-        }
-        if !unknown.is_empty() {
-            let empty = pimble_crdt::empty_state_vector();
-            let ask = unknown.iter().map(|id| (*id, empty.clone())).collect();
-            let (docs, _) = self.backend.sync(store, ask, false).await?;
-            let mut held = self.held.lock().unwrap();
-            let h = held.store_mut(store);
-            for d in docs {
-                h.merge(d.node, &d.diff, true);
-            }
-        }
-        let mut held = self.held.lock().unwrap();
-        let h = held.store_mut(store);
-        h.complete = h.live;
-        h.absent.clear();
-        Ok(())
-    }
-
-    /// The tags used anywhere in `store` (its nodes not deleted), each once
-    /// whatever its case (the spelling met first), sorted case-insensitively:
-    /// what the Properties panel suggests as a tag is typed
-    /// (docs/PROPERTIES_CONTRACT.md section 4). Read from the documents held,
-    /// the store held whole first.
-    pub async fn tags_in(&self, store: StoreId) -> Result<Vec<String>, ApiError> {
-        self.hold_store(store).await?;
-        let held = self.held.lock().unwrap();
-        let Some(h) = held.store(store) else { return Ok(Vec::new()) };
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        for id in h.tree.ids() {
-            let Some(fields) = h.tree.doc(id).and_then(|d| d.fields().ok()) else { continue };
-            if fields.deleted_at.is_some() {
-                continue;
-            }
-            // Entered tags and #hashtags in the text alike (docs/HASHTAGS_CONTRACT.md).
-            for tag in fields.all_tags() {
-                let tag = tag.trim().to_string();
-                if !tag.is_empty() && seen.insert(tag.to_lowercase()) {
-                    out.push(tag);
-                }
-            }
-        }
-        out.sort_by_key(|t| t.to_lowercase());
-        Ok(out)
-    }
-
-    /// Every node of `store` as the person sees its tree: its top (the root,
-    /// or a partial replica's shared roots) and everything under it, through
-    /// mounts, each with its path of titles from the store's name.
-    pub async fn walk(&self, store: &Store) -> Result<Vec<Walked>, ApiError> {
-        // A store whose backend holds its documents is read through it.
-        if !self.passes_through(store.id) {
-            self.hold_store(store.id).await?;
-        }
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let tops = crate::names::store_tops(store);
-        let mut queue: Vec<(Addr, String)> = Vec::new();
-        for (i, top) in tops.iter().enumerate() {
-            if i == 0 {
-                if let Ok(node) = self.held_node(*top).await {
-                    out.push(Walked { addr: *top, node, parent: None, path: store.name.clone() });
-                }
-            }
-            queue.push((*top, store.name.clone()));
-        }
-        while let Some((at, path)) = queue.pop() {
-            if !seen.insert(at) {
-                continue;
-            }
-            let Ok(children) = self.children(at).await else { continue };
-            for (addr, node) in children {
-                let child_path = format!("{path}/{}", crate::names::label(&node));
-                queue.push((addr, child_path.clone()));
-                out.push(Walked { addr, node, parent: Some(at), path: child_path });
-            }
-        }
-        Ok(out)
-    }
-
-    /// The fields of a held document, live or a tombstone.
-    pub(crate) fn held_doc_fields(&self, addr: Addr) -> Option<pimble_crdt::NodeFields> {
-        let held = self.held.lock().unwrap();
-        held.store(addr.store)?.tree.doc(addr.node)?.fields().ok()
-    }
-
-    /// A node's document even when it is a tombstone (what "it was deleted"
-    /// needs to say its title): asked of the server when not held.
-    pub(crate) async fn any_fields(&self, addr: Addr) -> Option<pimble_crdt::NodeFields> {
-        if let Some(fields) = self.held_doc_fields(addr) {
-            return Some(fields);
-        }
-        let ask = vec![(addr.node, pimble_crdt::empty_state_vector())];
-        let (docs, _) = self.backend.sync(addr.store, ask, false).await.ok()?;
-        let d = docs.into_iter().next()?;
-        NodeDoc::load(&d.diff).ok()?.fields().ok()
-    }
-
     // ── The one write ────────────────────────────────────────────────────
 
     /// Change a node's document and send what changed as one `applyEdit`
     /// (docs/API_CONTRACT.md decision 4): the one way anything in a node is
-    /// written. The document is brought up to date first, so `edit` judges
+    /// written. The document (held in the store's cache from now on) is
+    /// brought up to date first, so `edit` judges
     /// what the server holds now (a quote, a table's name); a write this
     /// principal may not make is refused before anything is sent (the
     /// server judges again); `edit` gets a copy of the document and the time
@@ -470,14 +257,16 @@ impl Pimble {
         if !fetched {
             self.refresh(addr).await?;
         }
-        let before_bytes = if pass_through {
-            // The backend's own copy, as it handed it over just now.
-            node.content.clone()
+        // The cached copy as brought up to date, or (a store not kept
+        // current here, or a copy a read beside this one let go of) the
+        // copy handed over just now.
+        let cached = if pass_through {
+            None
         } else {
-            let held = self.held.lock().unwrap();
-            let doc = held.store(addr.store).and_then(|h| h.tree.doc(addr.node)).ok_or_else(|| ApiError::not_found("That node is not here."))?;
-            doc.save()
+            let mut held = self.held.lock().unwrap();
+            held.store_mut(addr.store).docs.get(addr.node).map(NodeDoc::save)
         };
+        let before_bytes = cached.unwrap_or_else(|| node.content.clone());
         // The documents are dropped before anything is awaited.
         let (value, caret, delta, changed, editor) = {
             let mut doc = NodeDoc::load(&before_bytes).map_err(ApiError::unreadable)?;
@@ -502,18 +291,18 @@ impl Pimble {
         if changed {
             self.backend.apply(addr.store, addr.node, delta.clone(), &self.client_id).await?;
             if !pass_through {
-                self.held.lock().unwrap().store_mut(addr.store).merge(addr.node, &delta, false);
+                self.held.lock().unwrap().store_mut(addr.store).merge_doc(addr.node, &delta);
             }
         }
         self.editors.keep(addr, editor);
         Ok(Edited { value, changed, caret: caret.filter(|_| changed), host: node.attached_to, delta: changed.then_some(delta) })
     }
 
-    /// Bring one held document up to date with the server's.
+    /// Bring one cached document up to date with the server's.
     async fn refresh(&self, addr: Addr) -> Result<(), ApiError> {
         let sv = {
-            let held = self.held.lock().unwrap();
-            match held.store(addr.store).and_then(|h| h.tree.doc(addr.node)) {
+            let mut held = self.held.lock().unwrap();
+            match held.store_mut(addr.store).docs.get(addr.node) {
                 Some(doc) => doc.state_vector(),
                 None => return Ok(()),
             }
@@ -522,7 +311,7 @@ impl Pimble {
         let mut held = self.held.lock().unwrap();
         let h = held.store_mut(addr.store);
         for d in docs {
-            h.merge(d.node, &d.diff, false);
+            h.merge_doc(d.node, &d.diff);
         }
         Ok(())
     }
@@ -570,18 +359,10 @@ impl Pimble {
         self.backend.list_deleted(store).await
     }
 
-    /// A node's attachments (its discussions).
+    /// A node's attachments (its discussions), as the server answers them:
+    /// nothing of them is held.
     pub async fn attachments(&self, host: Addr) -> Result<Vec<Node>, ApiError> {
-        let nodes = self.backend.list_attachments(host.store, host.node).await?;
-        if self.passes_through(host.store) {
-            return Ok(nodes);
-        }
-        let mut held = self.held.lock().unwrap();
-        let h = held.store_mut(host.store);
-        for n in &nodes {
-            h.take(n);
-        }
-        Ok(nodes)
+        self.backend.list_attachments(host.store, host.node).await
     }
 
     /// Every discussion of `store` (a host's list is [`Pimble::attachments`]).
@@ -592,8 +373,8 @@ impl Pimble {
     /// The stateless reconcile of one document a view holds (an editor's
     /// session, a board's): everything the backend has beyond
     /// `state_vector`, and the backend's own state vector, so the view can
-    /// send back what the backend lacks. What it brings is merged into
-    /// what is held too.
+    /// send back what the backend lacks. What it brings is merged into the
+    /// cached document too, when there is one.
     pub async fn reconcile(&self, addr: Addr, state_vector: Vec<u8>) -> Result<(Vec<u8>, Vec<u8>), ApiError> {
         let (docs, _) = self.backend.sync(addr.store, vec![(addr.node, state_vector)], false).await?;
         let Some(d) = docs.into_iter().find(|d| d.node == addr.node) else {
@@ -602,7 +383,7 @@ impl Pimble {
         if !self.passes_through(addr.store) {
             let mut held = self.held.lock().unwrap();
             if let Some(h) = held.held.get_mut(&addr.store) {
-                h.merge(addr.node, &d.diff, false);
+                h.merge_doc(addr.node, &d.diff);
             }
         }
         Ok((d.diff, d.state_vector))
@@ -617,7 +398,7 @@ impl Pimble {
         if !self.passes_through(addr.store) {
             let mut held = self.held.lock().unwrap();
             if let Some(h) = held.held.get_mut(&addr.store) {
-                h.merge(addr.node, &update, false);
+                h.merge_doc(addr.node, &update);
             }
         }
         Ok(())

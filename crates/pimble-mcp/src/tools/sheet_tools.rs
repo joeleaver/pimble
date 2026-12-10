@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use pimble_api::book::{node_ref, reads_table, sheets_of, SheetBook, UNDER_MARK};
 use pimble_api::{label, recipes, Addr};
-use pimble_core::{node_types, Node};
+use pimble_core::{node_types, Node, NodeEntry};
 use pimble_crdt::markdown::{embed_attrs, Embed};
 use pimble_crdt::NodeDoc;
 use pimble_sheet::doc::Sheets;
-use pimble_sheet::{ColumnType, NodeRef};
+use pimble_sheet::{ColumnType, NodeRef, SheetsSnap};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -469,14 +469,20 @@ impl Pimble {
         Some(out.unwrap_or_else(|e| format!("(its tables could not be shown: {e})")))
     }
 
-    /// A store's nodes with their paths, walked through the tree as the
-    /// person sees it (held documents: the first walk holds the store, the
-    /// next ones are lookups).
-    async fn walk_store(&self, store: &pimble_core::Store) -> Vec<(Addr, Node, String)> {
-        match self.api.walk(store).await {
-            Ok(walked) => walked.into_iter().map(|w| (w.addr, w.node, w.path)).collect(),
-            Err(_) => Vec::new(),
+    /// A store's nodes that keep tables, with their paths and tables, walked
+    /// through the tree as the person sees it (entries: the first walk holds
+    /// the store's, the next ones are lookups; only the documents with
+    /// tables are read, through the API's document cache).
+    async fn walk_store(&self, store: &pimble_core::Store) -> Vec<(Addr, NodeEntry, String, SheetsSnap)> {
+        let Ok(walked) = self.api.walk(store).await else { return Vec::new() };
+        let mut out = Vec::new();
+        for w in walked {
+            let snap = self.api.sheets_at(w.addr, &w.entry).await;
+            if !snap.tables.is_empty() {
+                out.push((w.addr, w.entry, w.path, snap));
+            }
         }
+        out
     }
 }
 
@@ -485,8 +491,8 @@ fn embed_markdown(id: &str) -> String {
     Embed::Table { id: id.to_string() }.to_markdown()
 }
 
-fn place_of(node: &Node) -> &'static str {
-    if node.node_type == node_types::SHEET {
+fn place_of(node_type: &str) -> &'static str {
+    if node_type == node_types::SHEET {
         "in the sheet node"
     } else {
         "in the text node"
@@ -510,8 +516,8 @@ impl Pimble {
             let target = find_table(&snap, reads)?.clone();
             let store = self.api.store_row(addr.store).await.ok_or("That node's store is not open.")?;
             let mut out = String::new();
-            for (at, n, path) in self.walk_store(&store).await {
-                let book = SheetBook::new(node_ref(at), sheets_of(&n), SheetBook::local_today());
+            for (at, _, path, snap) in self.walk_store(&store).await {
+                let book = SheetBook::new(node_ref(at), snap, SheetBook::local_today());
                 for t in &book.home_snap().tables {
                     let mut formulas: Vec<&str> = t.source.as_deref().into_iter().collect();
                     formulas.extend(t.columns.iter().filter_map(|c| match &c.ty {
@@ -528,14 +534,15 @@ impl Pimble {
             }
             return Ok(format!("Tables that read {}:\n{out}", target.name));
         }
-        let mut found: Vec<(Addr, Node, String)> = Vec::new();
+        let mut found: Vec<(Addr, NodeEntry, String, SheetsSnap)> = Vec::new();
         match (&p.node, &p.store) {
             (Some(name), _) => {
                 let addr = self.resolve(name).await?;
                 let node = self.api.node(addr).await?;
                 self.present(addr).await;
                 let path = self.api.path(addr).await;
-                found.push((addr, node, path));
+                let snap = sheets_of(&node);
+                found.push((addr, node.entry(), path, snap));
             }
             (None, Some(store)) => {
                 let store = self.find_store(store).await?;
@@ -544,17 +551,16 @@ impl Pimble {
             (None, None) => return Err("Name a node (`node`) or a store (`store`).".into()),
         }
         let mut out = String::new();
-        for (addr, node, path) in &found {
-            let snap = sheets_of(node);
+        for (addr, node, path, snap) in &found {
             if snap.tables.is_empty() {
                 continue;
             }
             // The same book get_table computes with: the notes and fields its
             // formulas read, not this node's tables alone.
             let book = self.api.sheet_book(*addr, &[]).await?;
-            out.push_str(&format!("{} {path} ({}):\n", place_of(node), addr.link()));
+            out.push_str(&format!("{} {path} ({}):\n", place_of(&node.node_type), addr.link()));
             for t in &snap.tables {
-                out.push_str(&format!("- {}\n", ops::table_summary(&book, &snap, t)));
+                out.push_str(&format!("- {}\n", ops::table_summary(&book, snap, t)));
             }
         }
         if out.is_empty() {
@@ -873,12 +879,12 @@ impl Pimble {
             let (at, node, path) = (here.at, &here.node, &here.path);
             let rows: HashSet<String> = here.rows.iter().map(|(id, _)| id.clone()).collect();
             let Ok(mut book) = self.api.sheet_book(at, &[]).await else { continue };
-            let Ok(doc) = NodeDoc::load(&node.content) else { continue };
+            let Ok(doc) = self.api.doc(at).await else { continue };
             let work = Work::new(Sheets::of_node(&doc), &mut book);
             let n = rows.len();
             let filter = Filter { limit: NODE_ROWS, rows: Some(rows), totals: n > 1, ..Default::default() };
             match ops::render_table(&work, &here.table, &filter) {
-                Ok(text) => out.push_str(&format!("{} {path} ({}):\n{text}\n", place_of(node), at.link())),
+                Ok(text) => out.push_str(&format!("{} {path} ({}):\n{text}\n", place_of(&node.node_type), at.link())),
                 Err(e) => out.push_str(&format!("(a table in {path} could not be shown: {e})\n")),
             }
         }

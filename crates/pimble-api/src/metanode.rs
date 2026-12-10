@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use pimble_core::metanode::{leaves_metanode_warning, parse_node_ref, Condition, Metanode, Named, Query, Source, Within};
 use pimble_core::plan::{found_refusal, lives_in, MovePlan};
-use pimble_core::{Node, NodeId, Place, StoreId};
+use pimble_core::{Node, NodeEntry, NodeId, Place, StoreId};
 use pimble_core::internal::internal_kind;
 use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, MatchPlace, StoreChangeKind, MAX_MATCH_STORES};
 
@@ -31,11 +31,16 @@ use crate::{label, Addr, Affected, ApiError, Change, Pimble, View};
 pub struct ForestEntry {
     /// Where it lives (a mount's source store, for a node seen through one).
     pub addr: Addr,
-    pub node: Node,
+    /// Its entry: a forest reads no document.
+    pub node: NodeEntry,
     /// Its parent in the forest; `None` for a top, a child of the metanode.
     pub parent: Option<Addr>,
     /// Its children that are in the forest too, in the tree's order.
     pub children: Vec<Addr>,
+    /// How many live children it has, in the forest or not (a card's
+    /// subtasks): what [`Pimble::live_children`] counts of what is held,
+    /// its stored list where its store is not held here.
+    pub child_count: usize,
     /// How far below the metanode: 1 for its children, and for a found node.
     pub depth: u32,
     /// Found by the metanode's match rather than one of its own children
@@ -147,6 +152,14 @@ impl Forest {
             }
             Change::Resynced { store, changed } => self.touched(*store, &Affected::documents(changed.clone())),
             Change::Rejudged { store, nodes } => self.touched(*store, &Affected::rows(nodes.clone())),
+            // What this principal may do anywhere in the store may have
+            // changed: whatever the forest holds of it reads again.
+            Change::AccessChanged { store } => {
+                self.metanode.store == *store
+                    || self.scanned.contains(store)
+                    || self.lists.iter().any(|a| a.store == *store)
+                    || self.entries.iter().any(|e| e.addr.store == *store)
+            }
         }
     }
 
@@ -213,7 +226,7 @@ impl Pimble {
 
         // Depth first, each list pushed in reverse so the first child is
         // visited next: entries come out in the tree's order.
-        let mut stack: Vec<(Addr, Node, Option<Addr>, u32)> = Vec::new();
+        let mut stack: Vec<(Addr, NodeEntry, Option<Addr>, u32)> = Vec::new();
         for (addr, child) in self.children(metanode).await?.into_iter().rev() {
             stack.push((addr, child, None, 1));
         }
@@ -233,7 +246,8 @@ impl Pimble {
                 }
             }
             let mount = node.mount_ref().map(|m| Addr::new(m.source_store, m.source_node));
-            entries.push(ForestEntry { addr, node, parent, children: Vec::new(), depth: at, found: false });
+            let child_count = self.child_count(addr, &node);
+            entries.push(ForestEntry { addr, node, parent, children: Vec::new(), child_count, depth: at, found: false });
             if at >= depth {
                 continue;
             }
@@ -285,6 +299,15 @@ impl Pimble {
     /// a mount in it is judged as a node, and not entered. Answers the
     /// stores looked in too: one this principal may not read, not open, or
     /// without structure where it is served is not.
+    /// [`ForestEntry::child_count`] of `entry`, at `addr`.
+    fn child_count(&self, addr: Addr, entry: &NodeEntry) -> usize {
+        let held = self.held.lock().unwrap();
+        match held.store(addr.store).filter(|h| h.live() && h.state.holds(addr.node)) {
+            Some(h) => h.state.live_children(addr.node).len(),
+            None => entry.stored_children.len(),
+        }
+    }
+
     async fn find(&self, metanode: Addr, source: &Source, skip: &HashSet<Addr>) -> Result<(Vec<ForestEntry>, Vec<StoreId>), ApiError> {
         let Query::Match { within, .. } = &source.query else { return Ok((Vec::new(), Vec::new())) };
         let places: Vec<MatchPlace> = match within {
@@ -295,6 +318,12 @@ impl Pimble {
         };
         let skip: Vec<(StoreId, NodeId)> = skip.iter().map(|a| (a.store, a.node)).collect();
         let today = crate::book::SheetBook::local_today();
+        // The hits are taken into what is held of their stores: each is
+        // subscribed to first, so an answer asked after is in its session.
+        for place in &places {
+            self.ensure_live(place.store_id).await?;
+        }
+        let asked_at = crate::held::entries::next_ask();
         // As many requests as the places need, each within what one may
         // name; several are merged as one answer would be ordered.
         let mut answer = MatchNodesResponse { hits: Vec::new(), scanned: Vec::new() };
@@ -314,11 +343,22 @@ impl Pimble {
                 scanned.push(store);
             }
         }
+        // Each hit carries its entry: taken into what is held of its store
+        // as that store's listing, and handed out in the match's order.
+        let mut taken: HashMap<Addr, NodeEntry> = HashMap::new();
+        for s in &answer.scanned {
+            let entries: Vec<NodeEntry> = answer.hits.iter().filter(|h| h.store_id == s.store_id).map(|h| h.entry.clone()).collect();
+            let listed = crate::backend::Entries { store: s.store_id, epoch: s.epoch, as_of: s.as_of, entries };
+            for entry in self.take_listed(asked_at, &listed) {
+                taken.insert(Addr::new(s.store_id, entry.id), entry);
+            }
+        }
         let mut found = Vec::with_capacity(answer.hits.len());
         for hit in answer.hits {
             let addr = Addr::new(hit.store_id, hit.entry.id);
-            let Ok(node) = self.held_node(addr).await else { continue };
-            found.push(ForestEntry { addr, node, parent: None, children: Vec::new(), depth: 1, found: true });
+            let Some(node) = taken.remove(&addr) else { continue };
+            let child_count = self.child_count(addr, &node);
+            found.push(ForestEntry { addr, node, parent: None, children: Vec::new(), child_count, depth: 1, found: true });
         }
         Ok((found, scanned))
     }
@@ -342,7 +382,7 @@ impl Pimble {
         }
         for raw in refs {
             if let Some((store, node)) = parse_node_ref(raw) {
-                if let Ok(n) = self.held_node(Addr::new(store, node)).await {
+                if let Ok(n) = self.held_entry(Addr::new(store, node)).await {
                     names.insert(Named::Node(raw).key(), label(&n));
                 }
             }
@@ -353,7 +393,7 @@ impl Pimble {
     /// A metanode's source in words, with the stores and nodes it names
     /// called by their names ("the nodes tagged waiting in Personal, ...").
     pub async fn describe_source(&self, metanode: Addr, source: &Source) -> String {
-        let of = match self.held_node(metanode).await {
+        let of = match self.held_entry(metanode).await {
             Ok(n) => label(&n),
             Err(_) => "this node".to_string(),
         };
@@ -370,7 +410,7 @@ impl Pimble {
             if store.as_ref().is_some_and(|s| s.root_node_id == above.node) {
                 break;
             }
-            match self.held_node(above).await {
+            match self.held_entry(above).await {
                 Ok(n) => titles.push(label(&n)),
                 Err(_) => break,
             }

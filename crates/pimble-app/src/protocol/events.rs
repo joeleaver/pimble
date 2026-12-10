@@ -1,7 +1,7 @@
 //! What the backend tells the UI: [`BackendEvent`] and what an event carries
 //! ([`StoredBlob`]).
 
-use pimble_core::{BlobUrl, DeletedNode, LeftShare, LinkResolution, MountRef, MountState, Node, NodeId, PimbleUrl, RemoteEndpoint, Store, StoreId, SyncState};
+use pimble_core::{BlobUrl, DeletedNode, LeftShare, LinkResolution, MountRef, MountState, Node, NodeEntry, NodeId, PimbleUrl, RemoteEndpoint, Store, StoreId, SyncState};
 
 use super::{Asked, CloudOp, SearchPurpose};
 
@@ -75,7 +75,7 @@ pub enum BackendEvent {
     NodeNotLoaded { store_id: StoreId, node_id: NodeId, message: String },
     /// `children` live in `children_store_id`: the same as `store_id` for an
     /// ordinary parent, the mount's source store when `parent_id` is a mount point.
-    ChildrenLoaded { store_id: StoreId, parent_id: NodeId, children_store_id: StoreId, children: Vec<Node> },
+    ChildrenLoaded { store_id: StoreId, parent_id: NodeId, children_store_id: StoreId, children: Vec<NodeEntry> },
     NodeContentUpdated { store_id: StoreId, node_id: NodeId },
     /// What a change did to the rows and lists of a store's tree, read from
     /// the documents held after it was merged (`pimble_api::View`): the

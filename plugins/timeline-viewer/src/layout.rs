@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use pimble_plugin_sdk::pimble_core::Node;
+use pimble_plugin_sdk::pimble_core::{NodeEntry, StoreAccess};
 use pimble_plugin_sdk::prelude::{Addr, ForestEntry};
 
 use crate::calendar::{Calendar, Date, Moment, Precision, Said};
@@ -96,7 +96,7 @@ pub struct Placed {
     pub unread: Vec<Unread>,
 }
 
-fn field(node: &Node, name: &str) -> Option<String> {
+fn field(node: &NodeEntry, name: &str) -> Option<String> {
     node.metadata.fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
@@ -195,9 +195,9 @@ fn parts(cal: &Calendar, start: Option<(&str, &str, Said)>, end: Option<(&str, &
 /// The nodes of a forest on the line, read from `fields` in the first of
 /// `cals` (the timeline's own calendar, then any others it shows) that reads
 /// them, in the forest's order.
-pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label: impl Fn(&Node) -> String) -> Placed {
+pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label: impl Fn(&NodeEntry) -> String) -> Placed {
     // Whether a node has a moment field at all.
-    let dated = |node: &Node| [&fields.start, &fields.date, &fields.end].iter().any(|f| field(node, f).is_some());
+    let dated = |node: &NodeEntry| [&fields.start, &fields.date, &fields.end].iter().any(|f| field(node, f).is_some());
     let by_addr: HashMap<Addr, &ForestEntry> = entries.iter().map(|e| (e.addr, e)).collect();
     // A top with no moment of its own whose subtree has one is a lane.
     fn top_in(by_addr: &HashMap<Addr, &ForestEntry>, e: &ForestEntry) -> Addr {
@@ -274,7 +274,7 @@ pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label
             end: p.end,
             when,
             lane,
-            writable: e.node.access.allows_write(),
+            writable: e.node.access_or(StoreAccess::Full).allows_write(),
             from: p.from,
             to: p.to,
             cal: ci,
@@ -685,10 +685,10 @@ mod tests {
 
     /// The one item `fields` put on the line.
     fn placed(fields: &[(&str, &str)]) -> Item {
-        use pimble_plugin_sdk::pimble_core::{NodeId, StoreId};
+        use pimble_plugin_sdk::pimble_core::{Node, NodeId, StoreId};
         let mut node = Node::new("document");
         node.metadata.fields = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let entry = ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node, parent: None, children: vec![], depth: 1, found: false };
+        let entry = ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node: node.entry(), parent: None, children: vec![], child_count: 0, depth: 1, found: false };
         let p = place(&[&g()], &Fields::default(), &[entry], |n| n.metadata.title.clone());
         assert!(p.unread.is_empty(), "{:?}", p.unread);
         p.items.into_iter().next().unwrap()
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn a_date_that_does_not_read_in_the_timelines_calendar_reads_in_another_it_shows() {
-        use pimble_plugin_sdk::pimble_core::{NodeId, StoreId};
+        use pimble_plugin_sdk::pimble_core::{Node, NodeId, StoreId};
         let colony: Calendar = serde_json::from_value(serde_json::json!({
             "name": "Kepler", "day": { "hours": 26, "minutes": 60, "seconds": 60 },
             "year": [{ "month": "Day", "days": 412 }], "epoch": 63_000_000_000_i64,
@@ -769,7 +769,7 @@ mod tests {
             let mut node = Node::new("document");
             node.metadata.title = date.into();
             node.metadata.fields = vec![("date".into(), date.into())];
-            ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node, parent: None, children: vec![], depth: 1, found: false }
+            ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node: node.entry(), parent: None, children: vec![], child_count: 0, depth: 1, found: false }
         };
         let entries = [entry("Oct 14 1066"), entry("Day 214, 3088 AF"), entry("Stardate 41153")];
         let p = place(&[&g(), &colony], &Fields::default(), &entries, |n| n.metadata.title.clone());

@@ -1,7 +1,7 @@
 //! Node events: children loaded, a node moved, created or transplanted, the
 //! deleted list, and a store's change notifications (`RemoteStoreChange`).
 
-use pimble_core::{DeletedNode, Node, NodeId, StoreId};
+use pimble_core::{DeletedNode, NodeEntry, NodeId, StoreId};
 use rinch::prelude::*;
 
 use crate::protocol::BackendCommand;
@@ -16,7 +16,7 @@ pub(super) fn children_loaded(
     store_id: &StoreId,
     parent_id: &NodeId,
     children_store_id: &StoreId,
-    children: &[Node],
+    children: &[NodeEntry],
 ) {
     tracing::info!("Children loaded for {:?}: {} nodes (in store {:?})", parent_id, children.len(), children_store_id);
     // Read from the documents the API holds, so it is current:

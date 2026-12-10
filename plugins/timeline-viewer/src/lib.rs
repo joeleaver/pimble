@@ -133,7 +133,8 @@ fn names(change: &Change, addr: Addr) -> bool {
     let (store, affected) = match change {
         Change::Store(c) => (c.store, Affected::of(&c.kind)),
         Change::Resynced { store, changed } => (*store, Affected::documents(changed.clone())),
-        Change::Rejudged { .. } => return false,
+        // Who may do what changed, not what a calendar says.
+        Change::Rejudged { .. } | Change::AccessChanged { .. } => return false,
     };
     store == addr.store && (affected.nodes.contains(&addr.node) || affected.gone.contains(&addr.node))
 }
@@ -272,7 +273,7 @@ impl Timeline {
             Ok(forest) => {
                 let (cals, fields) = untracked(|| (self.cals(), self.settings.get().fields));
                 let refs: Vec<&Calendar> = cals.iter().map(|c| c.as_ref()).collect();
-                let placed = place(&refs, &fields, &forest.entries, display_label);
+                let placed = place(&refs, &fields, &forest.entries, entry_label);
                 if let Some(c) = untracked(|| self.chosen.get()) {
                     if untracked(|| self.renaming.get()) != Some(c) && !placed.items.iter().any(|i| i.addr == c) {
                         self.choose(None);
@@ -368,8 +369,8 @@ impl Timeline {
         for store in stores {
             let here = store.id == self.metanode.store;
             let Ok(all) = self.api.walk(&store).await else { continue };
-            for w in all.into_iter().filter(|w| w.node.metadata.metanode.as_ref().is_some_and(|m| m.viewer == CALENDAR_VIEWER)) {
-                let name = display_label(&w.node);
+            for w in all.into_iter().filter(|w| w.entry.metadata.metanode.as_ref().is_some_and(|m| m.viewer == CALENDAR_VIEWER)) {
+                let name = entry_label(&w.entry);
                 found.push((!here, w.addr, if here { name } else { format!("{name} ({})", store.name) }));
             }
         }
