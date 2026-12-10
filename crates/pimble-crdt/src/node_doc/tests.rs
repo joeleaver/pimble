@@ -563,3 +563,89 @@ fn the_caret_after_an_edit_is_at_the_end_of_what_it_wrote() {
     doc.replace_text("three", "now three").unwrap();
     assert_eq!(at(&doc, appended), (2, 14));
 }
+
+/// The `data` root as a newer peer writes it: yrs 0.28 writes a plugin's
+/// integer `3` with lib0's integer tag, which this yrs reads as `Any::Number(3.0)`,
+/// beside what this version writes (`Any::BigInt`).
+fn data_with_raw(values: &[(&str, Any)]) -> NodeDoc {
+    use yrs::Transact;
+    let doc = NodeDoc::new();
+    let data = doc.data_root();
+    let mut txn = doc.ydoc().transact_mut();
+    for (key, value) in values {
+        data.insert(&mut txn, *key, value.clone());
+    }
+    drop(txn);
+    NodeDoc::load(&doc.save()).unwrap()
+}
+
+#[test]
+fn whole_numbers_in_data_read_as_integers_whoever_wrote_them() {
+    const SAFE: f64 = 9_007_199_254_740_991.0; // 2^53 - 1
+    let doc = data_with_raw(&[
+        ("number", Any::Number(3.0)),
+        ("bigint", Any::BigInt(3)),
+        ("negative", Any::Number(-7.0)),
+        ("zero", Any::Number(-0.0)),
+        ("fraction", Any::Number(3.5)),
+        ("safe", Any::Number(SAFE)),
+        ("minus_safe", Any::Number(-SAFE)),
+        ("past_safe", Any::Number(SAFE + 1.0)),
+        ("minus_past_safe", Any::Number(-SAFE - 1.0)),
+        ("big_bigint", Any::BigInt(i64::MAX)),
+        ("nan", Any::Number(f64::NAN)),
+    ]);
+    let data = doc.data_json();
+    assert_eq!(data["number"], json!(3));
+    assert_eq!(data["bigint"], json!(3));
+    assert_eq!(data["negative"], json!(-7));
+    assert_eq!(data["zero"], json!(0));
+    assert_eq!(data["fraction"], json!(3.5));
+    assert!(data["fraction"].is_f64());
+    assert_eq!(data["safe"], json!(9_007_199_254_740_991_i64));
+    assert_eq!(data["minus_safe"], json!(-9_007_199_254_740_991_i64));
+    assert!(data["past_safe"].is_f64(), "2^53 is past what a double holds exactly: {}", data["past_safe"]);
+    assert_eq!(data["past_safe"].as_f64(), Some(SAFE + 1.0));
+    assert!(data["minus_past_safe"].is_f64());
+    assert_eq!(data["big_bigint"], json!(i64::MAX));
+    assert_eq!(data["nan"], json!(null));
+    // A plugin's integer field takes what a newer peer wrote.
+    assert_eq!(serde_json::from_value::<u32>(data["number"].clone()).unwrap(), 3);
+    assert_eq!(serde_json::from_value::<f64>(data["fraction"].clone()).unwrap(), 3.5);
+}
+
+#[test]
+fn a_plugin_s_float_stays_a_float_and_a_whole_float_reads_as_its_integer() {
+    use super::{DataEdit::*, DataStep::*};
+    let mut doc = NodeDoc::new();
+    doc.set_data("v", &json!({"real": 3.5, "whole": 2.0, "int": 4})).unwrap();
+    let loaded = NodeDoc::load(&doc.save()).unwrap();
+    assert_eq!(loaded.data_json(), json!({"v": {"real": 3.5, "whole": 2, "int": 4}}));
+    assert!(loaded.data_json()["v"]["real"].is_f64());
+    // Setting what is there, as a float or as an integer, writes nothing.
+    assert!(!doc.edit_data(&[Key("v"), Key("whole")], Set(&json!(2.0))).unwrap());
+    assert!(!doc.edit_data(&[Key("v"), Key("whole")], Set(&json!(2))).unwrap());
+    assert!(!doc.edit_data(&[Key("v"), Key("int")], Set(&json!(4.0))).unwrap());
+    assert!(!doc.edit_data(&[Key("v"), Key("real")], Set(&json!(3.5))).unwrap());
+    assert!(!doc.edit_data(&[Key("v")], Set(&json!({"real": 3.5, "whole": 2, "int": 4.0}))).unwrap());
+    // A different value still writes.
+    assert!(doc.edit_data(&[Key("v"), Key("real")], Set(&json!(3.25))).unwrap());
+    assert!(doc.edit_data(&[Key("v"), Key("whole")], Set(&json!(2.5))).unwrap());
+    assert!(doc.edit_data(&[Key("v")], Set(&json!({"real": 3.25, "whole": 2.5}))).unwrap());
+}
+
+#[test]
+fn integers_past_a_double_are_never_taken_for_each_other() {
+    use super::{DataEdit::*, DataStep::*};
+    let mut doc = NodeDoc::new();
+    doc.set_data("big", &json!(9_007_199_254_740_993_i64)).unwrap();
+    assert_eq!(doc.data_json()["big"], json!(9_007_199_254_740_993_i64));
+    // 2^53 + 1 and 2^53 are the same double, but different integers.
+    assert!(doc.edit_data(&[Key("big")], Set(&json!(9_007_199_254_740_992_i64))).unwrap());
+    assert_eq!(doc.data_json()["big"], json!(9_007_199_254_740_992_i64));
+    // A float past 2^53 is not the integer it rounds to: setting that integer writes.
+    doc.set_data("big", &json!(9_007_199_254_740_992.0)).unwrap();
+    assert!(doc.data_json()["big"].is_f64());
+    assert!(doc.edit_data(&[Key("big")], Set(&json!(9_007_199_254_740_993_i64))).unwrap());
+    assert_eq!(doc.data_json()["big"], json!(9_007_199_254_740_993_i64));
+}

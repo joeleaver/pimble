@@ -57,7 +57,7 @@ impl NodeDoc {
             let wrong = || CrdtError::Refused(format!("{} is not a place that edit can change.", describe_path(path)));
             match (at, *last, edit) {
                 (Out::YMap(map), DataStep::Key(key), DataEdit::Set(value)) => {
-                    if map.get(txn, key).is_some_and(|now| out_to_json(txn, now) == *value) {
+                    if map.get(txn, key).is_some_and(|now| same_json(&out_to_json(txn, now), value)) {
                         return Ok(());
                     }
                     map.insert(txn, key.to_string(), json_to_in(value));
@@ -66,7 +66,7 @@ impl NodeDoc {
                     map.remove(txn, key);
                 }
                 (Out::YArray(array), DataStep::Index(i), DataEdit::Set(value)) if i < array.len(txn) => {
-                    if array.get(txn, i).is_some_and(|now| out_to_json(txn, now) == *value) {
+                    if array.get(txn, i).is_some_and(|now| same_json(&out_to_json(txn, now), value)) {
                         return Ok(());
                     }
                     array.remove(txn, i);
@@ -211,11 +211,64 @@ fn any_to_json(any: &Any) -> serde_json::Value {
     match any {
         Any::Null | Any::Undefined => Value::Null,
         Any::Bool(b) => Value::Bool(*b),
-        Any::Number(f) => serde_json::Number::from_f64(*f).map(Value::Number).unwrap_or(Value::Null),
+        Any::Number(f) => number_to_json(*f),
         Any::BigInt(i) => Value::from(*i),
         Any::String(s) => Value::String(s.to_string()),
         Any::Buffer(bytes) => Value::Array(bytes.iter().map(|b| Value::from(*b)).collect()),
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
         Any::Map(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), any_to_json(v))).collect()),
+    }
+}
+
+/// The largest integer a double holds exactly together with its neighbours
+/// (JavaScript's `Number.MAX_SAFE_INTEGER`, lib0's limit for its integer tag).
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// A stored double as JSON: a whole number within ±[`MAX_SAFE_INTEGER`] is an
+/// integer, anything else a float (NaN and the infinities, which JSON cannot
+/// hold, are null).
+///
+/// yrs writes every whole double in that range with lib0's integer tag, and a
+/// peer on yrs 0.28 or later writes its integers with it too (`Number::Int`,
+/// where this version writes `BigInt`). yrs 0.27 decodes that tag as
+/// `Any::Number`, so without this a plugin's integer written on a newer
+/// device would read here as `3.0`, and the plugin's integer fields would
+/// refuse it.
+fn number_to_json(f: f64) -> serde_json::Value {
+    use serde_json::Value;
+    if whole_and_safe(f) {
+        Value::from(f as i64)
+    } else {
+        serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+    }
+}
+
+/// Whether `f` is a whole number within ±[`MAX_SAFE_INTEGER`].
+fn whole_and_safe(f: f64) -> bool {
+    f.fract() == 0.0 && f.abs() <= MAX_SAFE_INTEGER
+}
+
+/// Whether `stored` (read back from the document) already says `wanted`.
+/// Numbers compare by value: a whole float is stored as a double and reads
+/// back as an integer ([`number_to_json`]), and `2.0` set over `2` writes
+/// nothing. Two integers compare exactly, so integers beyond what a double
+/// holds are never taken for each other.
+fn same_json(stored: &serde_json::Value, wanted: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (stored, wanted) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) if a.is_f64() && b.is_f64() => x == y,
+            // A float and an integer: the same only when the float is a whole
+            // number a double holds exactly, which is what reads back as that
+            // integer. Past that every double stands for several integers.
+            (Some(f), _) if a.is_f64() => whole_and_safe(f) && b.as_i64() == Some(f as i64),
+            (_, Some(f)) if b.is_f64() => whole_and_safe(f) && a.as_i64() == Some(f as i64),
+            _ => a == b,
+        },
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b)),
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_json(a, b)))
+        }
+        _ => stored == wanted,
     }
 }
