@@ -89,7 +89,7 @@ impl Outline {
                 due: field(&e.node, DUE),
                 depth: if e.found { 1 } else { e.depth.max(1) },
                 children: if e.found { Vec::new() } else { e.children.clone() },
-                writable: e.node.access_or(StoreAccess::Full).allows_write(),
+                writable: e.node.access_or(StoreAccess::Read).allows_write(),
             })
             .collect();
         Outline { metanode: Some(metanode), writable, items }

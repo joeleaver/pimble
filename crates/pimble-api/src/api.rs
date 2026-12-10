@@ -257,10 +257,15 @@ impl Pimble {
         if !fetched {
             self.refresh(addr).await?;
         }
-        // The cached copy as brought up to date, or (a store not kept
-        // current here, or a copy a read beside this one let go of) the
-        // copy handed over just now.
-        let cached = {
+        // A document fetched just now is the server's copy (and, in a store
+        // kept current here, what the cache now holds); one that was not is
+        // the cached copy as `refresh` brought it up to date. A cached copy
+        // is never taken beside a fetch: in a store not kept current here it
+        // may be from before the subscription ended, and an edit made on it
+        // would be measured against text the server no longer holds.
+        let cached = if fetched {
+            None
+        } else {
             let mut held = self.held.lock().unwrap();
             held.store_mut(addr.store).docs.get(addr.node).map(NodeDoc::save)
         };

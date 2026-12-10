@@ -1,7 +1,7 @@
 //! The stack every test runs against, the counting backend, and waiting
 //! for changes to arrive.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ pub(crate) struct Counting {
     applies: Arc<AtomicUsize>,
     subs: Arc<Mutex<Vec<AbortHandle>>>,
     held_fetch: Arc<Mutex<Option<HeldFetch>>>,
+    refuse_subscriptions: Arc<AtomicBool>,
 }
 
 /// The next fetch, held after the server answered it: it says so on
@@ -57,6 +58,7 @@ pub(crate) struct Counts {
     applies: Arc<AtomicUsize>,
     subs: Arc<Mutex<Vec<AbortHandle>>>,
     held_fetch: Arc<Mutex<Option<HeldFetch>>>,
+    refuse_subscriptions: Arc<AtomicBool>,
 }
 
 impl Counts {
@@ -76,6 +78,12 @@ impl Counts {
         (fetched_rx, go_tx)
     }
 
+    /// Refuse every subscription from now on (or no longer), as a server
+    /// that answers reads but cannot take a subscription does.
+    pub(crate) fn refuse_subscriptions(&self, refuse: bool) {
+        self.refuse_subscriptions.store(refuse, Ordering::SeqCst);
+    }
+
     /// End every subscription, as a connection that went away ends them.
     pub(crate) fn cut(&self) {
         for h in self.subs.lock().unwrap().drain(..) {
@@ -85,13 +93,14 @@ impl Counts {
 }
 
 pub(crate) fn counting(client: PimbleClient) -> (Counting, Counts) {
-    let counts = Counts { fetches: Default::default(), applies: Default::default(), subs: Default::default(), held_fetch: Default::default() };
+    let counts = Counts { fetches: Default::default(), applies: Default::default(), subs: Default::default(), held_fetch: Default::default(), refuse_subscriptions: Default::default() };
     let backend = Counting {
         inner: RpcBackend::over(client),
         fetches: counts.fetches.clone(),
         applies: counts.applies.clone(),
         subs: counts.subs.clone(),
         held_fetch: counts.held_fetch.clone(),
+        refuse_subscriptions: counts.refuse_subscriptions.clone(),
     };
     (backend, counts)
 }
@@ -182,6 +191,9 @@ impl Backend for Counting {
         self.inner.who_am_i().await
     }
     async fn subscribe(&self, store: StoreId) -> Result<ChangeStream, ApiError> {
+        if self.refuse_subscriptions.load(Ordering::SeqCst) {
+            return Err(ApiError::Offline { sentence: "subscriptions refused by the test".into() });
+        }
         let stream = self.inner.subscribe(store).await?;
         let (stream, handle) = futures::stream::abortable(stream);
         self.subs.lock().unwrap().push(handle);

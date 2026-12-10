@@ -290,15 +290,6 @@ impl Pimble {
         Ok(Forest { metanode, node, spec, source, entries, reason, lists, scanned, reads_content })
     }
 
-    /// What a match finds (docs/QUERY_METANODES_CONTRACT.md section 3),
-    /// evaluated where the stores live (`matchNodes`,
-    /// docs/STRUCTURE_INDEX_CONTRACT.md section 8): the live nodes below the
-    /// tops of each store it looks in (or below the node it names) that
-    /// every condition holds for and `skip` does not name, sorted and cut
-    /// to the limit, on the date the person sees. A store's own nodes only:
-    /// a mount in it is judged as a node, and not entered. Answers the
-    /// stores looked in too: one this principal may not read, not open, or
-    /// without structure where it is served is not.
     /// [`ForestEntry::child_count`] of `entry`, at `addr`.
     fn child_count(&self, addr: Addr, entry: &NodeEntry) -> usize {
         let held = self.held.lock().unwrap();
@@ -308,6 +299,15 @@ impl Pimble {
         }
     }
 
+    /// What a match finds (docs/QUERY_METANODES_CONTRACT.md section 3),
+    /// evaluated where the stores live (`matchNodes`,
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 8): the live nodes below the
+    /// tops of each store it looks in (or below the node it names) that
+    /// every condition holds for and `skip` does not name, sorted and cut
+    /// to the limit, on the date the person sees. A store's own nodes only:
+    /// a mount in it is judged as a node, and not entered. Answers the
+    /// stores looked in too: one this principal may not read, not open, or
+    /// without structure where it is served is not.
     async fn find(&self, metanode: Addr, source: &Source, skip: &HashSet<Addr>) -> Result<(Vec<ForestEntry>, Vec<StoreId>), ApiError> {
         let Query::Match { within, .. } = &source.query else { return Ok((Vec::new(), Vec::new())) };
         let places: Vec<MatchPlace> = match within {

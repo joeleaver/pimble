@@ -5,7 +5,7 @@
 //! section 4.4).
 //!
 //! A copy is taken from what the backend answered with the node
-//! (`ListAttachments`, `ListDiscussions`, a node shown or loaded), from a
+//! (`ListAttachments`, `ListDiscussions`, a node loaded), from a
 //! view holding the discussion as that view changes it, and from a peer's
 //! update when no view holds it. A view opening the discussion starts from
 //! the copy.

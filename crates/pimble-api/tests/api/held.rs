@@ -99,6 +99,45 @@ async fn resubscribe_reconciles_cached_documents() {
     let _ = { s }.server.stop().await;
 }
 
+/// An edit in a store not kept current here (its subscription ended and
+/// cannot be made again) starts from the server's copy, never from a copy
+/// cached before the subscription ended: the edit sees what was written
+/// meanwhile.
+#[tokio::test]
+async fn an_edit_without_a_subscription_starts_from_the_servers_copy() {
+    let s = stack().await;
+    let (store, root) = s.service.create_store(s.dir.path().join("work.pimble"), "Work").await.unwrap();
+    let note = s.service.create_node(store, Some(root), "document", "Note").await.unwrap();
+    let client = pimble_client::PimbleClient::connect(&s.url).await.unwrap();
+    let (backend, counts) = crate::common::counting(client);
+    let api = pimble_api::Pimble::new(backend, "test:held");
+    let addr = Addr::new(store, note);
+    api.edit(addr, |doc, _| doc.append_markdown("Mine").map(drop)).await.unwrap();
+    assert_eq!(api.footprint(store).documents, 1, "cached");
+    api.listen();
+
+    // The connection goes and no subscription can be made again; someone
+    // writes meanwhile.
+    counts.refuse_subscriptions(true);
+    counts.cut();
+    s.service.edit_node(store, note, "elsewhere", |doc, _| doc.append_markdown("Written meanwhile").map(drop)).await.unwrap();
+
+    let saw = api
+        .edit(addr, |doc, _| {
+            let seen = doc.markdown()?.contains("Written meanwhile");
+            doc.append_markdown("Mine again")?;
+            Ok::<_, pimble_crdt::CrdtError>(seen)
+        })
+        .await
+        .unwrap();
+    assert!(saw.value, "the edit started from the server's copy");
+    let on_server = s.service.get_node(store, note).await.unwrap();
+    let text = pimble_crdt::NodeDoc::load(&on_server.content).unwrap().markdown().unwrap();
+    assert_eq!(text.matches("Mine again").count(), 1, "{text}");
+    assert!(text.contains("Written meanwhile"), "{text}");
+    let _ = { s }.server.stop().await;
+}
+
 /// A change heard while a document is being fetched whole, made after the
 /// server read it, is merged into the copy that is cached: the next read
 /// has it, without anything else syncing the document.

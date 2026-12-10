@@ -98,7 +98,7 @@ pub enum Step {
 /// Whether this principal may change `node`, as judged (an entry with no
 /// judgement is the node read whole, which may be changed).
 fn writable(node: &NodeEntry) -> bool {
-    node.access_or(StoreAccess::Full).allows_write()
+    node.access_or(StoreAccess::Read).allows_write()
 }
 
 /// The columns of a forest's tops, `skip` left out (the tops that are lanes).

@@ -284,7 +284,7 @@ pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label
             end: p.end,
             when,
             lane,
-            writable: e.node.access_or(StoreAccess::Full).allows_write(),
+            writable: e.node.access_or(StoreAccess::Read).allows_write(),
             from: p.from,
             to: p.to,
             cal: ci,
