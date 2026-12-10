@@ -1,7 +1,8 @@
 //! A photo shown smaller is never held at full size, not even for a moment:
 //! the most memory a reduced decode of a 4000 x 3000 JPEG or PNG takes at
 //! once, counted by this test's allocator, is a fraction of the 48 MB its
-//! full-size pixels would be. One test, so nothing else allocates meanwhile.
+//! full-size pixels would be, and a preview made from it at full size holds
+//! it once. One test, so nothing else allocates meanwhile.
 
 mod common;
 
@@ -68,4 +69,13 @@ fn a_photo_decoded_small_never_takes_its_full_size() {
             assert!(peak <= 3 * held + 4 * MB, "{kind} at 1/{r}: {} MB at most for {} MB kept", peak / MB, held / MB);
         }
     }
+
+    // A preview less than half as wide as the photo decodes it at full size,
+    // in its own three bytes a pixel, and never makes a full-size RGBA copy
+    // of it as well (48 MB more).
+    let full_rgb = full_rgba / 4 * 3;
+    let (preview, peak) = peak_of(|| pimble_image::preview(&jpeg, 2500).unwrap());
+    eprintln!("preview at 2500 wide: peak {:.1} MB", peak as f64 / MB as f64);
+    assert!(!preview.is_empty());
+    assert!(peak < full_rgb + full_rgba / 2, "a preview took {} MB at once", peak / MB);
 }

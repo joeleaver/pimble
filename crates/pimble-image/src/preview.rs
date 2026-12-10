@@ -23,9 +23,13 @@ pub fn preview(bytes: &[u8], max_width: u32) -> Option<Vec<u8>> {
     if width <= max_width {
         return None;
     }
-    // Decoded at the coarsest power of two still at least as wide as shown.
-    let reduced = decode_reduced(bytes, reduction_keeping(width, max_width)).ok()?;
-    let mut upright = DynamicImage::ImageRgba8(reduced.image);
+    // Decoded at the coarsest power of two still at least as wide as shown;
+    // at full size in the picture's own layout (three bytes a pixel for a
+    // photo), not made RGBA first: that would be a second full-size copy.
+    let mut upright = match reduction_keeping(width, max_width) {
+        1 => image::load_from_memory(bytes).ok()?,
+        r => DynamicImage::ImageRgba8(decode_reduced(bytes, r).ok()?.image),
+    };
     upright.apply_orientation(header.orientation);
     let height = ((height as u64 * max_width as u64).div_ceil(width as u64)).max(1) as u32;
     // An area average: every pixel of the picture counts once.
