@@ -39,7 +39,7 @@ impl RhypeDb {
     /// The session row `session_rid`, or `None` once it is deleted.
     /// (`Session.get` on a deleted id is an error, not an empty answer.)
     pub async fn get_session(&self, session_rid: u64) -> CloudResult<Option<SessionRow>> {
-        match self.client.query(&format!("Session.get({session_rid})")).await {
+        match self.query(&format!("Session.get({session_rid})")).await {
             Ok(result) => result.into_objects().first().map(session_from_object).transpose(),
             Err(e) if super::is_not_found(&e) => Ok(None),
             Err(e) => Err(e.into()),

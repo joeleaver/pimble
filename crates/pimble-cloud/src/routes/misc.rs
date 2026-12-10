@@ -10,8 +10,18 @@ use crate::error::CloudResult;
 use crate::releases::ReleaseInfo;
 use crate::state::AppState;
 
-pub async fn health() -> &'static str {
-    "ok"
+/// `ok` while the database answers (`RhypeDb::check`), and 503 while it
+/// does not (the reason goes to the log: the route is public), so the platform's health check
+/// (`jkbase.toml`) sees an outage: on 2026-12-09 this answered "ok" for an
+/// hour in which every route that reads the database answered 500.
+pub async fn health(State(state): State<AppState>) -> axum::response::Response {
+    match state.db.check().await {
+        Ok(()) => "ok".into_response(),
+        Err(why) => {
+            tracing::warn!("health check failed: {why}");
+            (axum::http::StatusCode::SERVICE_UNAVAILABLE, "the database does not answer").into_response()
+        }
+    }
 }
 
 pub async fn jwks(State(state): State<AppState>) -> CloudResult<Json<Value>> {

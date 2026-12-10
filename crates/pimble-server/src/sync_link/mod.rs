@@ -42,10 +42,6 @@ use crate::handler::{LocalChange, Placement, Repair, RpcHandler};
 mod account;
 mod reconcile;
 
-/// Initial retry backoff on a dropped or failed connection; doubles up to
-/// [`MAX_BACKOFF`] (decision 6).
-const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// Debounce window for a reconcile of one document triggered by a
 /// notification about it that carried no bytes (an older peer's), so a burst
 /// of them yields one round trip.
@@ -229,29 +225,48 @@ async fn persist_last_sync(handler: &RpcHandler, store_id: StoreId, last_sync: O
 
 async fn run_loop(handler: RpcHandler, remote: RemoteEndpoint, link_id: String, link: LinkState) {
     let store_id = link.store_id;
-    let mut backoff = INITIAL_BACKOFF;
+    // Retry backoff on a dropped or failed connection (decision 6), longer
+    // while Pimble Cloud cannot mint the account's token (`crate::link_retry`).
+    let mut backoff = crate::link_retry::Backoff::new(handler.link_retry());
     loop {
-        match connect_and_sync(&handler, &remote, &link_id, &link).await {
+        let result = connect_and_sync(&handler, &remote, &link_id, &link).await;
+        // Each cycle starts at `Syncing`, so `Synced` now means this one
+        // connected: the waits start over, and a later outage is news again.
+        let reached_synced = matches!(*link.state_tx.borrow(), SyncState::Synced { .. });
+        if reached_synced && backoff.connected() {
+            info!("Sync link for store {} to {}: Pimble Cloud answers again, and the link is back", store_id, remote.url);
+        }
+        match result {
             Ok(()) => {
                 // The account's grant changed (`account`): connect again at
-                // once, which reads it and mints a token from it.
-                backoff = INITIAL_BACKOFF;
+                // once, which reads it and mints a token from it. The cycle
+                // was synced, so the waits started over above.
             }
-            Err(e) if e.is::<crate::grant::SessionExpired>() => {
-                // Said once, by `crate::grant::mint`; until someone signs in
-                // nothing is tried, and the reconcile at the next connect
-                // brings over what changed meanwhile.
+            Err(e) if crate::grant::waits_for_sign_in(&e) => {
+                // An expired session is said once, by `crate::grant::mint`;
+                // no account at all is this link's to say. Until someone
+                // signs in nothing is tried, and the reconcile at the next
+                // connect brings over what changed meanwhile.
+                if e.is::<crate::grant::NotSignedIn>() {
+                    info!("Sync link for store {} waits for a Pimble Cloud sign-in: {}", store_id, e);
+                }
                 set_state(&handler, &link, SyncState::Offline).await;
-                while handler.keystore().session_expired() {
+                while !crate::grant::may_mint(&handler).await {
                     handler.runtime().sleep(SIGN_IN_CHECK).await;
                 }
-                backoff = INITIAL_BACKOFF;
+                backoff = crate::link_retry::Backoff::new(handler.link_retry());
             }
             Err(e) => {
-                warn!("Sync link for store {} to {} dropped: {}", store_id, remote.url, e);
+                let next = backoff.failed(&e);
+                if !next.news {
+                    debug!("Sync link for store {} to {}: Pimble Cloud still fails ({}); next try in {:?}", store_id, remote.url, e, next.wait);
+                } else if e.is::<crate::grant::CloudUnavailable>() {
+                    warn!("Sync link for store {} to {} dropped: {}; trying again less often until Pimble Cloud answers", store_id, remote.url, e);
+                } else {
+                    warn!("Sync link for store {} to {} dropped: {}", store_id, remote.url, e);
+                }
                 set_state(&handler, &link, SyncState::Offline).await;
-                handler.runtime().sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_BACKOFF);
+                handler.runtime().sleep(next.wait).await;
             }
         }
     }

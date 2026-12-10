@@ -258,6 +258,9 @@ impl PimbleServer {
         if let Some(every) = self.config.grant_check_interval {
             handler = handler.with_grant_check_interval(every);
         }
+        if let Some(retry) = self.config.link_retry {
+            handler = handler.with_link_retry(retry);
+        }
         handler = handler.with_vault_reports(self.config.vault_reports);
         if let Some(after) = self.config.out_of_step_after {
             handler = handler.with_out_of_step_after(after);

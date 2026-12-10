@@ -341,7 +341,7 @@ impl RhypeDb {
 }
 
 async fn delete_quietly(db: &RhypeDb, q: &str) -> CloudResult<()> {
-    match db.client.query(q).await {
+    match db.query(q).await {
         Ok(_) => Ok(()),
         Err(e) if is_not_found(&e) => Ok(()),
         Err(e) => Err(e.into()),

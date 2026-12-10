@@ -8,6 +8,8 @@
 //! types, and a raw string plus a handful of `FieldMap` accessors is less
 //! machinery than wiring a build-time codegen step into a crate this size.
 
+use std::sync::Arc;
+
 use rhypedb_client::AsyncClient;
 use rhypedb_wire::object::{Object, Value};
 
@@ -175,8 +177,30 @@ mod watches;
 pub use rows::*;
 pub use watches::{WatchBatchRow, WatchedDocRow};
 
+/// How long a dial to replace a closed connection may take.
+const REDIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long `GET /health` waits for the database to answer: within the
+/// platform's own 5 s timeout for the check (`jkbase.toml`).
+pub const HEALTH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The service's connection to its database. One connection, redialed when
+/// it breaks: `rhypedb_client` latches a connection closed after any I/O
+/// error, and after a request whose future was dropped mid-flight (an HTTP
+/// client that hung up while its handler waited on a query), refusing every
+/// later request with `Error::Closed`. Before 2026-12-09 nothing redialed,
+/// so one such moment made every route that reads the database answer 500
+/// until the service was restarted (an hour of failed token mints, and every
+/// relayed store's link asking again every 30 seconds).
 pub struct RhypeDb {
-    client: AsyncClient,
+    addr: String,
+    /// The connection requests are sent on now, swapped for a fresh one by
+    /// [`RhypeDb::redial`]. Held only to clone the `Arc`, never across an
+    /// await.
+    current: std::sync::Mutex<Arc<AsyncClient>>,
+    /// Taken while dialing, so requests that all find the connection closed
+    /// at once make one new connection between them.
+    dialing: tokio::sync::Mutex<()>,
 }
 
 impl RhypeDb {
@@ -193,7 +217,13 @@ impl RhypeDb {
         let mut logged = false;
         loop {
             match AsyncClient::connect(addr).await {
-                Ok(client) => return Ok(Self { client }),
+                Ok(client) => {
+                    return Ok(Self {
+                        addr: addr.to_string(),
+                        current: std::sync::Mutex::new(Arc::new(client)),
+                        dialing: tokio::sync::Mutex::new(()),
+                    })
+                }
                 Err(rhypedb_client::Error::Connect(e)) if tokio::time::Instant::now() + delay < deadline => {
                     if !logged {
                         tracing::info!(%addr, error = %e, "rhypedb is not accepting connections yet; waiting");
@@ -207,8 +237,69 @@ impl RhypeDb {
         }
     }
 
+    fn current(&self) -> Arc<AsyncClient> {
+        self.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// A connection to replace `broken`, which refused a request as closed:
+    /// a new one dialed now, or the one another request already dialed in
+    /// its place. A failed dial is the request's error; the next request
+    /// dials again.
+    async fn redial(&self, broken: &Arc<AsyncClient>) -> Result<Arc<AsyncClient>, rhypedb_client::Error> {
+        let _dialing = self.dialing.lock().await;
+        let current = self.current();
+        if !Arc::ptr_eq(&current, broken) {
+            return Ok(current);
+        }
+        // Bounded, since every request that found the connection closed
+        // waits on this one dial: a host that swallows the SYN would hold
+        // them all for the system's TCP timeout.
+        let config = rhypedb_client::ClientConfig { connect_timeout: Some(REDIAL_WAIT), ..Default::default() };
+        let fresh = Arc::new(AsyncClient::connect_with(self.addr.as_str(), &config).await?);
+        tracing::info!(addr = %self.addr, "the rhypedb connection was closed by an earlier failure; connected again");
+        *self.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = fresh.clone();
+        Ok(fresh)
+    }
+
+    /// Run `query`, on a fresh connection when the one held was closed.
+    ///
+    /// Only `Error::Closed` is sent again: the client refuses a request on a
+    /// closed connection before writing any of it, so the query has not run.
+    /// Any other failure (an I/O error mid-request) is returned as it is,
+    /// since a write may or may not have been applied; the connection is
+    /// closed from then on, and the next request dials a new one.
+    async fn query(&self, query: &str) -> Result<rhypedb_client::QueryResult, rhypedb_client::Error> {
+        self.on_connection(|client| async move { client.query(query).await }).await
+    }
+
+    /// Make `call` on the connection held, and once more on a fresh one when
+    /// that connection was closed (see [`RhypeDb::query`] for why only then).
+    async fn on_connection<T, F, Fut>(&self, call: F) -> Result<T, rhypedb_client::Error>
+    where
+        F: Fn(Arc<AsyncClient>) -> Fut,
+        Fut: std::future::Future<Output = Result<T, rhypedb_client::Error>>,
+    {
+        let client = self.current();
+        match call(client.clone()).await {
+            Err(rhypedb_client::Error::Closed) => call(self.redial(&client).await?).await,
+            answered => answered,
+        }
+    }
+
+    /// Whether the database answers a ping within [`HEALTH_WAIT`], dialing
+    /// it again if the connection held was closed: what `GET /health` says
+    /// (until 2026-12-09 it answered "ok" through an hour in which every
+    /// query failed). The error says why not.
+    pub async fn check(&self) -> Result<(), String> {
+        match tokio::time::timeout(HEALTH_WAIT, self.on_connection(|client| async move { client.ping().await })).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(format!("rhypedb at {} does not answer: {e}", self.addr)),
+            Err(_) => Err(format!("rhypedb at {} did not answer within {:?}", self.addr, HEALTH_WAIT)),
+        }
+    }
+
     async fn objects(&self, query: &str) -> CloudResult<Vec<Object>> {
-        Ok(self.client.query(query).await?.into_objects())
+        Ok(self.query(query).await?.into_objects())
     }
 
     async fn one(&self, query: &str) -> CloudResult<Option<Object>> {
@@ -267,6 +358,116 @@ mod tests {
         });
         RhypeDb::connect_waiting(&addr, Duration::from_secs(10)).await.expect("connected once the database listened");
         listener.await.unwrap();
+    }
+
+    /// A stand-in for `rhypedb-server` that speaks just enough of its wire
+    /// protocol: a ping is answered, a query reading `hang` is never
+    /// answered, one reading `drop` closes the connection, and any other is
+    /// answered with no objects. Counts the connections it accepted.
+    async fn fake_database() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let (addr, accepted, _) = fake_database_switched().await;
+        (addr, accepted)
+    }
+
+    /// [`fake_database`], and a switch: while it is off, every request
+    /// closes its connection, as a database gone away would.
+    async fn fake_database_switched() -> (String, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicBool>) {
+        use rhypedb_wire::protocol;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let counted = accepted.clone();
+        let switch = up.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let up = switch.clone();
+                tokio::spawn(async move {
+                    while let Ok(frame) = protocol::read_frame(&mut stream).await {
+                        if !up.load(std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
+                        if frame.kind == protocol::REQ_PING {
+                            protocol::write_frame(&mut stream, frame.req_id, protocol::RESP_PONG, &[]).await.unwrap();
+                            continue;
+                        }
+                        match protocol::decode_query_payload(&frame.payload).unwrap().as_str() {
+                            "hang" => std::future::pending::<()>().await,
+                            "drop" => return,
+                            _ => {
+                                let payload = protocol::encode_objects_payload(&[]);
+                                protocol::write_frame(&mut stream, frame.req_id, protocol::RESP_OBJECTS, &payload).await.unwrap();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        (addr, accepted, up)
+    }
+
+    /// A request dropped while it waited (an HTTP client that hung up) leaves
+    /// the connection closed; the next request dials again and is answered,
+    /// where before 2026-12-09 every request from then on failed with
+    /// "connection is closed after a previous I/O error".
+    #[tokio::test]
+    async fn a_request_dropped_mid_flight_does_not_break_the_next() {
+        let (addr, accepted) = fake_database().await;
+        let db = RhypeDb::connect_waiting(&addr, Duration::from_secs(5)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(200), db.objects("hang")).await.is_err(), "the fake never answers `hang`");
+
+        for _ in 0..3 {
+            assert!(db.objects("User.all()").await.expect("answered on a new connection").is_empty());
+        }
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2, "one new connection, kept for the requests after it");
+    }
+
+    /// A request whose connection fails under it is that request's error (it
+    /// may have been applied, so it is not sent again); the next one dials
+    /// again and is answered.
+    #[tokio::test]
+    async fn a_connection_lost_mid_request_is_dialed_again_for_the_next() {
+        let (addr, accepted) = fake_database().await;
+        let db = RhypeDb::connect_waiting(&addr, Duration::from_secs(5)).await.unwrap();
+        assert!(db.objects("drop").await.is_err(), "the connection closed under the request");
+        assert!(db.objects("User.all()").await.expect("answered on a new connection").is_empty());
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// Requests that all find the connection closed at once share one new
+    /// connection.
+    #[tokio::test]
+    async fn requests_that_find_the_connection_closed_together_dial_once() {
+        let (addr, accepted) = fake_database().await;
+        let db = Arc::new(RhypeDb::connect_waiting(&addr, Duration::from_secs(5)).await.unwrap());
+        assert!(tokio::time::timeout(Duration::from_millis(200), db.objects("hang")).await.is_err());
+        let requests: Vec<_> = (0..8).map(|_| { let db = db.clone(); tokio::spawn(async move { db.objects("User.all()").await }) }).collect();
+        for request in requests {
+            assert!(request.await.unwrap().expect("answered").is_empty());
+        }
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// The health check asks the database itself: it fails while the
+    /// database does not answer, and passes again, on a new connection,
+    /// once it does.
+    #[tokio::test]
+    async fn the_check_fails_while_the_database_does_not_answer() {
+        let (addr, accepted, up) = fake_database_switched().await;
+        let db = RhypeDb::connect_waiting(&addr, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(db.check().await, Ok(()));
+
+        up.store(false, std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..2 {
+            let err = db.check().await.expect_err("the database is gone");
+            assert!(err.contains(&format!("rhypedb at {addr}")), "{err}");
+        }
+
+        up.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(db.check().await, Ok(()), "back, on a new connection");
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 3, "the first connection, the one dialed while it was gone, and one more");
     }
 
     /// Nothing ever listening is still an error, once the wait is over.

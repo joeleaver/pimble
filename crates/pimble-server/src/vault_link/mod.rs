@@ -127,9 +127,12 @@
 //! `crate::sync_link`'s decision 4) — a vault link instead asks
 //! `RpcHandler::keystore` for the currently signed-in account fresh on
 //! every connect attempt, mints a JWT via `POST {cloud url}/api/v1/token`,
-//! and connects to the store's hosted RPC url with that as `Bearer`. No
-//! signed-in account (or a mint failure) is treated like any other
-//! connection failure: `Offline`, retried with backoff.
+//! and connects to the store's hosted RPC url with that as `Bearer`. With no
+//! account signed in, or its session expired, the link is `Offline` and
+//! tries nothing until someone signs in. A mint the accounts service fails
+//! (unreachable, a server error) is `Offline` retried with a longer backoff
+//! and said once (`crate::link_retry`); any other failure is `Offline`
+//! retried with the ordinary backoff.
 //!
 //! **The relay tier** (docs/RELAY_CONTRACT.md) is this same link with
 //! another remote ([`LinkEndpoint`]). A store shared from this computer
@@ -173,8 +176,6 @@ use pimble_store::sync_state;
 use crate::handler::{LocalChange, Placement, Repair, RpcHandler};
 use crate::share::{ShareCommand, Upkeep};
 
-pub(crate) const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// How long a store shared from this computer waits, once its link has
 /// reconciled, for the shares' upkeep to settle before the tunnel announces
 /// it anyway (see [`crate::relay_face::RelayHost::ready`]). Upkeep that
@@ -403,7 +404,7 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
     let mut local_rx = handler.subscribe_local_changes().await;
     let mut progress = Progress::load(&handler, store_id).await;
     progress.waiting = waiting;
-    let mut backoff = INITIAL_BACKOFF;
+    let mut backoff = crate::link_retry::Backoff::new(handler.link_retry());
     // A store served from its owner's computer is there while that computer
     // is, and for the rest of the time the relay answers `owner offline`:
     // this link being offline, the ordinary way, for hours or days. While
@@ -415,8 +416,8 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
         let mut reached: Option<Reached> = None;
         let result =
             connect_and_sync(&handler, &endpoint, key_id, &link_id, &link, &mut local_rx, &mut progress, &mut reached_synced, &mut reached, owner_offline, &mut shares).await;
-        if reached_synced {
-            backoff = INITIAL_BACKOFF;
+        if reached_synced && backoff.connected() {
+            info!("Vault link for store {}: Pimble Cloud answers again, and the link is back", store_id);
         }
         // `Ok` is a connection given up on purpose (the grant changed):
         // the next one is made at once.
@@ -442,23 +443,33 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
             shares.upkeep.link_down(&handler, store_id).await;
             progress.parts.clear();
             flush_waiting(&handler, &link, &progress).await;
-            if e.is::<crate::grant::SessionExpired>() {
-                // Said once, by `connect`; until someone signs in, the link
-                // only gathers what changes here, checking every few seconds
-                // whether a sign-in came.
-                while handler.keystore().session_expired() {
+            if crate::grant::waits_for_sign_in(&e) {
+                // An expired session is said once, by `crate::grant::mint`;
+                // no account at all is this link's to say. Until someone
+                // signs in, the link only gathers what changes here,
+                // checking every few seconds whether a sign-in came.
+                if e.is::<crate::grant::NotSignedIn>() {
+                    info!("Vault link for store {} waits for a Pimble Cloud sign-in: {}", store_id, e);
+                }
+                while !crate::grant::may_mint(&handler).await {
                     note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, SIGN_IN_CHECK).await;
                 }
-                backoff = INITIAL_BACKOFF;
+                backoff = crate::link_retry::Backoff::new(handler.link_retry());
                 continue;
             }
+            let next = backoff.failed(&e);
             if owner_offline {
                 debug!("Vault link for store {}: its owner's computer is offline ({}); trying again later", store_id, e);
+            } else if e.is::<crate::grant::CloudUnavailable>() {
+                if next.news {
+                    warn!("Vault link for store {} to {} dropped: {}; trying again less often until Pimble Cloud answers", store_id, endpoint, e);
+                } else {
+                    debug!("Vault link for store {} to {}: Pimble Cloud still fails ({}); next try in {:?}", store_id, endpoint, e, next.wait);
+                }
             } else {
                 warn!("Vault link for store {} to {} dropped: {}", store_id, endpoint, e);
             }
-            note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, backoff).await;
-            backoff = (backoff * 2).min(MAX_BACKOFF);
+            note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, next.wait).await;
         }
     }
 }
