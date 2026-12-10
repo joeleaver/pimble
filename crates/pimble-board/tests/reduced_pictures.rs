@@ -80,6 +80,22 @@ fn reducing_a_held_picture_only_ever_goes_coarser() {
     assert!(eighth.reduced(2).is_none(), "never finer than it is held");
 }
 
+/// An odd-sized picture made coarser from what is held keeps its last
+/// column and row, as a reduced decode does: the two hold the same pixels.
+#[test]
+fn a_picture_made_coarser_keeps_its_last_column_and_row() {
+    for (w, h) in [(5, 3), (1, 9), (257, 129)] {
+        let bytes = png(w, h);
+        let full = Picture::decode(&bytes).unwrap();
+        for r in [2, 4, 8] {
+            let held = full.reduced(r).unwrap();
+            let decoded = Picture::decode_reduced(&bytes, r).unwrap();
+            assert_eq!(held.bytes_held(), decoded.bytes_held(), "{w}x{h} at 1/{r}");
+            assert_eq!(held.bytes_held(), (w.div_ceil(r) * h.div_ceil(r) * 4) as usize, "{w}x{h} at 1/{r}");
+        }
+    }
+}
+
 /// Drawn at a quarter of its size, a picture held at a quarter draws what the
 /// full one draws: the same colors on each side, to within rounding.
 #[test]

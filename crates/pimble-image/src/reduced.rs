@@ -113,7 +113,8 @@ pub fn decode_reduced(bytes: &[u8], reduction: u32) -> ImageResult<Reduced> {
 fn full_then_reduced(bytes: &[u8], r: u32) -> ImageResult<Reduced> {
     let full_image = image::load_from_memory(bytes)?;
     let full = (full_image.width(), full_image.height());
-    // Averaged from the samples as decoded: no second full-size copy.
+    // Averaged from the samples as decoded, with no second full-size copy
+    // except for a 16-bit or float picture, which is made RGBA first.
     let image = match &full_image {
         DynamicImage::ImageLuma8(p) => block_average(p.as_raw(), full, 1, r),
         DynamicImage::ImageLumaA8(p) => block_average(p.as_raw(), full, 2, r),

@@ -21,11 +21,19 @@ const COPY_BUDGET: usize = 256 << 20;
 pub(super) struct FullPictures {
     /// Decoded for this copy, least recently asked first.
     decoded: RefCell<Vec<(String, Arc<Picture>)>>,
+    /// Whether a picture whose bytes are here could not be decoded: the
+    /// copy drew its placeholder, so it is not the exact copy promised.
+    unreadable: Cell<bool>,
 }
 
 impl FullPictures {
     pub(super) fn new() -> FullPictures {
         FullPictures::default()
+    }
+
+    /// Whether a picture this copy drew could not be decoded from its bytes.
+    pub(super) fn found_unreadable(&self) -> bool {
+        self.unreadable.get()
     }
 }
 
@@ -46,6 +54,7 @@ impl PictureSource for FullPictures {
             Ok(picture) => Arc::new(picture),
             Err(e) => {
                 tracing::warn!("the picture {src} could not be decoded: {e}");
+                self.unreadable.set(true);
                 return None;
             }
         };
@@ -60,6 +69,12 @@ impl PictureSource for FullPictures {
 
     fn picture_for(&self, src: &str, _scale: f32) -> Option<Arc<Picture>> {
         self.picture(src)
+    }
+
+    /// Whether its bytes are here, decoding nothing: a check before a draw
+    /// must not evict the pictures a copy over [`COPY_BUDGET`] is drawing.
+    fn is_here(&self, src: &str) -> bool {
+        held_at_full(src).is_some() || self.decoded.borrow().iter().any(|(s, _)| s == src) || picture_bytes_shared(src).is_some()
     }
 }
 
@@ -136,5 +151,24 @@ mod tests {
         assert!(pictures_here(&board_of(&[HERE])));
         assert!(!pictures_here(&board_of(&[HERE, AWAY])));
         assert!(PICTURES.with(|p| p.borrow().decoded.is_empty()), "nothing decoded");
+    }
+
+    /// Asked whether a picture is here, a copy looks at its bytes and
+    /// decodes nothing; a picture whose bytes do not decode is drawn as its
+    /// placeholder, and the copy says so.
+    #[test]
+    fn a_copy_knows_when_a_picture_it_drew_could_not_be_read() {
+        PICTURES.with(|p| {
+            let mut p = p.borrow_mut();
+            p.raw.insert(HERE.into(), Arc::new(png(64, 32)));
+            p.raw.insert(AWAY.into(), Arc::new(b"not a picture".to_vec()));
+        });
+        let copy = FullPictures::new();
+        assert!(copy.is_here(HERE) && copy.is_here(AWAY));
+        assert!(copy.decoded.borrow().is_empty(), "nothing decoded to know");
+        assert!(copy.picture(HERE).is_some());
+        assert!(!copy.found_unreadable());
+        assert!(copy.picture(AWAY).is_none());
+        assert!(copy.found_unreadable());
     }
 }

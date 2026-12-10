@@ -80,14 +80,30 @@ fn scope(pane: PaneId, all: bool) -> Option<Scope> {
     .flatten()
 }
 
-/// What `scope` covers, drawn from its pictures at full detail (decoded now
-/// where their bytes are here: a view may hold them coarser). `Err` is the
-/// sentence to say: a picture is not here (one let go of while scrolled
-/// off, fetched again now), or nothing shows.
+/// What `scope` covers, as [`exact_copy`] draws it.
 fn rendered(scope: &Scope) -> Result<Rendered, &'static str> {
-    all_pictures_here(&scope.snapshot)?;
-    render_area(&scope.snapshot, &FullPictures::new(), scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
-        .ok_or(NOTHING_SHOWS)
+    exact_copy(&scope.snapshot, scope.rect, scope.background, scope.only.as_ref(), scope.trim)
+}
+
+/// `rect` of `snapshot` drawn from its pictures at full detail (decoded now
+/// where their bytes are here: a view may hold them coarser), as
+/// [`render_area`] takes the rest. `Err` is the sentence to say: a picture
+/// is not here (one let go of while scrolled off, fetched again now), one
+/// could not be read, or nothing shows.
+fn exact_copy(
+    snapshot: &BoardSnapshot,
+    rect: Rect,
+    background: Option<Color>,
+    only: Option<&HashSet<String>>,
+    trim: bool,
+) -> Result<Rendered, &'static str> {
+    all_pictures_here(snapshot)?;
+    let pictures = FullPictures::new();
+    let copy = render_area(snapshot, &pictures, rect, EXPORT_SCALE, background, only, trim).ok_or(NOTHING_SHOWS)?;
+    if pictures.found_unreadable() {
+        return Err(UNREADABLE);
+    }
+    Ok(copy)
 }
 
 /// [`pictures_here`], as the sentence to say when one is not.
@@ -102,6 +118,10 @@ fn all_pictures_here(snapshot: &BoardSnapshot) -> Result<(), &'static str> {
 /// Said when an export of a canvas finds a picture it draws not here: it is
 /// being fetched, so the same export works in a moment.
 const STILL_ARRIVING: &str = "Some pictures on this canvas are still arriving. Try again in a moment.";
+
+/// Said when a picture on the canvas is here but cannot be decoded: the
+/// canvas shows its placeholder, and a copy would too.
+const UNREADABLE: &str = "A picture on this canvas could not be read, so no copy of it was made.";
 
 /// The board's title, for file names.
 fn title(store: AppStore, pane: PaneId) -> String {
@@ -264,9 +284,7 @@ pub(super) fn flatten(store: AppStore, pane: PaneId) {
         let snapshot = with_session(pane, |s| BoardSnapshot::build_with(s.board.read(), options))?;
         let rect = snapshot.render_rect()?;
         let background = snapshot.page.as_ref().map(|p| p.fill.unwrap_or(Color::WHITE));
-        Some(all_pictures_here(&snapshot).and_then(|()| {
-            render_area(&snapshot, &FullPictures::new(), rect, EXPORT_SCALE, background, None, background.is_none()).ok_or(NOTHING_SHOWS)
-        }))
+        Some(exact_copy(&snapshot, rect, background, None, background.is_none()))
     }) else {
         crate::events::show_notice(store, NOTHING_SHOWS.to_string());
         return;

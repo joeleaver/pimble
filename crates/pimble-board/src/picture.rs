@@ -159,6 +159,7 @@ impl Picture {
             base = halve(&base)?;
             at *= 2;
         }
+        debug_assert_eq!((base.width(), base.height()), held_size(self.full, at));
         Some(Picture { base, full: self.full, reduction: at, levels: OnceLock::new(), opaque: self.opaque })
     }
 
@@ -250,21 +251,31 @@ pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     pimble_image::size(bytes)
 }
 
-/// A 2x2 box-filtered half-size copy.
+/// A half-size copy, rounded up: out pixel `(x, y)` is the mean of the
+/// source pixels `2x..2x+2` by `2y..2y+2` that exist, so the last column or
+/// row of an odd-sized source averages the one it has (the block alignment
+/// of `pimble_image::decode_reduced`). The pixels are premultiplied, so a
+/// plain mean weights color by alpha.
 fn halve(src: &Pixmap) -> Option<Pixmap> {
-    let (w, h) = (src.width() / 2, src.height() / 2);
-    let mut out = Pixmap::new(w.max(1), h.max(1))?;
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    let (w, h) = (sw.div_ceil(2), sh.div_ceil(2));
+    let mut out = Pixmap::new(w as u32, h as u32)?;
     let s = src.data();
-    let sw = src.width() as usize;
     let d = out.data_mut();
-    for y in 0..h as usize {
-        for x in 0..w as usize {
-            let i0 = ((2 * y) * sw + 2 * x) * 4;
-            let i1 = i0 + sw * 4;
-            let o = (y * w as usize + x) * 4;
+    for y in 0..h {
+        let rows = (2 * y)..(2 * y + 2).min(sh);
+        for x in 0..w {
+            let cols = (2 * x)..(2 * x + 2).min(sw);
+            let n = (rows.len() * cols.len()) as u16;
+            let o = (y * w + x) * 4;
             for c in 0..4 {
-                let sum = s[i0 + c] as u16 + s[i0 + 4 + c] as u16 + s[i1 + c] as u16 + s[i1 + 4 + c] as u16;
-                d[o + c] = ((sum + 2) / 4) as u8;
+                let mut sum = 0u16;
+                for sy in rows.clone() {
+                    for sx in cols.clone() {
+                        sum += s[(sy * sw + sx) * 4 + c] as u16;
+                    }
+                }
+                d[o + c] = ((sum + n / 2) / n) as u8;
             }
         }
     }
@@ -345,6 +356,13 @@ pub trait PictureSource {
     fn picture_for(&self, src: &str, scale: f32) -> Option<Arc<Picture>> {
         let _ = scale;
         self.picture(src)
+    }
+
+    /// Whether the picture can be drawn now, so a draw that has it may be
+    /// kept: what a source that decodes on demand answers without decoding.
+    /// By default, whether [`PictureSource::picture`] answers one.
+    fn is_here(&self, src: &str) -> bool {
+        self.picture(src).is_some()
     }
 }
 

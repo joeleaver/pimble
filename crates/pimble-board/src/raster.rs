@@ -252,7 +252,7 @@ pub fn rasterize_at(snapshot: &BoardSnapshot, pictures: &dyn PictureSource, job:
             LayerKind::Paint => {
                 for op in snapshot.paint_ops(&l.id) {
                     if let PaintBody::Pixels(p) = &op.raw.body {
-                        if pictures.picture(&p.src).is_none() {
+                        if !pictures.is_here(&p.src) {
                             missing += 1;
                         }
                     }
@@ -265,7 +265,7 @@ pub fn rasterize_at(snapshot: &BoardSnapshot, pictures: &dyn PictureSource, job:
             LayerKind::Vector => {
                 for el in snapshot.elements.iter().filter(|el| el.layer_index == Some(e) && el.has_extent) {
                     if let Geom::Picture(p) = &el.raw.geom {
-                        if pictures.picture(&p.src).is_none() {
+                        if !pictures.is_here(&p.src) {
                             missing += 1;
                         }
                     }
