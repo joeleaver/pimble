@@ -692,6 +692,54 @@ dependents, and wave 2 the gate in section 5.
    plugin host follow; ABI 8 and the library plugins rebuilt. The measurements in
    section 10. Assumes the shared MCP host (docs/MCP_CONTRACT.md, "One MCP for every
    agent") has landed, as Part 3 of the study orders.
+   *Built in wave 5 (branch `structure-index/wave5`), with what differs from or adds to
+   the text above:*
+   - Judgement inputs: `create_replica_from`, the vault link's `link_hosted_store` (a
+     store linked, and roots added again) and `cloudRelayStore` with its stop take a `seq`
+     too.
+   - Attachments are counted per node from a reverse index the structure index keeps
+     (`Tree::attachment_count`), not over the whole store per answer; `getNode` and
+     `getChildren` use it as well.
+   - Caps: `getEntries` names at most `MAX_GET_ENTRIES` nodes and `matchNodes` at most
+     `MAX_MATCH_STORES` places; more is refused with a sentence, and `Forest::find` splits
+     its places into requests of that size and merges the hits.
+   - `Router::entries` and `child_entries` answer an away store's placeholder root as
+     `children` did.
+   - `Forest::find` asks the server (`matchNodes`); the client's scan stays only as the
+     test oracle.
+   - `pimble_api::entries` (`EntryState`) and `pimble_api::doc_cache` (`DocCache`) are the
+     pure held state, I/O-free and tested on their own. Choices made there, beyond
+     `STRUCTURE_INDEX_FRESHNESS.md`: the document cache is per held store (64 each, not 64
+     per `Pimble`); sessions and `asked_at` come from one process-wide counter
+     (`next_ask`), and a session begins at the subscription's ack; floors belong to a
+     session and are cleared when a new one begins; `SharesEnded` raises the store's floor
+     as `AccessChanged` does; a moved or new subtree inherits its parent's access, stamped
+     at the change, only from a parent whose judgement is current and only for nodes whose
+     judgement was current before the change (or a new node, which holds no
+     attachments), the rest keeping their floor and being asked; a `NodeMoved` without an
+     `at` drops the subtree's judgements, to be asked again.
+   - A resubscribe refreshes the entries (`allEntries` for a complete store, else the
+     held ids with tombstones) and reconciles the cached documents by sync.
+     `AccessChanged` reaches callers as `Change::AccessChanged`.
+   - A change heard while a document is being fetched into the cache is kept and merged
+     into the fetched copy before it is cached (`held::fetching`); a fetch that spanned a
+     lost subscription is answered but not cached.
+   - `pimble_api::Backend` loses `children` and `fetch`; `entries`, `child_entries`,
+     `all_entries` and `match_nodes` are required. `StoreCapabilities::local_documents`
+     and the `passes_through` branches are gone.
+   - Plugin ABI 8: `ApiCall::Entries`, `ChildEntries`, `AllEntries` and `MatchNodes`
+     (answered by `ApiReply::Entries` and `ApiReply::Matched`) replace `Fetch` and
+     `Children`, each judged by the plugin's approval; `ChangeWire` carries `entry` and
+     `at`. A plugin built for ABI 7 is refused with the usual sentence. Viewers count a
+     card's subtasks with `ForestEntry::child_count`; `pimble_crdt::entry_of_node` and the
+     SDK's `entry_label` are shared.
+   - Files split by responsibility on the way: `pimble-mcp`'s `sheet_tools/`, the
+     timeline viewer's `timeline/` and `layout/`.
+   - Measured (section 10, `docs/EFFICIENCY_STUDY.md` "Step 1, measured"): `listEntries`,
+     the client's heap and the MCP's whole-store walk meet their targets. Open time and
+     the refresh of a content merge miss theirs, because an entry's `text_tags` and
+     `first_line` each read the note's whole text. Index bytes miss too (0.88 MB for
+     Personal against 0.5 MB), not yet broken down by part.
 6. **Docs.** CLAUDE.md (the `pimble-crdt` row, "Search index" neighbor paragraph, the
    collaboration-shape notes that name the row cache) and `docs/NODE_DOCUMENT_CONTRACT.md`
    section 2 say the index exists and is derived; `docs/EFFICIENCY_STUDY.md` gets the

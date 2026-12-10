@@ -486,3 +486,70 @@ the app's own process. Step 1 shrinks those copies to index entries.
 6. **D6, a memory budget** for decoded documents (Step 2), and whether it is a setting.
 7. **D7, no history compaction.** Confirm that epoch resets are off the table, and that
    canvas data moving out of text documents is the path for the pathological cases.
+
+# Step 1, measured (2026-12-09)
+
+Step 1 is the structure index (`docs/STRUCTURE_INDEX_CONTRACT.md`, waves 0 to 5). These
+are the measurements its section 10 asks for, taken on branch `structure-index/wave5`
+(wave 5 units 1 to 4, `c6e0aef`). A target missed is reported as missed.
+
+**How.** `crates/pimble-server/examples/index_memory.rs` (`cargo run -p pimble-server
+--release --example index_memory -- <copy of a store>`), on fresh copies of the study's
+stores (Personal now holds 663 documents, Family Management 638). Heap is counted by a
+global allocator, as the study's harness counted. The example times `LocalStore::open_in`
+three times, measures what `Tree::from_docs` adds over the documents it is handed (the
+index alone), replays an edit stream (every live note gets a typed line with a hashtag, a
+rename and a tag set, each merged into the tree and into a twin document; the refresh is
+the difference), then runs an in-process server and a `Pimble` over `RpcBackend`. "Before"
+for open time is release 0.35.0 (`41f68f5`, the study's base) timed on the same copies in
+the same session. The machine is shared; timings vary between runs, and two runs are
+reported where they differ.
+
+| measure | before | target | Personal | Family Management | |
+|---|---|---|---|---|---|
+| server: index bytes | none | under 0.5 MB for Personal | 0.877 MB (1,387 B per document) | 0.835 MB (1,372 B per document) | missed |
+| server: `open_in`, three runs | 142 / 107 / 111 ms; Family 67 / 57 / 51 ms | within 10% of before | 544 / 498 / 489 ms | 294 / 282 / 265 ms | missed |
+| server: index refresh per merge, p95 | none | under 50 µs | 665 µs (619 µs in a second run) | 512 µs (467 µs) | missed |
+| of which a typed line, p95 (median) | | | 1,775 µs (130 µs) | 1,675 µs (144 µs) | |
+| of which a rename / a tag set, p95 | | | 4.2 µs / 2.3 µs | 5.0 µs / 2.0 µs | met |
+| client: `Pimble` heap after `tags_in`, `walk`, one metanode | 174.8 MB / 112.5 MB (the documents) | under 2 MB per store | 1.76 MB freed when the `Pimble` is dropped; 2.76 MB above idle for the whole process | 1.66 MB freed; 1.68 MB above idle | met, by what the `Pimble` frees |
+| `listEntries` on the largest folder | 6.5 MB of base64 (`getChildren`) | under 64 KB | 8.9 KB (folder of `edabbfd5`, 11 children; `getChildren` of it: 8,707 KB) | 59.1 KB (112 children, the most of any folder; `getChildren`: 2,707 KB) | met |
+
+- **Index bytes.** The study's 464 B per note counted the node fields. An entry also holds
+  the encoded state vector, the stored children list, the ids that left it, the first line,
+  and its place in the index's maps (entries and attachments by host). Which part costs
+  what was not measured.
+- **Open time and refresh: one cause.** An entry's content parts (`text_tags` and
+  `first_line`) each read the note's whole text, so their cost grows with the note.
+  Deriving every entry at open took 384 ms for Personal's 663 documents (median 130 µs,
+  p95 1.6 ms, max 72 ms on one document) and 247 ms for Family's 638, which accounts for
+  nearly all of the open time added since 0.35.0. A merge that changes only the `node`
+  root refreshes in 2 to 5 µs at p95; a typed line re-reads the whole text. Meeting both
+  targets means deriving those two parts without reading the whole text; wave 5 does not
+  do that.
+- **Client heap.** The process figure includes the server's side of the connection, which
+  the `Pimble` does not hold; what dropping the `Pimble` frees is what it held. Neither
+  store copy has a query metanode, so `matchNodes` was not exercised here: Personal ran a
+  metanode whose source is its children ("Board"), Family Management has no metanode.
+
+**The MCP**, measured on a test instance: a release build, its own port (7473), scratch
+XDG directories, copies of two stores. Footprint is `RssAnon` plus `VmSwap` of the app
+process, which hosts the shared MCP. Each run was a new MCP session of the same agent.
+
+| step | before (develop `d301f41`) | after (this branch) |
+|---|---|---|
+| idle | 596 MB | 448.3 MB |
+| `list_children` depth 6 on two stores | 872 MB (+276 MB) | 455.1 MB (+6.8 MB) |
+| `get_node` on 150 distinct notes | | 474.3 MB; 465.1 MB after `malloc_trim` |
+| 400 distinct notes read twice, then trim | | 502.4 MB |
+| two more identical runs | | 502.6 MB, 502.4 MB |
+
+The idle baselines differ because `develop` changed in between (the picture memory work),
+so compare the deltas. Section 10's target was under 20 MB above idle: the whole-store
+walk meets it (+6.8 MB). Reading the content of 400 distinct notes plateaus at about
++54 MB above idle; it is bounded (more runs of the same reads do not grow it), not under
+20 MB.
+
+**Not measured here:** the vault link's reconnect (wave 0 tests that a synced reconnect
+encodes no diffs, but it was not measured on Personal), and the app's RSS after
+Properties, the theme picker and a query metanode.
