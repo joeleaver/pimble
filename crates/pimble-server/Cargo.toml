@@ -100,8 +100,14 @@ jsonrpsee = { version = "0.24", default-features = false, features = ["client-co
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-# memory.rs: malloc_trim, to give a large canvas's freed copies back.
+# memory.rs: mallopt and malloc_trim, the allocator's limits and freed room.
 libc = "0.2"
+
+# tests/allocator_limits.rs runs without libtest: libtest's own threads would
+# allocate before the test could set the limits, and glibc could ignore them.
+[[test]]
+name = "allocator_limits"
+harness = false
 
 [dev-dependencies]
 tempfile = "3"

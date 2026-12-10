@@ -11,8 +11,18 @@ use pimble_rpc::VaultDocId;
 use pimble_server::auth;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Before the runtime's threads exist: glibc ignores an arena limit set
+    // after a second thread has allocated (`pimble_server::memory`).
+    pimble_server::memory::tune_allocator();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("start the tokio runtime")?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env().add_directive("pimble=info".parse()?))
@@ -737,6 +747,9 @@ fn pimble_stores_in(dir: &std::path::Path) -> Vec<PathBuf> {
 /// JWT-only deployment has no use for.
 async fn run_server(args: ServerArgs) -> Result<()> {
     use pimble_server::{PimbleServer, ServerConfig};
+
+    // A server runs for days; freed room in the heap goes back.
+    pimble_server::memory::spawn_memory_trimmer(std::time::Duration::from_secs(10));
 
     let socket_addr: std::net::SocketAddr = args.addr.parse().with_context(|| format!("Invalid --addr {}", args.addr))?;
 
