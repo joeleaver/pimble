@@ -70,7 +70,7 @@ fn a_photo_decoded_small_never_takes_its_full_size() {
         }
     }
 
-    // A preview less than half as wide as the photo decodes it at full size,
+    // A preview more than half as wide as the photo decodes it at full size,
     // in its own three bytes a pixel, and never makes a full-size RGBA copy
     // of it as well (48 MB more).
     let full_rgb = full_rgba / 4 * 3;
