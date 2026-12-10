@@ -221,8 +221,13 @@ async fn persist_last_sync(handler: &RpcHandler, store_id: StoreId, last_sync: O
         read_only_roots: existing.read_only_roots,
         comment_roots: existing.comment_roots,
     };
-    if let Err(e) = manager.write_sync_config(store_id, &updated).await {
-        warn!("Could not record last_sync for store {}: {}", store_id, e);
+    let written = manager.write_sync_config(store_id, &updated).await;
+    drop(manager);
+    match written {
+        // Copied inputs change nothing, so this is `None`; should the file
+        // have differed from what the store holds, the change is announced.
+        Ok(at) => handler.notify_access_changed(store_id, at).await,
+        Err(e) => warn!("Could not record last_sync for store {}: {}", store_id, e),
     }
 }
 

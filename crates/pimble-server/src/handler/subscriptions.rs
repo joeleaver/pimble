@@ -254,7 +254,6 @@ impl SubscriptionRegistry {
         }
     }
 
-    /// Remove all subscriptions for a store.
     /// The store was closed: every subscription to it, and to its nodes,
     /// ends, and each subscriber is told ([`Subscribed::until_ended`]).
     pub(super) fn remove_store(&mut self, store_id: StoreId) {

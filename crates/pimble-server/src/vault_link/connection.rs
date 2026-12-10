@@ -145,8 +145,13 @@ pub(super) async fn note_endpoint(handler: &RpcHandler, store_id: StoreId, url: 
     info!("Vault link for store {}: it is served from its owner's computer, through {}", store_id, url);
     config.via_relay = true;
     config.remote.url = url.clone();
-    if let Err(e) = manager.write_sync_config(store_id, &config).await {
-        warn!("Vault link for store {}: could not record where the store is reached: {}", store_id, e);
+    let written = manager.write_sync_config(store_id, &config).await;
+    drop(manager);
+    match written {
+        // Copied inputs change nothing, so this is `None`; should the file
+        // have differed from what the store holds, the change is announced.
+        Ok(at) => handler.notify_access_changed(store_id, at).await,
+        Err(e) => warn!("Vault link for store {}: could not record where the store is reached: {}", store_id, e),
     }
 }
 

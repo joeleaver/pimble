@@ -227,7 +227,10 @@ pub(crate) async fn refresh(handler: &RpcHandler, store_id: StoreId, who: &str) 
     if !local_roots.is_empty() {
         let mut added = false;
         for root in held_as.roots.iter().filter(|root| !local_roots.contains(root)) {
-            match manager.write().await.add_scope_root(store_id, *root).await {
+            // The write lock ends with this statement: subscribers are told
+            // after it, so one slow to read stalls no other caller.
+            let added_root = manager.write().await.add_scope_root(store_id, *root).await;
+            match added_root {
                 Ok(at) => {
                     added = true;
                     handler.notify_access_changed(store_id, at).await;
