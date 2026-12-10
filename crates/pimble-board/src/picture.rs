@@ -485,3 +485,29 @@ fn copy_opaque(dst: &mut Pixmap, src: &Pixmap, x: i64, y: i64) {
         d[di..di + n].copy_from_slice(&s[si..si + n]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Out pixel `(x, y)` of a half-size copy is the mean of the source
+    /// pixels it covers: four inside, two on the last column or row of an
+    /// odd source, and the corner one alone.
+    #[test]
+    fn a_half_size_copy_averages_only_the_pixels_it_covers() {
+        // 3x3, gray: each pixel's value is 10 * (index + 1), opaque.
+        let mut src = Pixmap::new(3, 3).unwrap();
+        for (i, px) in src.data_mut().chunks_exact_mut(4).enumerate() {
+            let v = 10 * (i as u8 + 1);
+            px.copy_from_slice(&[v, v, v, 255]);
+        }
+        let out = halve(&src).unwrap();
+        assert_eq!((out.width(), out.height()), (2, 2));
+        let at = |x: usize, y: usize| out.data()[(y * 2 + x) * 4];
+        assert_eq!(at(0, 0), (10 + 20 + 40 + 50) / 4);
+        assert_eq!(at(1, 0), (30 + 60) / 2, "last column: two pixels");
+        assert_eq!(at(0, 1), (70 + 80) / 2, "last row: two pixels");
+        assert_eq!(at(1, 1), 90, "the corner alone");
+        assert!(out.data().chunks_exact(4).all(|px| px[3] == 255), "opaque throughout");
+    }
+}
