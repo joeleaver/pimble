@@ -35,7 +35,7 @@ pub mod view;
 pub mod conformance;
 mod tree_view;
 
-pub use api::{now, Change, Edited, MovedTo, Pimble, Walked};
+pub use api::{now, Change, Edited, Footprint, MovedTo, Pimble, Walked};
 pub use backend::{Backend, Entries, MaybeSend, MaybeSync, Moved, NodeInit, StoreChange};
 pub use backend::StoreCapabilities;
 pub use error::ApiError;
@@ -46,6 +46,10 @@ pub use references::{LinksHere, RowsHere, ShownIn};
 pub use identity::Me;
 pub use names::label;
 pub use themes::StoreTheme;
+/// The pure state a store's held structure is kept in
+/// (docs/STRUCTURE_INDEX_FRESHNESS.md): entries, judgements and their
+/// freshness, and the bounded cache of documents read whole.
+pub use held::{doc_cache, entries};
 pub use pimble_core::plan;
 
 use pimble_core::{NodeId, PimbleUrl, StoreId};

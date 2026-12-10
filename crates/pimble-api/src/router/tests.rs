@@ -40,10 +40,13 @@ impl Backend for Fake {
     async fn fetch_one(&self, _: StoreId, _: NodeId) -> Result<Node, ApiError> {
         nothing()
     }
-    async fn fetch(&self, _: StoreId, _: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
+    async fn entries(&self, _: StoreId, _: Vec<NodeId>, _: bool) -> Result<Entries, ApiError> {
         nothing()
     }
-    async fn children(&self, _: StoreId, _: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
+    async fn child_entries(&self, _: StoreId, _: NodeId) -> Result<Entries, ApiError> {
+        nothing()
+    }
+    async fn all_entries(&self, _: StoreId) -> Result<Entries, ApiError> {
         nothing()
     }
     async fn sync(&self, _: StoreId, _: Vec<(NodeId, Vec<u8>)>, _: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {
@@ -141,7 +144,6 @@ const ENCRYPTED: StoreCapabilities = StoreCapabilities {
     sync_links: false,
     semantic_search: false,
     index_rebuild: false,
-    local_documents: true,
 };
 
 /// A plain backend (the default) and an encrypted one, with two stores
@@ -249,12 +251,23 @@ fn a_store_whose_owner_is_away_takes_only_what_is_on_screen() {
 
     // Not held anywhere: the placeholder root is an empty folder.
     let root = NodeId(v1.0);
-    let (at, children) = block_on(router.children(v1, root)).unwrap();
-    assert_eq!((at, children.len()), (v1, 0));
     let folder = block_on(router.fetch_one(v1, root)).unwrap();
     assert_eq!((folder.metadata.title.as_str(), folder.access), ("Recipes", StoreAccess::Read));
     assert!(block_on(router.list_deleted(v1)).unwrap().is_empty());
     assert!(block_on(router.fetch_one(v1, NodeId::new())).is_err(), "only the placeholder answers");
+
+    // The same as entries: the placeholder root lists nothing, and named
+    // with others answers as the empty folder alone, to be read, as of
+    // nothing, so whatever its server answers later is newer.
+    let listed = block_on(router.child_entries(v1, root)).expect("an away store's root lists empty");
+    assert_eq!((listed.store, listed.entries.len(), listed.as_of), (v1, 0, pimble_core::EntryVersion::default()));
+    let named = block_on(router.entries(v1, vec![NodeId::new(), root], false)).expect("the placeholder root is an entry");
+    assert_eq!(named.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![root]);
+    let folder = &named.entries[0];
+    assert_eq!((folder.metadata.title.as_str(), folder.node_type.as_str()), ("Recipes", pimble_core::node_types::FOLDER));
+    assert_eq!(folder.judged.map(|j| (j.access, j.as_of)), Some((StoreAccess::Read, pimble_core::EntryVersion::default())));
+    assert!(block_on(router.child_entries(v1, NodeId::new())).is_err(), "only the placeholder root lists empty");
+    assert!(block_on(router.entries(v1, vec![NodeId::new()], false)).is_err(), "only the placeholder root answers");
 
     router.set_away(v1, None);
     block_on(router.create_node(v1, NodeId::new(), NodeInit::default(), Place::Last)).expect("back");

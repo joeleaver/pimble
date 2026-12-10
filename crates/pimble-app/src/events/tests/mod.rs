@@ -110,7 +110,9 @@ fn sync_changed(store_id: StoreId, access: pimble_core::StoreAccess, read_only_r
 
 /// A view of `store_id` as the API would show it.
 fn shown(store_id: StoreId, nodes: Vec<Node>, lists: Vec<(NodeId, Vec<Node>)>, gone: Vec<NodeId>) -> BackendEvent {
-    let lists = lists.into_iter().map(|(parent, children)| pimble_api::Listed { parent, children_store: store_id, children }).collect();
+    let entries = |nodes: Vec<Node>| nodes.iter().map(crate::state::row_entry).collect::<Vec<_>>();
+    let lists = lists.into_iter().map(|(parent, children)| pimble_api::Listed { parent, children_store: store_id, children: entries(children) }).collect();
+    let nodes = entries(nodes);
     BackendEvent::Shown { view: pimble_api::View { store: store_id, nodes, lists, gone } }
 }
 

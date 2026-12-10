@@ -24,6 +24,7 @@ mod access;
 mod editing;
 mod ended;
 mod entries;
+mod judgement;
 use pimble_host::disk::testfs as tfs;
 use common::*;
 

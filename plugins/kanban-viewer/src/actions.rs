@@ -47,14 +47,14 @@ impl Kanban {
         let forest = self.api.metanode_source(self.metanode).await.map_err(|e| e.sentence())?;
         // The tops that are kanbans are lanes: a kanban itself, or a
         // mount of one (read from its source).
-        let tops: Vec<(Addr, pimble_plugin_sdk::pimble_core::Node)> = forest.tops().map(|t| (t.addr, t.node.clone())).collect();
+        let tops: Vec<(Addr, pimble_plugin_sdk::pimble_core::NodeEntry)> = forest.tops().map(|t| (t.addr, t.node.clone())).collect();
         let mut lanes: Vec<(Addr, Forest)> = Vec::new();
         for (top, node) in tops {
-            let source = if is_kanban(&node) {
+            let source = if is_kanban(&node.metadata) {
                 Some(top)
             } else if let Some(m) = node.mount_ref() {
                 let source = Addr::new(m.source_store, m.source_node);
-                self.api.node(source).await.ok().filter(is_kanban).map(|_| source)
+                self.api.node(source).await.ok().filter(|n| is_kanban(&n.metadata)).map(|_| source)
             } else {
                 None
             };
@@ -64,7 +64,7 @@ impl Kanban {
                 Err(e) => self.status.set(e.sentence()),
             }
         }
-        let board = board_of(&forest, &lanes, display_label);
+        let board = board_of(&forest, &lanes, entry_label);
         let mut forests = vec![forest];
         forests.extend(lanes.into_iter().map(|(_, lane)| lane));
         Ok((board, forests))
@@ -78,7 +78,7 @@ impl Kanban {
         let gone = || "This column is not in a kanban any more.".to_string();
         let kanban = Addr::new(self.metanode.store, column.parent_id.ok_or_else(gone)?);
         let forest = self.api.metanode_source(kanban).await.map_err(|e| e.sentence())?;
-        let board = column_board(board_of(&forest, &[], display_label), self.metanode).ok_or_else(gone)?;
+        let board = column_board(board_of(&forest, &[], entry_label), self.metanode).ok_or_else(gone)?;
         Ok((board, vec![forest]))
     }
 

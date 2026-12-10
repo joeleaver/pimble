@@ -181,6 +181,28 @@ impl Router {
     }
 }
 
+/// Hits of one match from several answers (each in the match's order),
+/// put in the order one server holding every store would have answered
+/// them: by the key each server sorted by, then title and id as
+/// `pimble_crdt::matching::rank` breaks ties, each node once, cut to the
+/// source's limit.
+pub(crate) fn merge_hits(hits: &mut Vec<MatchHit>, source: &pimble_core::metanode::Source) {
+    let Query::Match { descending, .. } = &source.query else { return };
+    let title = |hit: &MatchHit| hit.entry.metadata.title.trim().to_lowercase();
+    hits.sort_by(|a, b| compare((&a.key, &title(a), a.entry.id), (&b.key, &title(b), b.entry.id), *descending));
+    hits.dedup_by_key(|hit| (hit.store_id, hit.entry.id));
+    hits.truncate(source.limit());
+}
+
+/// An answer of entries made here for a store that cannot be reached: of no
+/// epoch and as of nothing (`EntryVersion::default`), so any answer its
+/// server gives later is newer than it; each entry judged to be read, as of
+/// nothing too.
+fn placeholder_entries(store: StoreId, entries: Vec<pimble_core::NodeEntry>) -> Entries {
+    let as_of = pimble_core::EntryVersion::default();
+    Entries { store, epoch: as_of.epoch, as_of, entries }
+}
+
 /// What the placeholder root of a store that cannot be reached answers as:
 /// an empty folder named after the store, to be read.
 fn empty_folder(node_id: NodeId, title: &str) -> Node {
@@ -257,29 +279,28 @@ impl Backend for Router {
         }
     }
 
-    async fn fetch(&self, store: StoreId, nodes: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
-        let got = self.of(store).fetch(store, nodes).await?;
-        Ok(got.into_iter().map(|n| self.while_away(store, n)).collect())
-    }
-
-    async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
-        match self.of(store).children(store, node).await {
-            Ok((at, nodes)) => Ok((at, nodes.into_iter().map(|n| self.while_away(at, n)).collect())),
-            // A store never opened here, whose owner is away: its placeholder
-            // root is an empty folder, and nothing has gone wrong.
-            Err(e) if !e.is_refusal() && self.away_root(store, node).is_some() => Ok((store, Vec::new())),
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
+        match self.of(store).entries(store, nodes.clone(), include_deleted).await {
+            Ok(got) => Ok(self.entries_while_away(got)),
+            // A store never opened here, whose owner is away: of the nodes
+            // named, its placeholder root answers, an empty folder, as
+            // `fetch_one` answers it; nothing else of it is known here.
+            Err(e) if !e.is_refusal() => match self.route(store).away.filter(|row| nodes.contains(&row.root_node_id)) {
+                Some(row) => Ok(placeholder_entries(store, vec![empty_folder(row.root_node_id, &row.name).entry()])),
+                None => Err(e),
+            },
             Err(e) => Err(e),
         }
     }
 
-    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
-        let got = self.of(store).entries(store, nodes, include_deleted).await?;
-        Ok(self.entries_while_away(got))
-    }
-
     async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
-        let got = self.of(store).child_entries(store, node).await?;
-        Ok(self.entries_while_away(got))
+        match self.of(store).child_entries(store, node).await {
+            Ok(got) => Ok(self.entries_while_away(got)),
+            // The placeholder root of a store never opened here, whose owner
+            // is away, is an empty folder, and nothing has gone wrong.
+            Err(e) if !e.is_refusal() && self.away_root(store, node).is_some() => Ok(placeholder_entries(store, Vec::new())),
+            Err(e) => Err(e),
+        }
     }
 
     async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
@@ -309,11 +330,7 @@ impl Backend for Router {
             answer.scanned.extend(got.scanned);
         }
         if merging {
-            let Query::Match { descending, .. } = &request.source.query else { return Ok(answer) };
-            let title = |hit: &MatchHit| hit.entry.metadata.title.trim().to_lowercase();
-            answer.hits.sort_by(|a, b| compare((&a.key, &title(a), a.entry.id), (&b.key, &title(b), b.entry.id), *descending));
-            answer.hits.dedup_by_key(|hit| (hit.store_id, hit.entry.id));
-            answer.hits.truncate(request.source.limit());
+            merge_hits(&mut answer.hits, &request.source);
         }
         for hit in &mut answer.hits {
             if let Some(judged) = hit.entry.judged.as_mut().filter(|_| self.is_away(hit.store_id)) {

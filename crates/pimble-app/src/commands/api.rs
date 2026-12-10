@@ -233,7 +233,7 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             use crate::properties::{Mention, References, RowsMention};
             let addr = Addr::new(store_id, node_id);
             let mut references = References::default();
-            let mention = |addr: Addr, node: &pimble_core::Node| Mention { store_id: addr.store, node_id: addr.node, label: crate::state::display_label_from_node(node) };
+            let mention = |addr: Addr, node: &pimble_core::NodeEntry| Mention { store_id: addr.store, node_id: addr.node, label: crate::state::entry_label(node) };
             match api.shown_in(addr).await {
                 Ok(found) => references.shown_in = found.iter().map(|s| mention(s.metanode, &s.node)).collect(),
                 Err(e) => references.not_known.push(error_message(&e)),

@@ -13,8 +13,15 @@ pub struct ListEntriesRequest {
     pub node_id: NodeId,
 }
 
+/// The most nodes one `getEntries` request may name. The server refuses
+/// more with a sentence saying so; one answer is one state of the store
+/// (its `as_of`), so a longer list is not split into several answers
+/// behind the caller's back: a caller with more asks `allEntries`, or asks
+/// in parts and treats each answer as its own state.
+pub const MAX_GET_ENTRIES: usize = 10_000;
+
 /// `getEntries`: the named nodes the caller may read; a tombstone only with
-/// `include_deleted`.
+/// `include_deleted`. At most [`MAX_GET_ENTRIES`] of them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GetEntriesRequest {
     pub store_id: StoreId,

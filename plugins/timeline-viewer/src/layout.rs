@@ -4,10 +4,20 @@
 
 use std::collections::HashMap;
 
-use pimble_plugin_sdk::pimble_core::Node;
+use pimble_plugin_sdk::pimble_core::{NodeEntry, StoreAccess};
 use pimble_plugin_sdk::prelude::{Addr, ForestEntry};
 
-use crate::calendar::{Calendar, Date, Moment, Precision, Said};
+use crate::calendar::{Calendar, Moment, Precision, Said};
+
+mod axis;
+mod drag;
+mod rows;
+mod zoom;
+
+pub use axis::{ticks, Tick};
+pub use drag::{drag, Dragged, Grip};
+pub use rows::{label_px, pack};
+pub use zoom::{precision_at, View, MAX_SCALE, MIN_SCALE};
 
 /// The fields a timeline reads by default (docs/TIMELINE_CONTRACT.md
 /// decision 5): its start, then `date` when it has no start, and its end.
@@ -96,7 +106,7 @@ pub struct Placed {
     pub unread: Vec<Unread>,
 }
 
-fn field(node: &Node, name: &str) -> Option<String> {
+fn field(node: &NodeEntry, name: &str) -> Option<String> {
     node.metadata.fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
@@ -195,9 +205,9 @@ fn parts(cal: &Calendar, start: Option<(&str, &str, Said)>, end: Option<(&str, &
 /// The nodes of a forest on the line, read from `fields` in the first of
 /// `cals` (the timeline's own calendar, then any others it shows) that reads
 /// them, in the forest's order.
-pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label: impl Fn(&Node) -> String) -> Placed {
+pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label: impl Fn(&NodeEntry) -> String) -> Placed {
     // Whether a node has a moment field at all.
-    let dated = |node: &Node| [&fields.start, &fields.date, &fields.end].iter().any(|f| field(node, f).is_some());
+    let dated = |node: &NodeEntry| [&fields.start, &fields.date, &fields.end].iter().any(|f| field(node, f).is_some());
     let by_addr: HashMap<Addr, &ForestEntry> = entries.iter().map(|e| (e.addr, e)).collect();
     // A top with no moment of its own whose subtree has one is a lane.
     fn top_in(by_addr: &HashMap<Addr, &ForestEntry>, e: &ForestEntry) -> Addr {
@@ -274,7 +284,7 @@ pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label
             end: p.end,
             when,
             lane,
-            writable: e.node.access.allows_write(),
+            writable: e.node.access_or(StoreAccess::Read).allows_write(),
             from: p.from,
             to: p.to,
             cal: ci,
@@ -284,320 +294,6 @@ pub fn place(cals: &[&Calendar], fields: &Fields, entries: &[ForestEntry], label
         });
     }
     placed
-}
-
-/// What part of an item a drag holds: all of it, or an end of its span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Grip {
-    Move,
-    Start,
-    End,
-}
-
-/// An item as a drag leaves it: where it is drawn while dragging, and the
-/// fields written when it is let go.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Dragged {
-    pub start: i64,
-    pub end: Option<i64>,
-    pub when: String,
-    /// `(field, value)`, in the calendar's writing, each to the precision it
-    /// was typed with.
-    pub writes: Vec<(String, String)>,
-}
-
-/// `item` with what `grip` holds moved by `dt` seconds (docs/TIMELINE_CONTRACT.md
-/// wave 3), in `cal`, the calendar it reads in. Every moment keeps its
-/// precision and lands on the start of its unit nearest where it was
-/// dragged: a year moves by years, a day by days; "c." stays, and two
-/// moments in one field are written back into it. Moving a span moves both
-/// ends by what its start moved, so it keeps its length. An end of a
-/// one-moment span (a month, a year) splits it into a start and an `end`,
-/// each the unit it was. A point has no ends to drag. `Err` with a sentence
-/// when it would end before it starts, or for a rough date.
-pub fn drag(cal: &Calendar, fields: &Fields, item: &Item, grip: Grip, dt: i64) -> Result<Dragged, String> {
-    if item.rough {
-        return Err(format!("\u{201c}{}\u{201d} is a rough date: change it in its field to move it.", item.when));
-    }
-    let shift = |m: Moment, dt: i64| Moment { at: cal.round(m.at.saturating_add(dt), m.precision), precision: m.precision };
-    // A one-moment span's ends: its moment, a start and an end.
-    let (from, to) = match (&item.to, grip) {
-        (None, Grip::Start | Grip::End) if item.end.is_some() => {
-            let start_field = if item.from.field == fields.end { fields.start.clone() } else { item.from.field.clone() };
-            (Source { field: start_field, ..item.from.clone() }, Some(Source { field: fields.end.clone(), ..item.from.clone() }))
-        }
-        _ => (item.from.clone(), item.to.clone()),
-    };
-    let (f, t) = match grip {
-        Grip::Move => {
-            let f = shift(from.moment, dt);
-            let moved = f.at - from.moment.at;
-            (f, to.as_ref().map(|t| shift(t.moment, moved)))
-        }
-        Grip::Start if to.is_some() => (shift(from.moment, dt), to.as_ref().map(|t| t.moment)),
-        Grip::End if to.is_some() => (from.moment, to.as_ref().map(|t| shift(t.moment, dt))),
-        Grip::Start | Grip::End => (from.moment, None),
-    };
-    let from = Source { moment: f, ..from };
-    let to = to.zip(t).map(|(to, t)| Source { moment: t, ..to });
-    let (start, end) = extent(cal, (from.moment, from.about), to.as_ref().map(|t| (t.moment, t.about))).ok_or_else(|| "It would end before it starts.".to_string())?;
-    let when = when_of(cal, &from, to.as_ref(), item.joined);
-    let writes = match &to {
-        Some(_) if item.joined => vec![(from.field.clone(), when.clone())],
-        Some(to) => vec![(from.field.clone(), cal.write_about(from.moment, from.about)), (to.field.clone(), cal.write_about(to.moment, to.about))],
-        None => vec![(from.field.clone(), cal.write_about(from.moment, from.about))],
-    };
-    Ok(Dragged { start, end, when, writes })
-}
-
-/// How closely a moment made by a double-click on the line is given at
-/// `scale` (pixels a second): to the minute when a day is wide, to the day
-/// when a day is a few pixels, else to the month or the year.
-pub fn precision_at(cal: &Calendar, scale: f64) -> Precision {
-    let day = cal.seconds_in_day() as f64 * scale;
-    if day >= 600.0 {
-        Precision::Minute
-    } else if day >= 6.0 {
-        Precision::Day
-    } else if day * 30.0 >= 24.0 {
-        Precision::Month
-    } else {
-        Precision::Year
-    }
-}
-
-/// What part of the line shows: the moment at the left edge and how many
-/// pixels a second is.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct View {
-    pub start: i64,
-    pub scale: f64,
-}
-
-/// The closest and farthest a timeline zooms: a second across 2000 px, and
-/// 30 billion years across 1000.
-pub const MAX_SCALE: f64 = 2000.0;
-pub const MIN_SCALE: f64 = 1000.0 / (30.0e9 * 365.25 * 86_400.0);
-
-impl View {
-    /// Where `at` is, in pixels from the left edge.
-    pub fn x(&self, at: i64) -> f64 {
-        (at as i128 - self.start as i128) as f64 * self.scale
-    }
-
-    /// The moment at `x` pixels from the left edge.
-    pub fn at(&self, x: f64) -> i64 {
-        self.start.saturating_add((x / self.scale) as i64)
-    }
-
-    /// The view zoomed by `factor` around `x` pixels from the left edge.
-    pub fn zoomed(&self, factor: f64, x: f64) -> View {
-        let scale = (self.scale * factor).clamp(MIN_SCALE, MAX_SCALE);
-        let pinned = self.at(x);
-        View { start: pinned.saturating_sub((x / scale) as i64), scale }
-    }
-
-    /// The view moved by `dx` pixels (positive: later).
-    pub fn panned(&self, dx: f64) -> View {
-        View { start: self.start.saturating_add((dx / self.scale) as i64), ..*self }
-    }
-
-    /// A view showing `from..to` across `width` pixels: a margin on the
-    /// left, and room on the right for the labels after the last moment.
-    pub fn fit(from: i64, to: i64, width: f64) -> View {
-        let (left, right) = (40.0, 220.0_f64.min(width * 0.4));
-        let usable = (width - left - right).max(60.0);
-        let span = (to as i128 - from as i128).max(3600) as f64;
-        let scale = (usable / span).clamp(MIN_SCALE, MAX_SCALE);
-        View { start: (from as i128 - (left / scale) as i128) as i64, scale }
-    }
-}
-
-/// How wide a label is drawn, roughly, in pixels: enough to pack rows by.
-pub fn label_px(label: &str) -> f64 {
-    16.0 + 7.2 * label.chars().count() as f64
-}
-
-/// Each item's row within its lane, packed first-fit in order of start so no
-/// two overlap at `view` (a point or a narrow bar takes its label's width),
-/// and how many rows each lane (`None`: the items in no lane) needs.
-pub fn pack(items: &[Item], view: View) -> (HashMap<Addr, usize>, HashMap<Option<Addr>, usize>) {
-    let mut order: Vec<&Item> = items.iter().collect();
-    order.sort_by_key(|i| i.start);
-    let mut ends: HashMap<Option<Addr>, Vec<f64>> = HashMap::new();
-    let mut rows = HashMap::new();
-    for item in order {
-        let x0 = view.x(item.start);
-        let bar = item.end.map_or(0.0, |e| view.x(e) - x0);
-        let x1 = x0 + bar.max(label_px(&item.label) + 12.0);
-        let lane = ends.entry(item.lane).or_default();
-        let row = match lane.iter().position(|end| *end + 6.0 <= x0) {
-            Some(r) => r,
-            None => {
-                lane.push(f64::NEG_INFINITY);
-                lane.len() - 1
-            }
-        };
-        lane[row] = x1;
-        rows.insert(item.addr, row);
-    }
-    let counts = ends.into_iter().map(|(lane, rows)| (lane, rows.len())).collect();
-    (rows, counts)
-}
-
-/// A step of the axis.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Unit {
-    Seconds(i64),
-    Days(i64),
-    Months(i64),
-    Years(i64),
-}
-
-/// A tick of the axis: where, and what it says.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tick {
-    pub at: i64,
-    pub label: String,
-}
-
-/// The closest two ticks are drawn.
-pub const TICK_PX: f64 = 84.0;
-const MAX_TICKS: usize = 400;
-
-/// The steps a calendar's axis may take, smallest first, each with roughly
-/// how many seconds it is.
-fn units(cal: &Calendar) -> Vec<(Unit, f64)> {
-    let (sm, sh, sd) = (cal.day.seconds_in_minute(), cal.day.seconds_in_hour(), cal.seconds_in_day());
-    let mut out: Vec<(Unit, f64)> = Vec::new();
-    for s in [1, 5, 15, 30] {
-        out.push((Unit::Seconds(s), s as f64));
-    }
-    for m in [1, 5, 15, 30] {
-        out.push((Unit::Seconds(m * sm), (m * sm) as f64));
-    }
-    for h in [1, 3, 6, 12] {
-        if h < i64::from(cal.day.hours) {
-            out.push((Unit::Seconds(h * sh), (h * sh) as f64));
-        }
-    }
-    for d in [1, 2, 7, 14] {
-        out.push((Unit::Days(d), (d * sd) as f64));
-    }
-    let year = (0..400).map(|y| cal.year_days(y)).sum::<i64>() as f64 / 400.0 * sd as f64;
-    let months = cal.year.iter().enumerate().filter(|(i, _)| cal.is_month(*i)).count().max(1);
-    if months > 1 {
-        for m in [1, 3, 6] {
-            if (m as usize) < months {
-                out.push((Unit::Months(m), year / months as f64 * m as f64));
-            }
-        }
-    }
-    let mut n: i64 = 1;
-    while n <= 10_000_000_000 {
-        for k in [1, 2, 5] {
-            out.push((Unit::Years(n * k), year * (n * k) as f64));
-        }
-        n *= 10;
-    }
-    out
-}
-
-/// The axis at `view` across `width` pixels: its ticks, and above them the
-/// larger units they fall in (the month and year over days, the day over
-/// hours), each at its start, the first one pinned to the left edge.
-pub fn ticks(cal: &Calendar, view: View, width: f64) -> (Vec<Tick>, Vec<Tick>) {
-    let (from, to) = (view.start, view.at(width));
-    let unit = units(cal).into_iter().find(|(_, secs)| secs * view.scale >= TICK_PX).map(|(u, _)| u).unwrap_or(Unit::Years(10_000_000_000));
-    let sd = cal.seconds_in_day();
-    let mut ticks: Vec<Tick> = Vec::new();
-    let mut context: Vec<Tick> = Vec::new();
-    let push = |v: &mut Vec<Tick>, at: i64, label: String| {
-        if at >= from - sd && at <= to && v.len() < MAX_TICKS {
-            v.push(Tick { at, label });
-        }
-    };
-    let first = cal.date_of(from);
-    match unit {
-        Unit::Seconds(step) => {
-            let mut day = cal.moment_of(Date { second: 0, ..first });
-            let with_seconds = step < cal.day.seconds_in_minute();
-            while day <= to && ticks.len() < MAX_TICKS {
-                let date = cal.date_of(day);
-                push(&mut context, day.max(from), cal.day_label(date));
-                // From the last step before the view, not from midnight.
-                let mut s = ((from - day).max(0) / step - 1).max(0) * step;
-                while s < sd && day + s <= to {
-                    push(&mut ticks, day + s, cal.time_label(s, with_seconds));
-                    s += step;
-                }
-                day += sd;
-            }
-        }
-        Unit::Days(step) => {
-            let first_day = (from - cal.epoch).div_euclid(sd);
-            let mut d = first_day - first_day.rem_euclid(step);
-            let mut month_seen: Option<(i64, usize)> = None;
-            while cal.epoch + d * sd <= to && ticks.len() < MAX_TICKS {
-                let at = cal.epoch + d * sd;
-                let date = cal.date_of(at);
-                if month_seen != Some((date.year, date.entry)) {
-                    month_seen = Some((date.year, date.entry));
-                    let start = cal.moment_of(Date { day: 1, second: 0, ..date });
-                    push(&mut context, start.max(from), format!("{} {}", cal.entry_label(date.entry), cal.year_label(date.year)));
-                }
-                let label = if cal.is_month(date.entry) { format!("{} {}", cal.entry_label(date.entry), date.day) } else { cal.entry_label(date.entry) };
-                push(&mut ticks, at, label);
-                d += step;
-            }
-        }
-        Unit::Months(step) => {
-            let mut year = first.year;
-            while cal.year_start(year) <= to && ticks.len() < MAX_TICKS {
-                push(&mut context, cal.year_start(year).max(from), cal.year_label(year));
-                let mut ordinal = 0;
-                for entry in 0..cal.year.len() {
-                    if !cal.is_month(entry) {
-                        continue;
-                    }
-                    if ordinal % step == 0 {
-                        push(&mut ticks, cal.moment_of(Date { year, entry, day: 1, second: 0 }), cal.entry_label(entry));
-                    }
-                    ordinal += 1;
-                }
-                year += 1;
-            }
-        }
-        Unit::Years(step) => {
-            let (y_from, y_to) = (first.year, cal.date_of(to).year);
-            for era in &cal.eras {
-                let lo = era.from.map_or(y_from, |f| f.max(y_from));
-                let hi = era.to.map_or(y_to, |t| t.min(y_to));
-                if lo > hi {
-                    continue;
-                }
-                // The year an era would number 0, so ticks fall on round numbers in it.
-                let zero = match era.counts {
-                    crate::calendar::Counts::Up => era.from.unwrap_or(0) - 1,
-                    crate::calendar::Counts::Down => era.to.unwrap_or(0) + 1,
-                };
-                // An era's first year is marked too (AD 1 after the BC
-                // centuries), when it falls between round numbers.
-                if let (crate::calendar::Counts::Up, Some(f)) = (era.counts, era.from) {
-                    if step > 1 && f >= lo && f <= hi && (f - zero).rem_euclid(step) != 0 {
-                        push(&mut ticks, cal.year_start(f), cal.year_label(f));
-                    }
-                }
-                let mut y = lo + (zero - lo).rem_euclid(step);
-                while y <= hi && ticks.len() < MAX_TICKS {
-                    push(&mut ticks, cal.year_start(y), cal.year_label(y));
-                    y += step;
-                }
-            }
-            ticks.sort_by_key(|t| t.at);
-        }
-    }
-    (ticks, context)
 }
 
 #[cfg(test)]
@@ -685,10 +381,10 @@ mod tests {
 
     /// The one item `fields` put on the line.
     fn placed(fields: &[(&str, &str)]) -> Item {
-        use pimble_plugin_sdk::pimble_core::{NodeId, StoreId};
+        use pimble_plugin_sdk::pimble_core::{Node, NodeId, StoreId};
         let mut node = Node::new("document");
         node.metadata.fields = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let entry = ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node, parent: None, children: vec![], depth: 1, found: false };
+        let entry = ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node: node.entry(), parent: None, children: vec![], child_count: 0, depth: 1, found: false };
         let p = place(&[&g()], &Fields::default(), &[entry], |n| n.metadata.title.clone());
         assert!(p.unread.is_empty(), "{:?}", p.unread);
         p.items.into_iter().next().unwrap()
@@ -758,7 +454,7 @@ mod tests {
 
     #[test]
     fn a_date_that_does_not_read_in_the_timelines_calendar_reads_in_another_it_shows() {
-        use pimble_plugin_sdk::pimble_core::{NodeId, StoreId};
+        use pimble_plugin_sdk::pimble_core::{Node, NodeId, StoreId};
         let colony: Calendar = serde_json::from_value(serde_json::json!({
             "name": "Kepler", "day": { "hours": 26, "minutes": 60, "seconds": 60 },
             "year": [{ "month": "Day", "days": 412 }], "epoch": 63_000_000_000_i64,
@@ -769,7 +465,7 @@ mod tests {
             let mut node = Node::new("document");
             node.metadata.title = date.into();
             node.metadata.fields = vec![("date".into(), date.into())];
-            ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node, parent: None, children: vec![], depth: 1, found: false }
+            ForestEntry { addr: Addr::new(StoreId::new(), NodeId::new()), node: node.entry(), parent: None, children: vec![], child_count: 0, depth: 1, found: false }
         };
         let entries = [entry("Oct 14 1066"), entry("Day 214, 3088 AF"), entry("Stardate 41153")];
         let p = place(&[&g(), &colony], &Fields::default(), &entries, |n| n.metadata.title.clone());

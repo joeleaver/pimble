@@ -492,12 +492,17 @@ pub(crate) struct HeldStore {
   exactly as today. A client takes an entry for a node it holds, and for any node once the
   store is `complete` (a new node is heard of this way, as today).
 - **The document cache** holds documents that a caller read whole (`Pimble::doc`, `edit`,
-  `refresh`, a theme node, a sheet for references): at most 64 documents per `Pimble`,
-  least recently used first out, kept current by the subscription's bytes while held,
+  `refresh`, a theme node, a sheet for references): at most 64 documents per held store
+  (the cache is `HeldStore::docs`, as above; built so in wave 5 U3), least recently used
+  first out, kept current by the subscription's bytes while held,
   and reconciled on resubscribe (below), exactly as held documents are today. 64 is a
   starting value measured in wave 5 (section 9), not a decision for Joe: it bounds MCP
   agents that edit many notes in a row and is far below a store. A document is never kept
-  because a listing named it.
+  because a listing named it. An update heard for a document while it is being fetched
+  into the cache (the server may have read it before that change) is kept for the fetch
+  and merged into the fetched copy before it is cached (`held::fetching`, wave 5 U4); a
+  fetch that spanned a lost subscription answers its copy without caching it, since
+  nothing heard what changed in the gap.
 
 - **Freshness** has its own document, `docs/STRUCTURE_INDEX_FRESHNESS.md`, part of this
   contract: the seven rules, resubscribing, `Rejudge`, and each case walked through. In
@@ -525,7 +530,7 @@ All additive except where marked. Listed again in `docs/API_CONTRACT.md` section
 | `pimble_api::Backend` | gains `entries`, `child_entries`, `all_entries`, `match_nodes`; `children` and `fetch` (whole documents per row) are removed from the trait in wave 5 |
 | `Pimble::children`, `listing`, `walk` | answer `NodeEntry` (`Walked.node` becomes `Walked.entry`) |
 | `Pimble::node`, `doc` | unchanged: one node, whole |
-| plugin ABI | `Call::Children`/`Fetch` replies carry entries; `ABI_VERSION` 7 → 8; the library plugins (`plugins/`) rebuilt and re-signed in the same release; a plugin built for 7 is refused at load with the existing sentence (docs/PLUGINS_CONTRACT.md) |
+| plugin ABI | `ApiCall::Children`/`Fetch` replaced by `Entries`, `ChildEntries`, `AllEntries` and `MatchNodes`, and changes carry `entry` and `at`; `ABI_VERSION` 7 → 8; the library plugins (`plugins/`) rebuilt and re-signed in the same release; a plugin built for 7 is refused at load with the existing sentence (docs/PLUGINS_CONTRACT.md, "ABI 8") |
 | `StoreCapabilities::local_documents` | no real backend sets it (`backend.rs:115,129`; the plugin ABI's capabilities never carry it, `pimble-plugin-abi/src/api.rs:278,306,316`); only the router's test double `ENCRYPTED` (`router.rs:561`) sets it, to test the router. Wave 5 removes the flag, the `passes_through` branches (`api/subscriptions.rs:132`, `view.rs:144,198,237`, `metanode.rs:308`), the ABI's mentions of it, and that field of the test double, whose routing tests stay |
 
 **Old clients.** A client uses a server of its own version or newer
@@ -687,6 +692,54 @@ dependents, and wave 2 the gate in section 5.
    plugin host follow; ABI 8 and the library plugins rebuilt. The measurements in
    section 10. Assumes the shared MCP host (docs/MCP_CONTRACT.md, "One MCP for every
    agent") has landed, as Part 3 of the study orders.
+   *Built in wave 5 (branch `structure-index/wave5`), with what differs from or adds to
+   the text above:*
+   - Judgement inputs: `create_replica_from`, the vault link's `link_hosted_store` (a
+     store linked, and roots added again) and `cloudRelayStore` with its stop take a `seq`
+     too.
+   - Attachments are counted per node from a reverse index the structure index keeps
+     (`Tree::attachment_count`), not over the whole store per answer; `getNode` and
+     `getChildren` use it as well.
+   - Caps: `getEntries` names at most `MAX_GET_ENTRIES` nodes and `matchNodes` at most
+     `MAX_MATCH_STORES` places; more is refused with a sentence, and `Forest::find` splits
+     its places into requests of that size and merges the hits.
+   - `Router::entries` and `child_entries` answer an away store's placeholder root as
+     `children` did.
+   - `Forest::find` asks the server (`matchNodes`); the client's scan stays only as the
+     test oracle.
+   - `pimble_api::entries` (`EntryState`) and `pimble_api::doc_cache` (`DocCache`) are the
+     pure held state, I/O-free and tested on their own. Choices made there, beyond
+     `STRUCTURE_INDEX_FRESHNESS.md`: the document cache is per held store (64 each, not 64
+     per `Pimble`); sessions and `asked_at` come from one process-wide counter
+     (`next_ask`), and a session begins at the subscription's ack; floors belong to a
+     session and are cleared when a new one begins; `SharesEnded` raises the store's floor
+     as `AccessChanged` does; a moved or new subtree inherits its parent's access, stamped
+     at the change, only from a parent whose judgement is current and only for nodes whose
+     judgement was current before the change (or a new node, which holds no
+     attachments), the rest keeping their floor and being asked; a `NodeMoved` without an
+     `at` drops the subtree's judgements, to be asked again.
+   - A resubscribe refreshes the entries (`allEntries` for a complete store, else the
+     held ids with tombstones) and reconciles the cached documents by sync.
+     `AccessChanged` reaches callers as `Change::AccessChanged`.
+   - A change heard while a document is being fetched into the cache is kept and merged
+     into the fetched copy before it is cached (`held::fetching`); a fetch that spanned a
+     lost subscription is answered but not cached.
+   - `pimble_api::Backend` loses `children` and `fetch`; `entries`, `child_entries`,
+     `all_entries` and `match_nodes` are required. `StoreCapabilities::local_documents`
+     and the `passes_through` branches are gone.
+   - Plugin ABI 8: `ApiCall::Entries`, `ChildEntries`, `AllEntries` and `MatchNodes`
+     (answered by `ApiReply::Entries` and `ApiReply::Matched`) replace `Fetch` and
+     `Children`, each judged by the plugin's approval; `ChangeWire` carries `entry` and
+     `at`. A plugin built for ABI 7 is refused with the usual sentence. Viewers count a
+     card's subtasks with `ForestEntry::child_count`; `pimble_crdt::entry_of_node` and the
+     SDK's `entry_label` are shared.
+   - Files split by responsibility on the way: `pimble-mcp`'s `sheet_tools/`, the
+     timeline viewer's `timeline/` and `layout/`.
+   - Measured (section 10, `docs/EFFICIENCY_STUDY.md` "Step 1, measured"): `listEntries`,
+     the client's heap and the MCP's whole-store walk meet their targets. Open time and
+     the refresh of a content merge miss theirs, because an entry's `text_tags` and
+     `first_line` each read the note's whole text. Index bytes miss too (0.88 MB for
+     Personal against 0.5 MB), not yet broken down by part.
 6. **Docs.** CLAUDE.md (the `pimble-crdt` row, "Search index" neighbor paragraph, the
    collaboration-shape notes that name the row cache) and `docs/NODE_DOCUMENT_CONTRACT.md`
    section 2 say the index exists and is derived; `docs/EFFICIENCY_STUDY.md` gets the

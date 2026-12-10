@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use pimble_api::names::{label, stop_sentence, store_tops};
 use pimble_api::{Addr, Pimble as Api};
-use pimble_core::{LinkResolution, Node, PimbleUrl, Store, StoreAccess, StoreKind, SyncState};
+use pimble_core::{LinkResolution, NodeEntry, PimbleUrl, Store, StoreAccess, StoreKind, SyncState};
 use pimble_core::internal::{hidden, InternalKind};
 use pimble_crdt::{CrdtError, NodeDoc};
 use rmcp::handler::server::wrapper::Parameters;
@@ -173,8 +173,8 @@ impl Pimble {
         for store in &searched {
             // The tops themselves are the store's rows, not names to find.
             let Ok(walked) = self.api.walk(store).await else { continue };
-            for w in walked.into_iter().filter(|w| w.parent.is_some() && !hidden(&w.node.node_type, &shown)) {
-                let lower = label(&w.node).to_lowercase();
+            for w in walked.into_iter().filter(|w| w.parent.is_some() && !hidden(&w.entry.node_type, &shown)) {
+                let lower = label(&w.entry).to_lowercase();
                 let rank = if lower == wanted {
                     Some(0)
                 } else if lower.starts_with(&wanted) {
@@ -532,7 +532,7 @@ fn internal_kinds(named: Option<&[String]>) -> Result<Vec<InternalKind>, String>
 }
 
 /// The children of `at` this listing shows.
-async fn shown_children(api: &Api, at: Addr, shown: &[InternalKind]) -> Result<Vec<(Addr, Node)>, String> {
+async fn shown_children(api: &Api, at: Addr, shown: &[InternalKind]) -> Result<Vec<(Addr, NodeEntry)>, String> {
     Ok(api.children(at).await?.into_iter().filter(|(_, node)| !hidden(&node.node_type, shown)).collect())
 }
 
@@ -542,7 +542,7 @@ async fn shown_children(api: &Api, at: Addr, shown: &[InternalKind]) -> Result<V
 /// the lines under it.
 fn outline<'a>(
     api: &'a Api,
-    children: Vec<(Addr, Node)>,
+    children: Vec<(Addr, NodeEntry)>,
     depth: u32,
     indent: usize,
     shown: &'a [InternalKind],
@@ -553,13 +553,15 @@ fn outline<'a>(
         for (addr, node) in children {
             let is_mount = node.node_type == "mount";
             // A mount's children are its source's: not counted on its line,
-            // read only when the outline goes under it.
-            let under = if !node.children.is_empty() || (is_mount && depth > 1) {
+            // read only when the outline goes under it. A node whose stored
+            // list names nothing has no children; one that names some is
+            // listed (only its live ones count).
+            let under = if !node.stored_children.is_empty() || (is_mount && depth > 1) {
                 shown_children(api, addr, shown).await?
             } else {
                 Vec::new()
             };
-            let count = if node.children.is_empty() { 0 } else { under.len() };
+            let count = if node.stored_children.is_empty() { 0 } else { under.len() };
             let mount = if is_mount { ", a mount" } else { "" };
             let counted = match count {
                 0 => String::new(),

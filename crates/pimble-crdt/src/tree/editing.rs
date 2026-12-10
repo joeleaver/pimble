@@ -104,12 +104,21 @@ impl Tree {
         }
         let mut out: Vec<(String, NodeId)> = self
             .index
-            .iter()
-            .filter(|(_, entry)| entry.attached_to() == Some(host) && entry.is_live())
-            .map(|(&id, entry)| (entry.fields.as_ref().map(|f| f.created_at.clone()).unwrap_or_default(), id))
+            .attached_to(host)
+            .filter(|(_, entry)| entry.is_live())
+            .map(|(id, entry)| (entry.fields.as_ref().map(|f| f.created_at.clone()).unwrap_or_default(), id))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_string().cmp(&b.1.to_string())));
         out.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// How many live attachments `host` has: none when it is not a node.
+    /// Reads only the documents attached to it.
+    pub fn attachment_count(&self, host: NodeId) -> usize {
+        if !self.has_node(host) {
+            return 0;
+        }
+        self.index.attached_to(host).filter(|(_, entry)| entry.is_live()).count()
     }
 
     /// How many live attachments each live host has (hosts with none are

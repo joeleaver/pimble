@@ -228,12 +228,25 @@ pub fn sheets_of(node: &pimble_core::Node) -> SheetsSnap {
 
 /// What a named note is to a formula.
 enum Reached {
-    Live(pimble_core::Node),
+    Live(pimble_core::NodeEntry),
     Deleted { title: String, parent: Option<pimble_core::NodeId> },
     Absent(Absent),
 }
 
 impl Pimble {
+    /// A node's tables: read from its document when its entry says it keeps
+    /// any (`DataKinds::TABLES`), the document then read through the
+    /// store's cache; empty when it keeps none or cannot be read.
+    pub async fn sheets_at(&self, addr: Addr, entry: &pimble_core::NodeEntry) -> SheetsSnap {
+        if !entry.data_kinds.contains(pimble_core::DataKinds::TABLES) {
+            return SheetsSnap::default();
+        }
+        match self.doc(addr).await {
+            Ok(doc) => Sheets::of_node(&doc).read(),
+            Err(_) => SheetsSnap::default(),
+        }
+    }
+
     /// The book for `home`: its tables, the notes its stored formulas name
     /// (a few hops deep), and, when a formula names notes or shows them (or
     /// a column chooses among nodes), every store's titles, so names
@@ -241,8 +254,8 @@ impl Pimble {
     /// typed that are about to be stored, and columns' `under`s marked with
     /// [`UNDER_MARK`]: the notes they name are looked up too.
     pub async fn sheet_book(&self, home: Addr, shown: &[&str]) -> Result<SheetBook, ApiError> {
-        let home_node = self.held_node(home).await?;
-        let mut book = SheetBook::new(node_ref(home), sheets_of(&home_node), SheetBook::local_today());
+        let home_node = self.held_entry(home).await?;
+        let mut book = SheetBook::new(node_ref(home), self.sheets_at(home, &home_node).await, SheetBook::local_today());
         book.add_node(node_ref(home), label(&home_node), home_node.parent_id.map(|p| NodeRef { store: home.store, node: p }));
         book.set_fields(node_ref(home), home_node.metadata.fields.clone());
         let mut pending: Vec<NodeRef> = formulas_of(book.home_snap()).into_iter().flat_map(named_nodes).collect();
@@ -268,7 +281,7 @@ impl Pimble {
                 match self.reached(Addr { store: n.store, node: n.node }).await {
                     Reached::Live(node) => {
                         wanted.insert(label(&node).to_lowercase());
-                        let snap = sheets_of(&node);
+                        let snap = self.sheets_at(Addr { store: n.store, node: n.node }, &node).await;
                         next.extend(formulas_of(&snap).into_iter().flat_map(named_nodes));
                         book.add_sheets(n, snap);
                         book.add_node(n, label(&node), node.parent_id.map(|p| NodeRef { store: n.store, node: p }));
@@ -300,13 +313,13 @@ impl Pimble {
 
     /// A named note, live, deleted (with the title it had), or why not.
     async fn reached(&self, addr: Addr) -> Reached {
-        match self.held_node(addr).await {
+        match self.held_entry(addr).await {
             Ok(node) => Reached::Live(node),
             Err(e) if e.is_refusal() => Reached::Absent(Absent::NoAccess),
             Err(ApiError::Offline { .. } | ApiError::NotAvailable { .. }) => Reached::Absent(Absent::Loading),
-            Err(_) => match self.any_fields(addr).await {
-                // A tombstone is not served as a node; its document says so.
-                Some(f) if f.deleted_at.is_some() => Reached::Deleted { title: f.title, parent: f.parent_id },
+            Err(_) => match self.any_entry(addr).await {
+                // A tombstone is not served as a node; its entry says so.
+                Some(f) if f.deleted_at.is_some() => Reached::Deleted { title: f.metadata.title, parent: f.parent_id },
                 _ => Reached::Absent(Absent::Missing),
             },
         }
@@ -324,7 +337,7 @@ impl Pimble {
                 let title = if top.node == store.root_node_id {
                     store.name.clone()
                 } else {
-                    match self.held_node(top).await {
+                    match self.held_entry(top).await {
                         Ok(n) => label(&n),
                         Err(_) => continue,
                     }
@@ -334,13 +347,13 @@ impl Pimble {
             let Ok(walked) = self.walk(store).await else { continue };
             for w in walked {
                 let Some(parent) = w.parent else { continue };
-                let title = label(&w.node);
+                let title = label(&w.entry);
                 let r = node_ref(w.addr);
                 if wanted.contains(&title.to_lowercase()) && !book.has_sheets(&r) {
-                    book.add_sheets(r, sheets_of(&w.node));
+                    book.add_sheets(r, self.sheets_at(w.addr, &w.entry).await);
                 }
                 book.add_node(r, title, Some(node_ref(parent)));
-                book.set_fields(r, w.node.metadata.fields.clone());
+                book.set_fields(r, w.entry.metadata.fields.clone());
             }
         }
     }

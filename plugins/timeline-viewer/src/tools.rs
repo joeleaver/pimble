@@ -316,14 +316,14 @@ async fn outline(api: &Pimble, a: &serde_json::Value) -> ToolAnswer {
     let beside = shows_gregorian(&cals);
     let day = |at: i64| Moment { at, precision: Precision::Day };
     let f = &settings.fields;
-    let get = |node: &pimble_plugin_sdk::pimble_core::Node, name: &str| {
+    let get = |node: &pimble_plugin_sdk::pimble_core::NodeEntry, name: &str| {
         node.metadata.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty())
     };
     let mut on_line: Vec<(i64, String)> = Vec::new();
     let mut groups = Vec::new();
     let mut off = Vec::new();
     for entry in &forest.entries {
-        let title = pimble_plugin_sdk::display_label(&entry.node);
+        let title = pimble_plugin_sdk::entry_label(&entry.node);
         let (start, date, end) = (get(&entry.node, &f.start), get(&entry.node, &f.date), get(&entry.node, &f.end));
         let Some(first) = start.clone().or(date.clone()) else {
             if end.is_some() {

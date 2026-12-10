@@ -63,7 +63,8 @@ the hosted server to this version together.
 | Crate | Purpose | Status |
 | --- | --- | --- |
 | `pimble-core` | Node, Store, Workspace, MountRef types | Complete |
-| `pimble-crdt` | `NodeDoc` (one node: content, fields, children, plugin data) and `Tree` (the documents of a store as a tree); `StoreDocument` survives only for the migration to read | Complete |
+| `pimble-crdt` | `NodeDoc` (one node: content, fields, children, plugin data) and `Tree` (the documents of a store as a tree, with their structure index: one derived `Entry` per document, `index/`); `StoreDocument` survives only for the migration to read | Complete |
+| `pimble-api` | the one API every client uses (`Pimble`, docs/API_CONTRACT.md): per held store, the entries it has heard of (`held::entries`, kept fresh by docs/STRUCTURE_INDEX_FRESHNESS.md) and at most 64 decoded documents (`held::doc_cache`, least recently used out); the one write, names and links, recipes, presence | Complete |
 | `pimble-store` | `LocalStore` (`nodes/{id}.yrs`, migration at open, partial replicas), vault stores (logs, snapshots, per-document keys, scope sets), `StoreManager` | Complete |
 | `pimble-rpc` / `pimble-server` / `pimble-client` | RPC protocol, embedded server, WebSocket client | Complete |
 | `pimble-search` | rhypedb index per store: keyword (`@fulltext`, BM25), chunked embeddings behind `semantic`, backlinks | Complete |
@@ -74,7 +75,7 @@ the hosted server to this version together.
 | `pimble-import` | Scrivener + RTF import | Complete |
 | `pimble-ui` | rinch components with no app state, drawn alike by the app and plugins: presence chips and dots, icons, theme colors | Complete |
 | `pimble-themes` | document themes as data: the token table (today's look as every default), typed checks, the nine built-ins, bases, the theme in force on a chain, `draw` to `--pd-*` properties and modifier classes, the bundled fonts (`docs/THEMES_CONTRACT.md`) | Wave 1 done; theme nodes, app themes to come |
-| `pimble-plugin-abi` / `-host` / `-sdk` | plugins: the ABI (6), the host (wasmtime on the desktop, the page's WebAssembly in the browser), the guest SDK in the `plugins/` workspace (with `hello-viewer`, `stuck-viewer`, `kanban-viewer`, `todo-viewer`, `timeline-viewer`; `scripts/plugins/install.sh`; viewers share `pimble_ui::viewer`, the kanban's look) | Desktop and browser hosts built (docs/PLUGINS_CONTRACT.md) |
+| `pimble-plugin-abi` / `-host` / `-sdk` | plugins: the ABI (8: entries only, `ApiCall::Entries`/`ChildEntries`/`AllEntries`/`MatchNodes`), the host (wasmtime on the desktop, the page's WebAssembly in the browser), the guest SDK in the `plugins/` workspace (with `hello-viewer`, `stuck-viewer`, `kanban-viewer`, `todo-viewer`, `timeline-viewer`; `scripts/plugins/install.sh`; viewers share `pimble_ui::viewer`, the kanban's look) | Desktop and browser hosts built (docs/PLUGINS_CONTRACT.md) |
 | `pimble-cloud` | Pimble Cloud accounts service: users, sessions, verification mail, hosted stores, grants, keys, JWTs | Complete (phases 1 and 2a) |
 | `pimble-crypto` | client-side cryptography: password-derived keys, account keys, envelopes, blobs | Complete |
 | `web/` (`pimble-web`) | the same UI built for the browser with trunk, over the same Pimble server run in a worker (`crates/pimble-worker`, docs/ONE_CODEBASE_CONTRACT.md); its own cargo workspace; the account pages | Complete (one code base, wave 5) |
@@ -120,6 +121,26 @@ other) produced by `NodeDoc::units()` or a plugin's `index_units`, so tables and
 structured node types can index later without redesign. Both fields use rhypedb's
 `english` analyzer (stemming), and the last typed word is searched as a prefix term so
 results update while typing (rhypedb #17).
+
+### Structure index (Step 1 of docs/EFFICIENCY_STUDY.md, waves 0-5)
+
+Contract: `docs/STRUCTURE_INDEX_CONTRACT.md`, freshness rules in
+`docs/STRUCTURE_INDEX_FRESHNESS.md`. Every `Tree` keeps, beside its documents, a
+`StructureIndex`: one `Entry` per held document (stored fields with the text's hashtags,
+the children list as stored, the ids that left it, the first line, the kinds of plugin
+data, the state vector, a version `(epoch, seq)`). It is derived and never stored: built at
+open, refreshed by every path that changes a held document (`Tree::apply_update`, the
+`DocMut` guard of `Tree::doc_mut`, every structural edit), and checked against the
+documents by `Tree::check_index` (feature `index-check`, on in the server's tests). A held
+document is a `HeldDoc`, which offers no `ydoc` or `data_root`, so nothing writes around
+the index. Repair, listings, matches and attachments read entries. On the wire,
+`listEntries`, `getEntries`, `allEntries` and `matchNodes` answer `NodeEntry`s (no
+content); a notification carries the changed entry and the `at` it was stamped with.
+`getChildren` and `getNodes` still answer whole nodes. Clients (`pimble_api`, the app's
+rows, the MCP, the CLI, plugins at ABI 8) hold entries; a document is fetched only to
+show, edit or read its content, into a cache of at most 64 per store. Measured in
+`docs/EFFICIENCY_STUDY.md`, "Step 1, measured" (`cargo run -p pimble-server --release
+--example index_memory -- <copy of a store>`).
 
 ### Mounts (local, done 2026-09-14)
 
@@ -223,8 +244,8 @@ Contract: `docs/history/HARDENING_CONTRACT.md`.
 - **Notifications name parents** (`NodeCreated`/`NodeDeleted { parent_id }`, `NodeMoved {
   old_parent_id, new_parent_id }`, `TreeStructure { node_ids }`). The app fetches nothing
   again for them (docs/API_CONTRACT.md wave 5): `pimble_api::Affected::of` says which rows
-  and lists a change touched, `Pimble::shown` reads them from the documents the API holds
-  after merging it (a node made elsewhere is held from the update that announces it; a
+  and lists a change touched, `Pimble::shown` reads them from the entries the API holds
+  after taking it (a node made elsewhere is held from the update that announces it; a
   moved subtree's access is derived again from its new parent, `Change::Rejudged`), and
   `BackendEvent::Shown` reaches `events::apply_view`, the one place the tree takes a
   change: rows it shows, lists it loaded (a store's shown roots always), every loaded mount
@@ -259,7 +280,13 @@ Contract: `docs/history/HARDENING_CONTRACT.md`.
   a store's subscription (`Pimble::watch`) carries every document's update, and the
   listener skips the ones this window's views made (`commands::change_events`). A pane
   opening a note another pane holds joins from that pane's `collab_snapshot`, never from
-  the cache: two panes each hosting an empty document would merge into two paragraphs.
+  the API's document cache: two panes each hosting an empty document would merge into two
+  paragraphs.
+- Rows hold entries, not documents (docs/STRUCTURE_INDEX_CONTRACT.md, wave 4):
+  `AppStore::node_data` holds `Signal<NodeEntry>`, a label comes from the entry's
+  `first_line`, and there is no per-row content cache. A pane asks for its node (`GetNode`)
+  and the answer opens its view; every other reader of a row's content reads its view's
+  document.
 - Never wrap the editor in a document-model layer in the sync path. Never call
   `load_html`/`load_doc` on a collaborating editor.
 - A document this device may only read is locked with rinch's `EditorHandle::set_read_only`

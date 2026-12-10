@@ -124,12 +124,6 @@ pub struct StoreCapabilities {
     pub semantic_search: bool,
     /// It has a search index that can be rebuilt.
     pub index_rebuild: bool,
-    /// The backend holds the store's documents itself, in this process,
-    /// and answers every read from them (the browser's vault holds the
-    /// decrypted documents of an encrypted store). [`crate::Pimble`] then
-    /// holds no second copy: it asks the backend each time, so there is one
-    /// holder and nothing to disagree with it (docs/API_CONTRACT.md wave 5).
-    pub local_documents: bool,
 }
 
 impl StoreCapabilities {
@@ -143,7 +137,6 @@ impl StoreCapabilities {
         sync_links: true,
         semantic_search: true,
         index_rebuild: true,
-        local_documents: false,
     };
 }
 
@@ -164,41 +157,24 @@ pub trait Backend: MaybeSend + MaybeSync {
     /// access the server judges and its attachment count.
     async fn fetch_one(&self, store: StoreId, node: NodeId) -> Result<Node, ApiError>;
 
-    /// Several live nodes, whole; one that is not there (deleted, outside
-    /// the principal's scope, never existed) is left out.
-    async fn fetch(&self, store: StoreId, nodes: Vec<NodeId>) -> Result<Vec<Node>, ApiError>;
-
-    /// A node's children, whole, through a mount to its source: the store
-    /// they live in, and them.
-    async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError>;
-
     /// The named nodes as entries, judged, no document read; one the
     /// principal may not read, or not there, is left out, and a tombstone
-    /// is answered only with `include_deleted`. Said not to be there by a
-    /// backend that cannot read entries.
-    async fn entries(&self, _store: StoreId, _nodes: Vec<NodeId>, _include_deleted: bool) -> Result<Entries, ApiError> {
-        Err(ApiError::not_available("Reading nodes as entries is not available here."))
-    }
+    /// is answered only with `include_deleted`.
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError>;
 
     /// A node's live children as entries, in stored order, through a mount
     /// to its source (the answer's `store`), judged.
-    async fn child_entries(&self, _store: StoreId, _node: NodeId) -> Result<Entries, ApiError> {
-        Err(ApiError::not_available("Reading nodes as entries is not available here."))
-    }
+    async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError>;
 
     /// Every entry of a store the principal may read, tombstones included
     /// with `deleted_at` set, judged.
-    async fn all_entries(&self, _store: StoreId) -> Result<Entries, ApiError> {
-        Err(ApiError::not_available("Reading nodes as entries is not available here."))
-    }
+    async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError>;
 
     /// A query metanode's match, evaluated where the stores live
     /// (`matchNodes`, docs/STRUCTURE_INDEX_CONTRACT.md section 8): the hits
     /// in the match's order, each judged, and the stores looked in. A store
     /// the principal may not read is not looked in.
-    async fn match_nodes(&self, _request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
-        Err(ApiError::not_available("Matching nodes where they live is not available here."))
-    }
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError>;
 
     /// The stateless reconcile: for each `(node, state vector)` what this
     /// side lacks; with `list_unknown`, also the ids not named (everything
@@ -305,14 +281,6 @@ impl<B: Backend + ?Sized> Backend for std::sync::Arc<B> {
 
     async fn fetch_one(&self, store: StoreId, node: NodeId) -> Result<Node, ApiError> {
         (**self).fetch_one(store, node).await
-    }
-
-    async fn fetch(&self, store: StoreId, nodes: Vec<NodeId>) -> Result<Vec<Node>, ApiError> {
-        (**self).fetch(store, nodes).await
-    }
-
-    async fn children(&self, store: StoreId, node: NodeId) -> Result<(StoreId, Vec<Node>), ApiError> {
-        (**self).children(store, node).await
     }
 
     async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {

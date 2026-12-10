@@ -27,6 +27,11 @@ pub async fn change_events(api: &Pimble, change: Change, client_id: &str, last: 
             events
         }
         Change::Rejudged { store, nodes } => shown(api, store, &pimble_api::Affected::rows(nodes)).await.into_iter().collect(),
+        // What this device may do in the store changed: its rows are judged
+        // again when the store's row says so (`events::nodes`, on the
+        // change's `AccessChanged` kind, which reaches the UI as
+        // `RemoteStoreChange`), so nothing more is said here.
+        Change::AccessChanged { .. } => Vec::new(),
         Change::Store(c) => {
             let mut events = Vec::new();
             let mine = c.source.as_deref() == Some(client_id);

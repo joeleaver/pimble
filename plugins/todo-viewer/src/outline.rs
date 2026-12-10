@@ -2,7 +2,7 @@
 //! of them show, how far along each is, and where a keyboard move takes one.
 //! Nothing here draws or writes.
 
-use pimble_plugin_sdk::pimble_core::{Node, Place};
+use pimble_plugin_sdk::pimble_core::{NodeEntry, Place, StoreAccess};
 use pimble_plugin_sdk::prelude::{Addr, ForestEntry};
 
 /// The node field that says an item is done, holding when (docs/TODO_CONTRACT.md
@@ -62,7 +62,7 @@ pub enum Step {
 }
 
 /// Node `node`'s field `name`, found case-insensitively, as typed.
-pub fn field(node: &Node, name: &str) -> Option<String> {
+pub fn field(node: &NodeEntry, name: &str) -> Option<String> {
     node.metadata.fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).filter(|v| !v.trim().is_empty())
 }
 
@@ -75,21 +75,21 @@ impl Outline {
     /// The outline of a forest's entries (`Forest::entries`, depth first).
     /// A node the source found by a match is an item of the list, with no
     /// sub-todos of its own here.
-    pub fn of(metanode: Addr, writable: bool, entries: &[ForestEntry], label: impl Fn(&Node) -> String) -> Outline {
+    pub fn of(metanode: Addr, writable: bool, entries: &[ForestEntry], label: impl Fn(&NodeEntry) -> String) -> Outline {
         let items = entries
             .iter()
             .map(|e| Item {
                 addr: e.addr,
                 parent: if e.found { None } else { e.parent },
                 label: label(&e.node),
-                icon: pimble_plugin_sdk::pimble_ui::appearance::node_icon(&e.node),
+                icon: pimble_plugin_sdk::pimble_ui::appearance::icon_of(&e.node.node_type, &e.node.metadata),
                 color: e.node.metadata.color().map(str::to_string),
                 background: e.node.metadata.background().map(str::to_string),
                 done: field(&e.node, DONE),
                 due: field(&e.node, DUE),
                 depth: if e.found { 1 } else { e.depth.max(1) },
                 children: if e.found { Vec::new() } else { e.children.clone() },
-                writable: e.node.access.allows_write(),
+                writable: e.node.access_or(StoreAccess::Read).allows_write(),
             })
             .collect();
         Outline { metanode: Some(metanode), writable, items }

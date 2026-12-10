@@ -8,7 +8,7 @@ use pimble_core::plan::{self, StoreFacts, TreeView};
 use pimble_core::{NodeId, StoreAccess, StoreId};
 use rinch::prelude::untracked;
 
-use crate::state::{parse_tree_value, AppStore, NodeShape, RowEntry};
+use crate::state::{parse_tree_value, AppStore, RowEntry};
 
 /// `AppStore` seen as a tree ([`AppStore::view`]).
 #[derive(Clone, Copy)]

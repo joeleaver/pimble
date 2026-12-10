@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pimble_core::custom_keys;
-use pimble_core::{plan, MountRef, NodeEntry, NodeId, ShareMarker};
+use pimble_core::{plan, MountRef, Node, NodeEntry, NodeId, ShareMarker};
 use yrs::{Map, Transact};
 
 use crate::node_doc::{NodeDoc, NodeFields, NodeUpdateEffect};
@@ -244,6 +244,18 @@ impl Entry {
 }
 
 /// The kinds of plugin data `doc`'s `data` root holds, from its keys.
+/// The entry of a node answered whole (`Node::entry`), with what only its
+/// document says: its first line and the kinds of data it holds. A
+/// document that does not load leaves them empty.
+pub fn entry_of_node(node: &Node) -> NodeEntry {
+    let mut entry = node.entry();
+    if let Ok(doc) = NodeDoc::load(&node.content) {
+        entry.first_line = plan::first_line(&doc.text());
+        entry.data_kinds = data_kinds_of(&doc);
+    }
+    entry
+}
+
 fn data_kinds_of(doc: &NodeDoc) -> DataKinds {
     let txn = doc.ydoc().transact();
     DataKinds::of_keys(doc.data_root().keys(&txn))
@@ -266,6 +278,11 @@ fn draw_epoch() -> u64 {
 #[derive(Debug)]
 pub struct StructureIndex {
     entries: HashMap<NodeId, Entry>,
+    /// Which documents name each host as the one they are attached to
+    /// ([`Entry::attached_to`]), live or not: kept with `entries` on every
+    /// path that holds or drops one, so a host's attachments are found
+    /// without reading every entry.
+    attached: HashMap<NodeId, BTreeSet<NodeId>>,
     epoch: u64,
     /// The last `seq` taken. Starts at 0 at every open.
     seq: u64,
@@ -274,14 +291,14 @@ pub struct StructureIndex {
 impl StructureIndex {
     /// An empty index with a new epoch: a store opening.
     pub(crate) fn opened() -> Self {
-        Self { entries: HashMap::new(), epoch: draw_epoch(), seq: 0 }
+        Self { entries: HashMap::new(), attached: HashMap::new(), epoch: draw_epoch(), seq: 0 }
     }
 
     /// An empty index continuing `from`'s history: a tree made for a while
     /// out of another's documents (a scope's repair), whose changes are
     /// changes of that history.
     pub(crate) fn continuing(from: &StructureIndex) -> Self {
-        Self { entries: HashMap::new(), epoch: from.epoch, seq: from.seq }
+        Self { entries: HashMap::new(), attached: HashMap::new(), epoch: from.epoch, seq: from.seq }
     }
 
     /// Take back what a tree made with [`StructureIndex::continuing`] counted.
@@ -306,6 +323,24 @@ impl StructureIndex {
         self.entries.iter()
     }
 
+    /// The documents attached to `host`, live or not, in id order.
+    pub fn attached_to(&self, host: NodeId) -> impl Iterator<Item = (NodeId, &Entry)> {
+        self.attached.get(&host).into_iter().flatten().filter_map(|id| Some((*id, self.entries.get(id)?)))
+    }
+
+    /// Whether the attachments held by host are exactly what the entries
+    /// name ([`crate::Tree::check_index`]).
+    #[cfg(any(test, debug_assertions, feature = "index-check"))]
+    pub(crate) fn attachments_agree(&self) -> bool {
+        let mut derived: HashMap<NodeId, BTreeSet<NodeId>> = HashMap::new();
+        for (&id, entry) in &self.entries {
+            if let Some(host) = entry.attached_to() {
+                derived.entry(host).or_default().insert(id);
+            }
+        }
+        derived == self.attached
+    }
+
     /// The store's counter now: the last `seq` taken, in this epoch. What an
     /// answer reads as its `as_of`.
     pub fn as_of(&self) -> EntryVersion {
@@ -327,7 +362,7 @@ impl StructureIndex {
     /// with the counter as it is (nothing has changed since the open).
     pub(crate) fn build(&mut self, id: NodeId, doc: &NodeDoc) {
         let entry = Entry::of(doc, self.as_of());
-        self.entries.insert(id, entry);
+        self.put(id, entry);
     }
 
     /// Derive `id`'s entry from `doc` again: a change a client sees takes a
@@ -356,18 +391,44 @@ impl StructureIndex {
             Some(held) if held.shows_the_same(&next, id) => next.version = held.version,
             _ => next.version = self.take(),
         }
-        self.entries.insert(id, next);
+        self.put(id, next);
     }
 
     /// Hold an entry that moves with its document from another tree of the
     /// same history (`Tree::take_held`), as it is.
     pub(crate) fn adopt(&mut self, id: NodeId, entry: Entry) {
-        self.entries.insert(id, entry);
+        self.put(id, entry);
     }
 
     /// Stop holding `id`'s entry (its document left the tree).
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Entry> {
-        self.entries.remove(&id)
+        let held = self.entries.remove(&id)?;
+        self.unattach(id, held.attached_to());
+        Some(held)
+    }
+
+    /// The one way an entry is held: it and the host it names together.
+    fn put(&mut self, id: NodeId, entry: Entry) {
+        let host = entry.attached_to();
+        if let Some(held) = self.entries.insert(id, entry) {
+            if held.attached_to() == host {
+                return;
+            }
+            self.unattach(id, held.attached_to());
+        }
+        if let Some(host) = host {
+            self.attached.entry(host).or_default().insert(id);
+        }
+    }
+
+    fn unattach(&mut self, id: NodeId, host: Option<NodeId>) {
+        let Some(host) = host else { return };
+        if let Some(ids) = self.attached.get_mut(&host) {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.attached.remove(&host);
+            }
+        }
     }
 }
 

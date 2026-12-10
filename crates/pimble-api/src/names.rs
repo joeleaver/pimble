@@ -8,18 +8,35 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pimble_core::{LinkResolution, Node, NodeId, PimbleUrl, Store, StoreId, MAX_LINK_HOPS};
+use pimble_core::{LinkResolution, Node, NodeEntry, NodeId, PimbleUrl, Store, StoreId, MAX_LINK_HOPS};
 use pimble_sheet::book::{find_by_path, shortest_path};
 use pimble_sheet::{NodeRef, Titles};
 
 use crate::{Addr, ApiError, Pimble};
 
+/// What has a title: a node, or its entry.
+pub trait Titled {
+    fn title(&self) -> &str;
+}
+
+impl Titled for Node {
+    fn title(&self) -> &str {
+        &self.metadata.title
+    }
+}
+
+impl Titled for NodeEntry {
+    fn title(&self) -> &str {
+        &self.metadata.title
+    }
+}
+
 /// A node's title as a listing shows it.
-pub fn label(node: &Node) -> String {
-    if node.metadata.title.trim().is_empty() {
+pub fn label(node: &impl Titled) -> String {
+    if node.title().trim().is_empty() {
         "(untitled)".to_string()
     } else {
-        node.metadata.title.clone()
+        node.title().to_string()
     }
 }
 
@@ -149,7 +166,7 @@ impl Pimble {
         let mut found = Vec::new();
         for store in stores {
             let addr = Addr { store: store.id, node: id };
-            if self.held_node(addr).await.is_ok() {
+            if self.held_entry(addr).await.is_ok() {
                 found.push(addr);
             }
         }
@@ -230,7 +247,7 @@ impl Pimble {
                 }
             } else {
                 for top in &here {
-                    let node = self.held_node(*top).await?;
+                    let node = self.held_entry(*top).await?;
                     if label(&node).eq_ignore_ascii_case(step) {
                         matches.push(*top);
                     }
@@ -275,18 +292,16 @@ impl Pimble {
         let held = self.held.lock().unwrap();
         let mut nodes = HashMap::new();
         for store in stores {
-            let Some(h) = held.store(store.id).filter(|h| h.complete) else { continue };
-            for id in h.tree.list_node_ids() {
-                let Ok(fields) = h.tree.live_fields(id) else { continue };
+            let Some(h) = held.store(store.id).filter(|h| h.state.complete) else { continue };
+            for fields in h.state.entries().filter(|e| e.is_live()) {
+                let id = fields.id;
                 let title = if id == store.root_node_id {
                     store.name.clone()
-                } else if fields.title.trim().is_empty() {
-                    "(untitled)".to_string()
                 } else {
-                    fields.title.clone()
+                    label(fields)
                 };
                 // A shared root's parent is not held, so it starts a path.
-                let parent = fields.parent_id.filter(|p| h.tree.has_node(*p));
+                let parent = fields.parent_id.filter(|p| h.state.entry(*p).is_some_and(NodeEntry::is_live));
                 nodes.insert(NodeRef { store: store.id, node: id }, (title, parent.map(|p| NodeRef { store: store.id, node: p })));
             }
         }
@@ -304,7 +319,7 @@ impl Pimble {
             if !seen.insert(id) || store.as_ref().is_some_and(|s| s.root_node_id == id) {
                 break;
             }
-            let Ok(node) = self.held_node(Addr { store: addr.store, node: id }).await else { break };
+            let Ok(node) = self.held_entry(Addr { store: addr.store, node: id }).await else { break };
             titles.push(label(&node));
             if store.as_ref().is_some_and(|s| s.roots.contains(&id)) {
                 break;
@@ -331,7 +346,7 @@ impl Pimble {
         let store = self.store_row(addr.store).await;
         let mut out = Vec::new();
         let mut seen = HashSet::from([addr.node]);
-        let mut at = self.held_node(addr).await?.parent_id;
+        let mut at = self.held_entry(addr).await?.parent_id;
         while let Some(id) = at {
             if !seen.insert(id) {
                 break;
@@ -341,7 +356,7 @@ impl Pimble {
             if store.as_ref().is_some_and(|s| s.root_node_id == id || s.roots.contains(&id)) {
                 break;
             }
-            at = self.held_node(here).await.ok().and_then(|n| n.parent_id);
+            at = self.held_entry(here).await.ok().and_then(|n| n.parent_id);
         }
         Ok(out)
     }

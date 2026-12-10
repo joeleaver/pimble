@@ -107,8 +107,8 @@ impl Chosen {
 }
 
 /// A kanban: a node shown with this viewer.
-fn is_kanban(node: &pimble_plugin_sdk::pimble_core::Node) -> bool {
-    node.metadata.metanode.as_ref().is_some_and(|m| m.viewer == VIEWER)
+fn is_kanban(metadata: &pimble_plugin_sdk::pimble_core::NodeMetadata) -> bool {
+    metadata.metanode.as_ref().is_some_and(|m| m.viewer == VIEWER)
 }
 
 /// A move that `plan` or the metanode warned about, waiting for "Move anyway".

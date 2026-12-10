@@ -65,6 +65,16 @@ own transaction, and reports which:
 - delete `X` and its subtree: for each node, `node.deleted_at = now` (a tombstone; the
   document stays, its content is not read back), and `P.children` (remove `X`).
 
+**The structure index** (`docs/STRUCTURE_INDEX_CONTRACT.md`) sits beside the documents
+in every `Tree`: one `Entry` per held document (its `node` root as values with the text's
+hashtags, its children list as stored, the ids that left it, the first line of its text,
+which kinds of plugin data it holds, its state vector and a version). It is derived from
+the documents alone, built at every open (never stored) and kept in step by every path
+that changes a held document, under the same borrow, so a reader never sees a document
+and its entry disagree. Nothing writes it; deleting it and opening again loses nothing.
+Listings, repair, matches and the clients' held state read entries; a whole document is
+read only where its content or plugin data is needed.
+
 **Effective parent and repair** are decision 9 of `docs/history/HARDENING_CONTRACT.md`,
 unchanged, over the documents a device holds: a node's effective parent is its `parent_id`
 when that names a held, undeleted document other than itself, else the root; cycles are

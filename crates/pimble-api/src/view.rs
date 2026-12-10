@@ -1,18 +1,20 @@
 //! What a change does to what a client shows of a store's tree
 //! (docs/API_CONTRACT.md decision 3, wave 5): the rows and lists one change
-//! touches, read from the documents held after the change was merged.
+//! touches, read from the entries held after the change was taken.
 //!
 //! A change already names what it touched (a node made under a parent, one
 //! moved between two, a list that changed). [`affected`] says which rows and
 //! which lists that is; [`Pimble::shown`] reads them from what is held, so a
 //! client updates exactly those, with no round trip to ask the server what
-//! it has just said. Whoever holds a store's documents answers: `Held` for a
-//! store a server holds, the backend itself for one it holds in this process
-//! (the browser's vault), so both end in the same [`View`].
+//! it has just said: a change carries the entry of the node it changed
+//! (docs/STRUCTURE_INDEX_CONTRACT.md section 6.2). Whoever holds a store
+//! answers: `Held` for a store a server holds, the backend itself for one it
+//! holds in this process, so both end in the same [`View`].
 
-use pimble_core::{node_types, Node, NodeId, StoreId};
+use pimble_core::{node_types, NodeEntry, NodeId, StoreId};
 use pimble_rpc::StoreChangeKind;
 
+use crate::api::entries::Ask;
 use crate::{Addr, Pimble};
 
 /// The rows and lists one change touches, by id.
@@ -97,7 +99,7 @@ impl Affected {
         self
     }
 
-    /// Every id named, for bringing those documents up to date.
+    /// Every id named, for bringing those entries up to date.
     fn ids(&self) -> Vec<NodeId> {
         let mut ids = Vec::new();
         for id in self.nodes.iter().chain(&self.lists).chain(&self.parents_of) {
@@ -109,14 +111,14 @@ impl Affected {
     }
 }
 
-/// One parent's children as held now.
+/// One parent's live children as held now.
 #[derive(Debug, Clone)]
 pub struct Listed {
     pub parent: NodeId,
     /// The store the children live in (the parent's: a mount's list is its
     /// source's, which a client maps itself).
     pub children_store: StoreId,
-    pub children: Vec<Node>,
+    pub children: Vec<NodeEntry>,
 }
 
 /// What a client shows of `store` that one change touched, as held now: the
@@ -126,7 +128,7 @@ pub struct Listed {
 #[derive(Debug, Clone)]
 pub struct View {
     pub store: StoreId,
-    pub nodes: Vec<Node>,
+    pub nodes: Vec<NodeEntry>,
     pub lists: Vec<Listed>,
     pub gone: Vec<NodeId>,
 }
@@ -138,25 +140,21 @@ impl View {
 }
 
 impl Pimble {
-    /// A node as held, without asking anyone: `None` when it is not held or
-    /// not live. For a store whose backend holds the documents, that
-    /// backend's (in this process) answer.
-    async fn held_now(&self, addr: Addr) -> Option<Node> {
-        if self.backend().capabilities(addr.store).local_documents {
-            return self.backend().fetch_one(addr.store, addr.node).await.ok();
-        }
+    /// A node's entry as held, without asking anyone: `None` when it is not
+    /// held or not live.
+    async fn held_now(&self, addr: Addr) -> Option<NodeEntry> {
         self.drain();
         let held = self.held.lock().unwrap();
-        held.store(addr.store)?.node(addr.node)
+        held.store(addr.store)?.live_entry(addr.node)
     }
 
-    /// What `affected` touched in `store`, read from the documents held now
+    /// What `affected` touched in `store`, read from the entries held now
     /// (docs/API_CONTRACT.md wave 5). A list is read only for a parent held
     /// and not a mount (a mount's children are its source's list, named by
-    /// the source's own changes); a child of it not held yet is fetched
-    /// with the list, which is the one time this asks the server anything.
+    /// the source's own changes); a child of it not held yet is read with
+    /// the list, which is the one time this asks the server anything.
     pub async fn shown(&self, store: StoreId, affected: &Affected) -> View {
-        let mut nodes: Vec<Node> = Vec::new();
+        let mut nodes: Vec<NodeEntry> = Vec::new();
         for &id in &affected.nodes {
             if let Some(node) = self.held_now(Addr::new(store, id)).await {
                 nodes.push(node);
@@ -191,30 +189,21 @@ impl Pimble {
     }
 
     /// [`Pimble::shown`] after a structural call this client made: the
-    /// documents it touched are brought up to date first (one reconcile),
-    /// since the change that says what the call did may not have been heard
-    /// yet. What the store's subscription says of it later is the same view
+    /// entries it touched are asked again first (one `getEntries`), since
+    /// the change that says what the call did may not have been heard yet.
+    /// What the store's subscription says of it later is the same view
     /// again.
     pub async fn shown_after(&self, store: StoreId, affected: &Affected) -> View {
-        if !self.backend().capabilities(store).local_documents {
-            let have: Vec<(NodeId, Vec<u8>)> = {
-                let held = self.held.lock().unwrap();
-                match held.store(store) {
-                    Some(h) => affected.ids().into_iter().filter_map(|id| Some((id, h.tree.doc(id)?.state_vector()))).collect(),
-                    None => Vec::new(),
-                }
-            };
-            if !have.is_empty() {
-                match self.backend().sync(store, have, false).await {
-                    Ok((docs, _)) => {
-                        let mut held = self.held.lock().unwrap();
-                        let h = held.store_mut(store);
-                        for d in docs {
-                            h.merge(d.node, &d.diff, false);
-                        }
-                    }
-                    Err(e) => tracing::debug!("held documents of {store} not brought up to date: {e}"),
-                }
+        let ids: Vec<NodeId> = {
+            let held = self.held.lock().unwrap();
+            match held.store(store) {
+                Some(h) => affected.ids().into_iter().filter(|id| h.state.holds(*id)).collect(),
+                None => Vec::new(),
+            }
+        };
+        if !ids.is_empty() {
+            if let Err(e) = self.ask_entries(store, Ask::Nodes { ids, include_deleted: true }).await {
+                tracing::debug!("held entries of {store} not brought up to date: {e}");
             }
         }
         self.shown(store, affected).await
@@ -222,27 +211,18 @@ impl Pimble {
 
     /// Ask the server again what this principal may do with `nodes` of
     /// `store` (what it may do in the store changed: a role, a read-only
-    /// root). Its judgement is not in any document, so this is a fetch: one
-    /// for all of them. Answers the nodes as judged now.
-    pub async fn rejudge(&self, store: StoreId, nodes: Vec<NodeId>) -> Vec<Node> {
+    /// root). Its judgement is in no document, so this is one `getEntries`
+    /// for all of them. Answers the live ones as judged now.
+    pub async fn rejudge(&self, store: StoreId, nodes: Vec<NodeId>) -> Vec<NodeEntry> {
         if nodes.is_empty() {
             return Vec::new();
         }
-        let fetched = match self.backend().fetch(store, nodes).await {
-            Ok(fetched) => fetched,
+        match self.ask_entries(store, Ask::Nodes { ids: nodes, include_deleted: false }).await {
+            Ok(answered) => answered.entries,
             Err(e) => {
                 tracing::debug!("the nodes of {store} could not be judged again: {e}");
-                return Vec::new();
+                Vec::new()
             }
-        };
-        if self.backend().capabilities(store).local_documents {
-            return fetched;
         }
-        let mut held = self.held.lock().unwrap();
-        let h = held.store_mut(store);
-        for node in &fetched {
-            h.take(node);
-        }
-        fetched.into_iter().filter_map(|n| h.node(n.id).or(Some(n))).collect()
     }
 }

@@ -1,8 +1,9 @@
 //! A store's document themes as the API holds them (docs/THEMES_CONTRACT.md
 //! section 3.1): every live theme node (`node_type = "theme"`) of the store,
 //! wherever it sits in the tree, with what its document's `data.theme`
-//! holds. Read from the documents themselves, the same way on every
-//! backend: nothing is kept beside them.
+//! holds. Which nodes are themes is read from the store's entries; each
+//! theme's document is read through the store's document cache. Nothing is
+//! kept beside them.
 
 use pimble_core::{node_types, NodeId, StoreId};
 use pimble_crdt::{DataEdit, DataStep, HeldDoc};
@@ -47,41 +48,26 @@ fn theme_of(node: NodeId, doc: &(impl AsRef<HeldDoc> + ?Sized)) -> Option<StoreT
 
 impl Pimble {
     /// Every live theme node of `store` this principal may read, by name.
-    /// A store whose backend holds its documents is walked through it;
-    /// any other is held whole first, after which this is a read of what is
-    /// held, kept current by the store's subscription.
+    /// The store's entries are held whole first, after which which nodes
+    /// are themes is a read of what is held, kept current by the store's
+    /// subscription, and each theme's document is read from the cache.
     pub async fn themes(&self, store: StoreId) -> Result<Vec<StoreTheme>, ApiError> {
+        let entries = self.store_entries(store).await?;
+        let themes: Vec<NodeId> = entries.iter().filter(|e| e.is_live() && e.node_type == node_types::THEME).map(|e| e.id).collect();
         let mut out = Vec::new();
-        if self.passes_through(store) {
-            let row = self.store_row(store).await.ok_or_else(|| ApiError::not_found("That store is not open here."))?;
-            for walked in self.walk(&row).await? {
-                if walked.addr.store != store || walked.node.node_type != node_types::THEME {
-                    continue;
-                }
-                let doc = self.doc(Addr::new(store, walked.addr.node)).await?;
-                out.extend(theme_of(walked.addr.node, &doc));
-            }
-        } else {
-            self.hold_store(store).await?;
-            let held = self.held.lock().unwrap();
-            if let Some(h) = held.store(store) {
-                for id in h.tree.ids() {
-                    if let Some(doc) = h.tree.doc(id) {
-                        out.extend(theme_of(id, doc));
-                    }
-                }
-            }
+        for node in themes {
+            let doc = self.doc(Addr::new(store, node)).await?;
+            out.extend(theme_of(node, &doc));
         }
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.node.0.cmp(&b.node.0)));
         Ok(out)
     }
 
     /// Whether [`Pimble::themes`] of `store` would read only what is here
-    /// already: its backend holds its documents, or the whole store is held
-    /// and kept current. A store's change lists its themes again only then,
+    /// already: the entries of the whole store are held and kept current. A store's change lists its themes again only then,
     /// so a store nobody asked the themes of is never held whole for them.
     pub fn themes_at_hand(&self, store: StoreId) -> bool {
-        self.passes_through(store) || self.held.lock().unwrap().store(store).is_some_and(|h| h.complete && h.live)
+        self.held.lock().unwrap().store(store).is_some_and(|h| h.state.complete && h.live())
     }
 
     /// Change keys of theme `addr`'s `data.theme`, each set to its JSON or
@@ -114,13 +100,9 @@ impl Pimble {
     }
 
     /// Whether `addr` is a theme node's document, live or not: a change to
-    /// it changes the store's list of themes. Answers from what is held (or,
-    /// for a store whose backend holds its documents, from it), without
-    /// asking a server.
+    /// it changes the store's list of themes. Answers from what is held,
+    /// without asking a server.
     pub async fn is_theme(&self, addr: Addr) -> bool {
-        if self.passes_through(addr.store) {
-            return self.doc(addr).await.ok().and_then(|doc| doc.fields().ok()).is_some_and(|f| f.node_type == node_types::THEME);
-        }
-        self.held_doc_fields(addr).is_some_and(|fields| fields.node_type == node_types::THEME)
+        self.held_any(addr).is_some_and(|entry| entry.node_type == node_types::THEME)
     }
 }
