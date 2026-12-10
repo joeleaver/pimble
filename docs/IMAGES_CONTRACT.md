@@ -203,6 +203,10 @@ store's images stay on the machine.
   (`text_boards`); boards hold each picture decoded at the
   detail they draw it at. docs/IMAGE_MARKUP_CONTRACT.md, "Pictures held at the size
   drawn".
+  When the loader lets go of pictures no open text shows (the sweep 500 ms after a pane
+  opens or closes a note, or 1.5 s after an edit), it calls
+  `rinch::image::release_unused_images`, so rinch drops their decoded pixels then rather
+  than keeping up to its 16 MiB budget of them (2026-12-09).
 - **Inserting:** paste an image, drop an image file, or Edit > "Insert Image..." (a file
   dialog). Each one calls `putBlob` and then `EditorHandle::insert_image(url, alt)`; the
   insert is an ordinary local edit and travels like typing.
