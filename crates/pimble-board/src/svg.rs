@@ -7,7 +7,6 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::Cursor;
 
 use base64::Engine as _;
 use tiny_skia::PathSegment;
@@ -77,11 +76,6 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// The pixel size encoded in picture bytes (read from the header only).
-fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
 /// A gradient's definition (in `<defs>`, just before the path that uses
@@ -204,7 +198,7 @@ fn write_picture(out: &mut String, e: &Element, p: &PictureGeom, picture_bytes: 
         out.push_str("/>");
         return;
     };
-    let size = if p.px_w > 0 && p.px_h > 0 { Some((p.px_w, p.px_h)) } else { picture_size(bytes) };
+    let size = if p.px_w > 0 && p.px_h > 0 { Some((p.px_w, p.px_h)) } else { crate::picture::picture_size(bytes) };
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     let opacity = if e.opacity < 1.0 { format!(" opacity=\"{}\"", n(e.opacity)) } else { String::new() };
     match size {

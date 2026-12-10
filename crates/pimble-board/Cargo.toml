@@ -8,6 +8,8 @@ description = "Boards (docs/IMAGE_MARKUP_CONTRACT.md): the co-edited board docum
 
 [dependencies]
 pimble-crdt = { workspace = true }
+# Pictures decoded at the size drawn (`Picture::decode_reduced`).
+pimble-image = { workspace = true }
 yrs = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }

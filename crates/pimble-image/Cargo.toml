@@ -10,3 +10,10 @@ description = "Fitting a picture under Pimble's size limit before it is stored: 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pimble-core = { workspace = true }
 thiserror = { workspace = true }
+# Decoding at the size drawn (src/reduced.rs). `image` decodes JPEG with
+# zune-jpeg, which cannot scale in the DCT; jpeg-decoder (image-rs, MIT or
+# Apache-2.0, pure Rust, wasm too) can: 1/2, 1/4 and 1/8 of each side.
+# Without rayon: one picture decodes on the thread that asked.
+jpeg-decoder = { version = "0.3", default-features = false }
+# PNG a row at a time, the same version `image` uses.
+png = "0.18"

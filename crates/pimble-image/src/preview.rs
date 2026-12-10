@@ -2,15 +2,14 @@
 //! what a picture in text hands the renderer, which decodes whatever it is
 //! given at full size and keeps it. A phone's photo shown in a column a
 //! thousand pixels wide is a 50 MB decode at full size and a 4 MB one at the
-//! column's.
-
-use std::io::Cursor;
+//! column's; it is decoded at no more than twice the column's width
+//! ([`crate::decode_reduced`]), never at full size first.
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader};
+use image::{DynamicImage, ImageEncoder};
 
-use crate::{has_transparency, JPEG_QUALITY};
+use crate::{decode_reduced, header, reduction_keeping, has_transparency, JPEG_QUALITY};
 
 /// `bytes` (a stored picture) made at most `max_width` pixels wide, its
 /// height in proportion, turned upright by its EXIF orientation and keeping
@@ -18,21 +17,21 @@ use crate::{has_transparency, JPEG_QUALITY};
 /// at quality 90. `None` when the picture is that narrow already (show it as
 /// it is) or cannot be read here (an AVIF: the renderer may read it).
 pub fn preview(bytes: &[u8], max_width: u32) -> Option<Vec<u8>> {
-    let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
-    let orientation = decoder.orientation().ok()?;
-    let icc = decoder.icc_profile().ok().flatten();
-    let mut upright = DynamicImage::from_decoder(decoder).ok()?;
-    upright.apply_orientation(orientation);
-    let width = upright.width();
+    let header = header(bytes)?;
+    let (width, height) = header.upright_size();
     let max_width = max_width.max(1);
     if width <= max_width {
         return None;
     }
-    let height = ((upright.height() as u64 * max_width as u64).div_ceil(width as u64)).max(1) as u32;
+    // Decoded at the coarsest power of two still at least as wide as shown.
+    let reduced = decode_reduced(bytes, reduction_keeping(width, max_width)).ok()?;
+    let mut upright = DynamicImage::ImageRgba8(reduced.image);
+    upright.apply_orientation(header.orientation);
+    let height = ((height as u64 * max_width as u64).div_ceil(width as u64)).max(1) as u32;
     // An area average: every pixel of the picture counts once.
     let small = upright.thumbnail_exact(max_width, height);
     drop(upright);
-    encode(&small, icc).ok()
+    encode(&small, header.icc).ok()
 }
 
 /// PNG for a picture with transparency, JPEG at quality 90 for one without,
@@ -60,6 +59,7 @@ fn encode(picture: &DynamicImage, icc: Option<Vec<u8>>) -> Result<Vec<u8>, image
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
     use image::{ImageFormat, Rgba, RgbaImage};
 
     fn png(picture: &RgbaImage) -> Vec<u8> {

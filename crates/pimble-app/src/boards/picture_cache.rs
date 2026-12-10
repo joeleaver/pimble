@@ -63,19 +63,10 @@ pub(super) fn picture_source() -> BoardPictures {
     BoardPictures
 }
 
-/// The pictures an exact copy draws from (export, copy, flattening): every
-/// one at full detail, never a coarser one meanwhile, whatever size it is
-/// drawn at.
-pub(super) struct FullPictures;
-
-impl PictureSource for FullPictures {
-    fn picture(&self, src: &str) -> Option<Arc<Picture>> {
-        look(src, 1, false)
-    }
-
-    fn picture_for(&self, src: &str, _scale: f32) -> Option<Arc<Picture>> {
-        look(src, 1, false)
-    }
+/// The picture `src` when a view holds it at full detail; asks for nothing
+/// (an exact copy, [`super::full_pictures`], decodes its own otherwise).
+pub(super) fn held_at_full(src: &str) -> Option<Arc<Picture>> {
+    PICTURES.with(|p| p.borrow().decoded.get(src).filter(|picture| picture.reduction() == 1).cloned())
 }
 
 /// The picture `src` for a draw that needs it held at `need` or finer: the
@@ -127,11 +118,16 @@ pub(super) fn seed_picture(src: &str, picture: Arc<Picture>, bytes: Vec<u8>) {
 
 /// A picture's bytes as stored, when this window has them.
 pub(super) fn picture_bytes(src: &str) -> Option<Vec<u8>> {
+    picture_bytes_shared(src).map(|bytes| bytes.as_ref().clone())
+}
+
+/// [`picture_bytes`], without copying them.
+pub(super) fn picture_bytes_shared(src: &str) -> Option<Arc<Vec<u8>>> {
     if let Some(bytes) = PICTURES.with(|p| p.borrow().raw.get(src).cloned()) {
-        return Some(bytes.as_ref().clone());
+        return Some(bytes);
     }
     let url = BlobUrl::parse(src)?;
-    crate::pictures::held_bytes(&url).map(|b| b.as_ref().clone())
+    crate::pictures::held_bytes(&url)
 }
 
 /// Fetch what the last frames wanted, through the one picture cache

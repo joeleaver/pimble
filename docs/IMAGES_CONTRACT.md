@@ -198,7 +198,9 @@ store's images stay on the machine.
   placeholder with "This picture has not arrived yet." and loads when it does.
 - **At the size shown** (2026-12-09): a picture in text is a canvas, and its loader hands
   rinch the picture made at the width it is shown at, never its original bytes when
-  those are wider (`pimble_image::preview`), and a `pimble-blob:` picture with no canvas
+  those are wider (`pimble_image::preview`, decoded from the header's size at the
+  coarsest power of two still as wide as shown: a JPEG scaled in its DCT, a PNG a row
+  at a time, never the full size first), and a `pimble-blob:` picture with no canvas
   (put in before every picture was one) is answered the same way, by the same loader
   (`text_boards`); boards hold each picture decoded at the
   detail they draw it at. docs/IMAGE_MARKUP_CONTRACT.md, "Pictures held at the size

@@ -13,7 +13,8 @@
 //! quality 90. An animated GIF over the limit keeps its first frame as a still.
 //!
 //! [`preview`] is the other way a picture is made smaller: for showing, at the width
-//! it is shown at, never stored.
+//! it is shown at, never stored; [`decode_reduced`] decodes a picture at the size it
+//! is drawn at, without its full-size pixels where its codec allows.
 
 use std::io::Cursor;
 
@@ -23,7 +24,9 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use pimble_core::{ImageMime, MAX_IMAGE_BYTES};
 
 mod preview;
+mod reduced;
 pub use preview::preview;
+pub use reduced::{decode_reduced, header, reduced_size, reduction_keeping, size, Header, Reduced};
 
 /// The quality an oversize picture without transparency is rewritten at.
 const JPEG_QUALITY: u8 = 90;

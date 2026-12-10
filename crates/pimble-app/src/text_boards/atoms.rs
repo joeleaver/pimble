@@ -293,8 +293,8 @@ pub(crate) fn rebind_pasted_boards(schema: &rinch_editor_core::Schema, slice: &r
             return Some(PastedCanvas::Empty);
         }
         let blob = BlobUrl::parse(src)?;
-        let picture = crate::pictures::held_bytes(&blob).and_then(|bytes| Picture::decode(&bytes).ok())?;
-        Some(PastedCanvas::Fresh(blob, picture.width(), picture.height()))
+        let (width, height) = crate::pictures::held_bytes(&blob).and_then(|bytes| pimble_board::picture_size(&bytes))?;
+        Some(PastedCanvas::Fresh(blob, width, height))
     }
     fn concerns(node: &EditorNode) -> bool {
         node.type_name() == "image" && (node.attrs().get_str(BOARD_ATTR).is_some_and(|b| !b.is_empty()) || node.attrs().get_str("src").is_some_and(is_canvas_src))

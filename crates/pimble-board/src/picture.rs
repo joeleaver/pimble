@@ -130,19 +130,17 @@ impl Picture {
     }
 
     /// Decode a blob's bytes held `reduction` times smaller on each side
-    /// (rounded to a power of two, at most [`MAX_REDUCTION`]): the decode
-    /// at full size is let go of before this returns, so what stays is the
-    /// size asked for.
+    /// (rounded to a power of two, at most [`MAX_REDUCTION`]), never holding
+    /// the picture at full size to get there where its codec allows: a JPEG
+    /// is scaled in the DCT, a PNG read a row at a time
+    /// ([`pimble_image::decode_reduced`]). As stored: its EXIF orientation
+    /// is not applied, as it never was on a board.
     pub fn decode_reduced(bytes: &[u8], reduction: u32) -> Result<Picture, image::ImageError> {
-        let img = image::load_from_memory(bytes)?;
-        let full = (img.width(), img.height());
         let r = reduction.clamp(1, MAX_REDUCTION).next_power_of_two();
-        let (w, h) = held_size(full, r);
-        // An area average: every pixel of the picture counts once.
-        let img = if r > 1 { img.thumbnail_exact(w, h) } else { img };
-        let rgba = img.into_rgba8();
-        let (w, h) = rgba.dimensions();
-        Picture::held_from_rgba(full, r, w, h, rgba.into_raw()).ok_or_else(|| {
+        let reduced = pimble_image::decode_reduced(bytes, r)?;
+        let (w, h) = reduced.image.dimensions();
+        debug_assert_eq!((w, h), held_size(reduced.full, r));
+        Picture::held_from_rgba(reduced.full, r, w, h, reduced.image.into_raw()).ok_or_else(|| {
             image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
         })
     }
@@ -196,19 +194,23 @@ impl Picture {
         }
     }
 
-    /// How many of the picture's own pixels one pixel of `pixmap` (the held
-    /// pixels or one of their smaller copies) spans, across and down.
-    fn factors_of(&self, pixmap: &Pixmap) -> (f32, f32) {
-        (self.full.0 as f32 / pixmap.width().max(1) as f32, self.full.1 as f32 / pixmap.height().max(1) as f32)
+    /// The held pixels, and how many of the picture's own pixels one of them
+    /// spans on a side: exactly the reduction, held pixel `i` covering the
+    /// picture's pixels `i * r` to `(i + 1) * r` (the last one, of a picture
+    /// whose side is not a multiple of it, covering fewer). That is how every
+    /// smaller copy is made: a decode at reduced size
+    /// (`pimble_image::decode_reduced`) and each half-size copy alike.
+    fn held(&self) -> (&Pixmap, f32) {
+        (&self.base, self.reduction as f32)
     }
 
     /// The copy to sample when one picture pixel lands on `scale` output
     /// pixels, and how many of the picture's own pixels one of its pixels
-    /// spans, across and down.
-    fn level_for(&self, scale: f32) -> (&Pixmap, (f32, f32)) {
+    /// spans on a side.
+    fn level_for(&self, scale: f32) -> (&Pixmap, f32) {
         let held = self.reduction as f32;
         if scale * held >= 0.5 {
-            return (&self.base, self.factors_of(&self.base));
+            return self.held();
         }
         let levels = self.levels.get_or_init(|| {
             let mut out: Vec<Pixmap> = Vec::new();
@@ -233,13 +235,19 @@ impl Picture {
             factor *= 2.0;
             chosen = level;
         }
-        (chosen, self.factors_of(chosen))
+        (chosen, factor)
     }
 }
 
 /// The size a picture of `full` pixels is held at, reduced `r` times.
 fn held_size(full: (u32, u32), r: u32) -> (u32, u32) {
-    (full.0.div_ceil(r).max(1), full.1.div_ceil(r).max(1))
+    pimble_image::reduced_size(full, r)
+}
+
+/// The pixel size stored in a picture's bytes, read from its header without
+/// decoding it (what a new canvas of a picture, or an SVG export, needs).
+pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    pimble_image::size(bytes)
 }
 
 /// A 2x2 box-filtered half-size copy.
@@ -377,8 +385,8 @@ pub(crate) fn draw_picture_rect(pixmap: &mut Pixmap, picture: &Picture, r: Rect,
     // Picture pixels to element space.
     let (kx, ky) = (r.w / crop.w, r.h / crop.h);
     let out_scale = ts_scale(&ts) * (kx * ky).abs().sqrt();
-    let (level, (fx, fy)) = if nearest { (&picture.base, picture.factors_of(&picture.base)) } else { picture.level_for(out_scale) };
-    let image_ts = Affine::from_row(kx * fx, 0.0, 0.0, ky * fy, r.x - crop.x * kx, r.y - crop.y * ky);
+    let (level, f) = if nearest { picture.held() } else { picture.level_for(out_scale) };
+    let image_ts = Affine::from_row(kx * f, 0.0, 0.0, ky * f, r.x - crop.x * kx, r.y - crop.y * ky);
     let full = ts.pre_concat(image_ts);
     // Exactly one pixel per pixel, unrotated, on whole pixels: no sampling.
     let exact = (full.sx - 1.0).abs() < 1e-4
@@ -414,8 +422,8 @@ pub(crate) fn draw_placed_picture(pixmap: &mut Pixmap, picture: &Picture, r: Rec
     }
     let Some(path) = rect_path(&r.inflate(0.5 / scale)) else { return };
     let (kx, ky) = (r.w / picture.width() as f32, r.h / picture.height() as f32);
-    let (level, (fx, fy)) = picture.level_for(scale * (kx * ky).abs().sqrt());
-    let image_ts = Affine::from_row(kx * fx, 0.0, 0.0, ky * fy, r.x, r.y);
+    let (level, f) = picture.level_for(scale * (kx * ky).abs().sqrt());
+    let image_ts = Affine::from_row(kx * f, 0.0, 0.0, ky * f, r.x, r.y);
     let shader = Pattern::new(level.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, image_ts);
     let paint = Paint { shader, anti_alias: true, ..Paint::default() };
     pixmap.fill_path(&path, &paint, FillRule::Winding, ts, None);

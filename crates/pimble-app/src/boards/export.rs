@@ -11,6 +11,7 @@
 
 use pimble_board::{render_area, render_svg, selection_bounds, Rendered};
 
+use super::full_pictures::{pictures_here, FullPictures};
 use super::*;
 use crate::toolbar::Picked;
 
@@ -85,13 +86,13 @@ fn scope(pane: PaneId, all: bool) -> Option<Scope> {
 /// off, fetched again now), or nothing shows.
 fn rendered(scope: &Scope) -> Result<Rendered, &'static str> {
     all_pictures_here(&scope.snapshot)?;
-    render_area(&scope.snapshot, &FullPictures, scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
+    render_area(&scope.snapshot, &FullPictures::new(), scope.rect, EXPORT_SCALE, scope.background, scope.only.as_ref(), scope.trim)
         .ok_or(NOTHING_SHOWS)
 }
 
-/// [`pictures_ready`], as the sentence to say when one is not.
+/// [`pictures_here`], as the sentence to say when one is not.
 fn all_pictures_here(snapshot: &BoardSnapshot) -> Result<(), &'static str> {
-    if pictures_ready(snapshot) {
+    if pictures_here(snapshot) {
         Ok(())
     } else {
         Err(STILL_ARRIVING)
@@ -264,7 +265,7 @@ pub(super) fn flatten(store: AppStore, pane: PaneId) {
         let rect = snapshot.render_rect()?;
         let background = snapshot.page.as_ref().map(|p| p.fill.unwrap_or(Color::WHITE));
         Some(all_pictures_here(&snapshot).and_then(|()| {
-            render_area(&snapshot, &FullPictures, rect, EXPORT_SCALE, background, None, background.is_none()).ok_or(NOTHING_SHOWS)
+            render_area(&snapshot, &FullPictures::new(), rect, EXPORT_SCALE, background, None, background.is_none()).ok_or(NOTHING_SHOWS)
         }))
     }) else {
         crate::events::show_notice(store, NOTHING_SHOWS.to_string());
@@ -318,32 +319,11 @@ pub(super) fn picked_raw(store: AppStore, picked: &Picked) -> Option<pimble_boar
         return Some(raw);
     }
     let blob = BlobUrl::parse(&picked.src)?;
-    let bytes = picture_bytes(&picked.src)?;
-    let size = Picture::decode(&bytes).map(|p| (p.width(), p.height())).ok()?;
+    let size = picture_bytes_shared(&picked.src).and_then(|bytes| pimble_board::picture_size(&bytes))?;
     let doc = NodeDoc::new();
     let board = Board::in_text(&doc, "export");
     build_board(&board, None, Some((&blob, size.0, size.1)));
     board.read()
-}
-
-/// Decode now every picture `snapshot` names whose bytes this window holds;
-/// false (and they are asked for) when one is not here yet.
-fn pictures_ready(snapshot: &BoardSnapshot) -> bool {
-    let source = FullPictures;
-    let mut ready = true;
-    for src in snapshot.picture_srcs() {
-        if pimble_board::PictureSource::picture(&source, &src).is_some() {
-            continue;
-        }
-        match picture_bytes(&src).and_then(|bytes| Picture::decode(&bytes).ok().map(|p| (p, bytes))) {
-            Some((picture, bytes)) => seed_picture(&src, Arc::new(picture), bytes),
-            None => ready = false,
-        }
-    }
-    if !ready {
-        request_wanted_pictures();
-    }
-    ready
 }
 
 const NOT_ARRIVED: &str = "This picture has not arrived on this device yet.";
@@ -353,7 +333,7 @@ const NOT_ARRIVED: &str = "This picture has not arrived on this device yet.";
 fn picked_scope(store: AppStore, picked: &Picked, all: bool) -> Result<Scope, &'static str> {
     let raw = picked_raw(store, picked).ok_or(NOT_ARRIVED)?;
     let snapshot = BoardSnapshot::build_with(Some(raw), ViewOptions { show_all: all, ..ViewOptions::default() });
-    if !pictures_ready(&snapshot) {
+    if !pictures_here(&snapshot) {
         return Err(NOT_ARRIVED);
     }
     // An embed showing one frame: that frame, as a selected frame exports.
