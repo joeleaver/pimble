@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use pimble_core::{EntryVersion, LeftShare, MountRef, Node, NodeId, NodeMetadata, Place, Store, StoreId, StoreKind, StoreLocation, SyncState};
 use pimble_crdt::{NodeDoc, NodeUpdateEffect, Tree, TreeEdit};
@@ -69,6 +71,13 @@ pub struct StoreManager {
     /// The runtime every store's tasks, heavy jobs and clocks go through
     /// (seam C), and the server's with it.
     runtime: Runtime,
+    /// The clock every local store's documents are ticked from, so least
+    /// recently used means the same across stores
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 4).
+    clock: Arc<AtomicU64>,
+    /// The bytes of document files kept decoded beside what is pinned,
+    /// across every local store (section 9), shared with each.
+    budget: Arc<AtomicU64>,
 }
 
 impl StoreManager {
@@ -83,7 +92,75 @@ impl StoreManager {
             state_root: None,
             disk: Disk::default(),
             runtime: Runtime::default(),
+            clock: Arc::new(AtomicU64::new(0)),
+            budget: Arc::new(AtomicU64::new(crate::initial_doc_budget())),
         }
+    }
+
+    /// The same manager keeping `budget` bytes of document files decoded
+    /// beside what is pinned (a test's; a server keeps [`crate::DOC_BUDGET`]).
+    pub fn with_doc_budget(self, budget: u64) -> Self {
+        self.budget.store(budget, Ordering::Relaxed);
+        self
+    }
+
+    /// Set the bytes of document files kept decoded beside what is pinned,
+    /// across every local store (a test's: a server keeps
+    /// [`crate::DOC_BUDGET`]). Takes effect at the next trim.
+    pub fn set_doc_budget(&mut self, budget: u64) {
+        self.budget.store(budget, Ordering::Relaxed);
+    }
+
+    /// Hold `store` as open, its documents ticked from this manager's clock
+    /// and kept within its budget.
+    fn insert_local(&mut self, id: StoreId, mut store: LocalStore) {
+        store.managed_by(self.clock.clone(), self.budget.clone());
+        self.local_stores.insert(id, store);
+        self.trim();
+    }
+
+    /// Put to rest, least recently used first across every local store, the
+    /// documents nobody has open or left unwritten that are over the budget
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 4): what every flush ends with.
+    pub fn trim(&mut self) {
+        let budget = self.budget.load(Ordering::Relaxed);
+        let mut all: Vec<(u64, StoreId, NodeId, u64)> = Vec::new();
+        for (&store_id, store) in &self.local_stores {
+            all.extend(store.evictable().into_iter().map(|(tick, id, weight)| (tick, store_id, id, weight)));
+        }
+        let mut total: u64 = all.iter().map(|(.., weight)| weight).sum();
+        all.sort_by_key(|(tick, store_id, id, _)| (*tick, store_id.to_string(), id.to_string()));
+        for (_, store_id, id, weight) in all {
+            if total <= budget {
+                break;
+            }
+            total -= weight;
+            if let Some(store) = self.local_stores.get_mut(&store_id) {
+                store.rest(id);
+            }
+        }
+    }
+
+    /// The documents of local store `store_id` someone has open (presence),
+    /// which are never put to rest: the whole set, whenever it changes.
+    pub fn set_open(&mut self, store_id: StoreId, open: HashSet<NodeId>) -> Result<()> {
+        self.local_mut(store_id)?.set_open(open);
+        Ok(())
+    }
+
+    /// The documents of local store `store_id` found holding less than their
+    /// entries said since the last call (`LocalStore::take_regressed`).
+    pub fn take_regressed(&mut self, store_id: StoreId) -> Vec<NodeId> {
+        self.local_stores.get_mut(&store_id).map(LocalStore::take_regressed).unwrap_or_default()
+    }
+
+    /// Per local store, how many documents are resident and their files'
+    /// bytes (`LocalStore::resident_footprint`).
+    pub fn resident_footprint(&self) -> Vec<(StoreId, usize, u64)> {
+        self.local_stores.iter().map(|(&id, store)| {
+            let (count, bytes) = store.resident_footprint();
+            (id, count, bytes)
+        }).collect()
     }
 
     /// A store manager whose local stores keep this computer's state under
@@ -188,7 +265,7 @@ impl StoreManager {
                     store.set_state_root(root);
                 }
                 let id = store.id;
-                self.local_stores.insert(id, store);
+                self.insert_local(id, store);
                 id
             }
             StoreKind::Vault => {
@@ -233,7 +310,7 @@ impl StoreManager {
         }
         let id = store.id;
         self.registry.register(id, StoreEndpoint::Local { path: path.to_path_buf() });
-        self.local_stores.insert(id, store);
+        self.insert_local(id, store);
         self.newly_opened.push(id);
         Ok(id)
     }
@@ -262,7 +339,7 @@ impl StoreManager {
                     info!("Store {} is already open", id);
                     return Ok(id);
                 }
-                self.local_stores.insert(id, store);
+                self.insert_local(id, store);
                 id
             }
             StoreKind::Vault => {
@@ -292,7 +369,7 @@ impl StoreManager {
         let id = store.id;
         self.registry.register(id, StoreEndpoint::Local { path: path.as_ref().to_path_buf() });
         if !self.is_open(id) {
-            self.local_stores.insert(id, store);
+            self.insert_local(id, store);
             self.newly_opened.push(id);
         }
         id
@@ -515,7 +592,7 @@ impl StoreManager {
         }
         let id = store.id;
         self.registry.register(id, StoreEndpoint::Local { path: path.to_path_buf() });
-        self.local_stores.insert(id, store);
+        self.insert_local(id, store);
         self.newly_opened.push(id);
         Ok(id)
     }
@@ -544,13 +621,17 @@ impl StoreManager {
 
     /// Flush a store to disk
     pub async fn flush(&mut self, store_id: StoreId) -> Result<()> {
-        self.local_mut(store_id)?.flush().await
+        self.local_mut(store_id)?.flush().await?;
+        self.trim();
+        Ok(())
     }
 
     /// Put documents `ids` of local store `store_id` on the disk now
     /// (`LocalStore::flush_nodes_durably`).
     pub async fn flush_nodes_durably(&mut self, store_id: StoreId, ids: &[NodeId]) -> Result<()> {
-        self.local_mut(store_id)?.flush_nodes_durably(ids).await
+        self.local_mut(store_id)?.flush_nodes_durably(ids).await?;
+        self.trim();
+        Ok(())
     }
 
     /// Flush all stores to disk
@@ -558,6 +639,7 @@ impl StoreManager {
         for store in self.local_stores.values_mut() {
             store.flush().await?;
         }
+        self.trim();
         Ok(())
     }
 

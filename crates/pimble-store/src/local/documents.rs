@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use chrono::Utc;
 use pimble_core::{Node, NodeId};
 use pimble_crdt::{DocMut, NodeUpdateEffect, Tree, TreeEdit};
+use pimble_crdt::HeldDoc;
 use tracing::debug;
 
 use super::LocalStore;
@@ -17,21 +18,54 @@ impl LocalStore {
         &self.tree
     }
 
-    /// The tree, to edit. Nothing edited through it is marked dirty: call
-    /// [`LocalStore::mark_dirty`] for every id the resulting `TreeEdit`
-    /// names, or nothing of it reaches disk.
-    pub fn tree_mut(&mut self) -> &mut Tree {
+    /// The tree, to edit, in this crate's tests: nothing edited through it is
+    /// marked dirty or woken. Every other caller edits through the store's
+    /// methods, which wake what an edit needs (docs/DOCS_AT_REST_CONTRACT.md
+    /// section 4).
+    #[cfg(test)]
+    pub(crate) fn tree_mut(&mut self) -> &mut Tree {
         &mut self.tree
     }
 
     /// A held document (a node, a tombstone or one whose content arrived
-    /// before its place), to edit: marked dirty at once, since a caller
-    /// asking for `&mut` is about to change it. `NodeNotFound` when no
-    /// document is held under `node_id`.
-    pub fn node_doc(&mut self, node_id: NodeId) -> Result<DocMut<'_>> {
-        let doc = self.tree.doc_mut(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
+    /// before its place), to edit: woken when at rest, and marked dirty at
+    /// once, since a caller asking for `&mut` is about to change it.
+    /// `NodeNotFound` when no document is held under `node_id`.
+    pub async fn node_doc(&mut self, node_id: NodeId) -> Result<DocMut<'_>> {
+        self.wake(&[node_id]).await?;
+        if !self.tree.is_resident(node_id) {
+            return Err(StoreError::NodeNotFound(node_id));
+        }
+        self.note_resident(node_id);
         self.dirty.insert(node_id);
-        Ok(doc)
+        self.trim();
+        self.tree.resident_mut(node_id).ok_or(StoreError::NodeNotFound(node_id))
+    }
+
+    /// Stamp `node_id`'s `modified_at` with now (`Tree::touch_modified`),
+    /// marking it dirty.
+    pub async fn touch_modified(&mut self, node_id: NodeId) -> Result<TreeEdit> {
+        let now = super::now();
+        let edit = self.resident(|tree| tree.touch_modified(node_id, &now)).await?;
+        self.mark_edit_dirty(&edit);
+        self.trim();
+        Ok(edit)
+    }
+
+    /// Set aside the updates `node_id`'s document holds parked
+    /// (`NodeDoc::set_aside_parked`), marking it dirty when there were any:
+    /// what they were, or `None` when none waited.
+    pub async fn set_aside_parked(&mut self, node_id: NodeId) -> Result<Option<Vec<u8>>> {
+        if self.tree.entry(node_id).is_none_or(|entry| entry.parked.is_none()) {
+            return Ok(None);
+        }
+        let was_dirty = self.dirty.contains(&node_id);
+        let dropped = self.node_doc(node_id).await?.set_aside_parked();
+        if dropped.is_none() && !was_dirty {
+            self.dirty.remove(&node_id);
+        }
+        self.trim();
+        Ok(dropped)
     }
 
     /// Merge a peer's update (a delta, a reconciliation diff, or a whole
@@ -42,18 +76,22 @@ impl LocalStore {
     /// reflected here) marks nothing dirty. Nothing is repaired or stamped
     /// here: the caller applies a batch, then runs `repair_tree` once when
     /// any effect reports `structure`.
-    pub fn apply_node_update(&mut self, node_id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
-        let effect = self.tree.apply_update(node_id, update).map_err(StoreError::from)?;
+    ///
+    /// A document at rest is woken first: a merge reads and writes it whole.
+    pub async fn apply_node_update(&mut self, node_id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
+        let effect = self.resident(|tree| tree.apply_update(node_id, update)).await?;
+        self.note_resident(node_id);
         // An update that only parks (it waits behind a gap) changes nothing
         // integrated, but the saved document carries it: it has to reach the
         // disk like any change. Before 2026-11-22 it did only when something
         // else changed the document, so a restart could lose it after a
         // link had recorded reading the entry that brought it
         // (docs/ONE_CODEBASE_CONTRACT.md, "Built: wave 0").
-        let parked = !effect.changed && self.tree.doc(node_id).is_some_and(|doc| doc.missing().is_some());
+        let parked = !effect.changed && self.tree.entry(node_id).is_some_and(|entry| entry.parked.is_some());
         if effect.changed || parked {
             self.dirty.insert(node_id);
         }
+        self.trim();
         Ok(effect)
     }
 
@@ -68,9 +106,17 @@ impl LocalStore {
 
     /// Everything `node_id`'s document has that a peer at `state_vector`
     /// (v1-encoded) lacks. `NodeNotFound` as for `node_state_vector`.
-    pub fn node_diff_since(&self, node_id: NodeId, state_vector: &[u8]) -> Result<Vec<u8>> {
-        let doc = self.tree.doc(node_id).ok_or(StoreError::NodeNotFound(node_id))?;
+    /// A document at rest is read from its file and not kept.
+    pub async fn node_diff_since(&self, node_id: NodeId, state_vector: &[u8]) -> Result<Vec<u8>> {
+        let doc = self.peek(node_id).await?.ok_or(StoreError::NodeNotFound(node_id))?;
         doc.diff_since(state_vector).map_err(StoreError::from)
+    }
+
+    /// `node_id`'s whole document, saved (`HeldDoc::save`): read from its
+    /// file when it is at rest. `NodeNotFound` when no document is held.
+    pub async fn node_doc_bytes(&self, node_id: NodeId) -> Result<Vec<u8>> {
+        let doc = self.peek(node_id).await?.ok_or(StoreError::NodeNotFound(node_id))?;
+        Ok(HeldDoc::save(&doc))
     }
 
     /// Every held document's id, tombstones and content-only documents
@@ -85,13 +131,19 @@ impl LocalStore {
     }
 
     /// Mark `node_id`'s document as needing a flush (an edit made through
-    /// `tree_mut`).
+    /// [`LocalStore::node_doc`]). Only a resident document can be dirty: one
+    /// at rest has nothing unwritten.
     pub fn mark_dirty(&mut self, node_id: NodeId) {
-        self.dirty.insert(node_id);
+        if self.tree.is_resident(node_id) {
+            self.dirty.insert(node_id);
+        }
     }
 
     pub(super) fn mark_edit_dirty(&mut self, edit: &TreeEdit) {
-        self.dirty.extend(edit.node_ids());
+        for id in edit.node_ids() {
+            self.note_resident(id);
+            self.dirty.insert(id);
+        }
     }
 
     /// Get a node by ID (`Tree::node`: its fields, its children and its
@@ -99,8 +151,14 @@ impl LocalStore {
     /// that answers to judge per caller). `NodeNotFound` for an id with no
     /// document, a tombstone, or a document whose `node` root has not
     /// arrived yet.
-    pub fn get_node(&self, node_id: NodeId) -> Result<Node> {
-        self.tree.node(node_id).map_err(|_| StoreError::NodeNotFound(node_id))
+    ///
+    /// A document at rest is read from its file for the content and not
+    /// kept (docs/DOCS_AT_REST_CONTRACT.md section 4, "Reading without
+    /// waking").
+    pub async fn get_node(&self, node_id: NodeId) -> Result<Node> {
+        let mut node = self.tree.node_without_content(node_id).map_err(|_| StoreError::NodeNotFound(node_id))?;
+        node.content = self.node_doc_bytes(node_id).await?;
+        Ok(node)
     }
 
     /// [`LocalStore::get_node`] without requiring the node to be live, for
@@ -136,6 +194,7 @@ impl LocalStore {
             self.write_manifest().await?;
         }
 
+        self.trim();
         debug!("Flushed store {} to disk", self.id);
         Ok(())
     }
@@ -158,13 +217,26 @@ impl LocalStore {
             self.disk.sync_file(self.node_doc_path(node_id)).await?;
         }
         self.disk.sync_dir(self.path.join(Self::NODES_DIR)).await;
+        self.trim();
         Ok(())
     }
 
-    /// Get children of a node
-    pub fn get_children(&self, node_id: NodeId) -> Result<Vec<Node>> {
+    /// [`LocalStore::get_node`] with its content left empty, from the index
+    /// alone: for a reader that wants the node's fields, place or children,
+    /// never a document read.
+    pub fn get_node_without_content(&self, node_id: NodeId) -> Result<Node> {
+        self.tree.node_without_content(node_id).map_err(|_| StoreError::NodeNotFound(node_id))
+    }
+
+    /// The live children of a node, each with its content (documents at
+    /// rest are read from their files and not kept).
+    pub async fn get_children(&self, node_id: NodeId) -> Result<Vec<Node>> {
         let children_ids = self.tree.get_children(node_id).map_err(|_| StoreError::NodeNotFound(node_id))?;
-        children_ids.into_iter().map(|child_id| self.get_node(child_id)).collect()
+        let mut children = Vec::with_capacity(children_ids.len());
+        for child_id in children_ids {
+            children.push(self.get_node(child_id).await?);
+        }
+        Ok(children)
     }
 
     pub(super) fn node_doc_path(&self, node_id: NodeId) -> PathBuf {
@@ -192,8 +264,8 @@ mod tests {
         let mut store = LocalStore::create(&store_path, "Test Store").await.unwrap();
         let root_id = store.root_node_id();
 
-        let (doc1_id, _) = store.create_node(Node::document("Doc 1"), Some(root_id)).unwrap();
-        let (doc2_id, _) = store.create_node(Node::document("Doc 2"), Some(root_id)).unwrap();
+        let (doc1_id, _) = store.create_node(Node::document("Doc 1"), Some(root_id)).await.unwrap();
+        let (doc2_id, _) = store.create_node(Node::document("Doc 2"), Some(root_id)).await.unwrap();
 
         let ids = store.list_node_ids();
         assert_eq!(ids.len(), 3); // root + 2 docs
@@ -213,11 +285,11 @@ mod tests {
             let root_id = store.root_node_id();
 
             let node = Node::document("Content Doc");
-            doc_id = store.create_node(node, Some(root_id)).unwrap().0;
+            doc_id = store.create_node(node, Some(root_id)).await.unwrap().0;
 
             // Seed the node with a content snapshot, the importer's way.
             let base = NodeDoc::from_plain_text("hi").unwrap();
-            let effect = store.update_node_content(doc_id, base.save()).unwrap();
+            let effect = store.update_node_content(doc_id, base.save()).await.unwrap();
             assert!(effect.changed && effect.content && !effect.structure);
 
             // Merge in a diff produced by an independent second document that
@@ -225,22 +297,22 @@ mod tests {
             let richer = NodeDoc::from_plain_text("hi\nthere").unwrap();
             let base_sv = base.state_vector();
             let diff = richer.diff_since(&base_sv).unwrap();
-            let effect = store.apply_node_update(doc_id, &diff).unwrap();
+            let effect = store.apply_node_update(doc_id, &diff).await.unwrap();
             assert!(effect.changed && effect.content);
 
             // The same bytes again change nothing and dirty nothing.
             store.flush().await.unwrap();
-            let effect = store.apply_node_update(doc_id, &diff).unwrap();
+            let effect = store.apply_node_update(doc_id, &diff).await.unwrap();
             assert!(!effect.changed);
             assert!(store.dirty.is_empty());
 
-            assert!(matches!(store.update_node_content(NodeId::new(), base.save()), Err(StoreError::NodeNotFound(_))));
+            assert!(matches!(store.update_node_content(NodeId::new(), base.save()).await, Err(StoreError::NodeNotFound(_))));
         }
 
         // Reopen and verify the merged content survived a round trip through
         // disk, and that the node's place survived beside it.
         let store = LocalStore::open(&store_path).await.unwrap();
-        let node = store.get_node(doc_id).unwrap();
+        let node = store.get_node(doc_id).await.unwrap();
         let text = text_of(&node);
         assert!(text.contains("hi"), "expected merged text to contain \"hi\", got {:?}", text);
         assert!(text.contains("there"), "expected merged text to contain \"there\", got {:?}", text);
@@ -256,30 +328,30 @@ mod tests {
         // A peer creates a node in its copy of the store; its edit arrives
         // here document by document, the child's before the root's list.
         let mut peer = Tree::from_docs(root_id, HashMap::new());
-        peer.apply_update(root_id, &store.tree().doc(root_id).unwrap().save()).unwrap();
+        peer.apply_update(root_id, &store.node_doc_bytes(root_id).await.unwrap()).unwrap();
         let child_id = NodeId::new();
         let edit = peer.add_node(child_id, Some(root_id), Place::Last, "document", "From peer", &now()).unwrap();
 
         assert!(matches!(store.node_state_vector(child_id), Err(StoreError::NodeNotFound(_))));
         for (id, update) in &edit.touched {
-            let effect = store.apply_node_update(*id, update).unwrap();
+            let effect = store.apply_node_update(*id, update).await.unwrap();
             assert!(effect.changed && effect.structure);
         }
         assert!(store.doc_ids().contains(&child_id));
         assert!(store.node_state_vector(child_id).is_ok());
         assert!(store.dirty.contains(&child_id) && store.dirty.contains(&root_id));
-        let child = store.get_node(child_id).unwrap();
+        let child = store.get_node(child_id).await.unwrap();
         assert_eq!(child.metadata.title, "From peer");
-        assert_eq!(store.get_node(root_id).unwrap().children, vec![child_id]);
+        assert_eq!(store.get_node(root_id).await.unwrap().children, vec![child_id]);
 
         // Content that arrives before its place makes a document that is
         // not a node yet: held, but neither listed nor fetched.
         let early_id = NodeId::new();
-        let effect = store.apply_node_update(early_id, &NodeDoc::from_plain_text("early").unwrap().save()).unwrap();
+        let effect = store.apply_node_update(early_id, &NodeDoc::from_plain_text("early").unwrap().save()).await.unwrap();
         assert!(effect.changed && effect.content && !effect.structure);
         assert!(store.doc_ids().contains(&early_id));
         assert!(!store.list_node_ids().contains(&early_id));
-        assert!(store.get_node(early_id).is_err());
+        assert!(store.get_node(early_id).await.is_err());
         assert!(store.tree().validate_tree().is_empty(), "a content-only document is not a tree issue");
     }
 
@@ -291,22 +363,24 @@ mod tests {
         let store_path = dir.path().join("test.pimble");
         let mut store = LocalStore::create(&store_path, "Store").await.unwrap();
         let root_id = store.root_node_id();
-        let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).unwrap();
+        let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).await.unwrap();
         store.flush().await.unwrap();
 
         // Elsewhere, two changes one after the other; only the second comes.
-        let mut elsewhere = NodeDoc::load(&store.tree.doc(a_id).unwrap().save()).unwrap();
+        let mut elsewhere = NodeDoc::load(&store.node_doc_bytes(a_id).await.unwrap()).unwrap();
         let _first = elsewhere.append_markdown("first").unwrap();
         let second = elsewhere.append_markdown("second").unwrap();
-        let effect = store.apply_node_update(a_id, &second).unwrap();
+        let effect = store.apply_node_update(a_id, &second).await.unwrap();
         assert!(!effect.changed, "nothing integrated changed");
-        assert!(store.tree.doc(a_id).unwrap().missing().is_some(), "it waits");
+        assert!(store.tree.entry(a_id).unwrap().parked.is_some(), "it waits");
+        assert!(store.peek(a_id).await.unwrap().unwrap().missing().is_some(), "in the document too");
         assert!(store.dirty.contains(&a_id), "but the document is to be written");
         store.flush_nodes_durably(&[a_id]).await.unwrap();
         drop(store);
 
         let store = LocalStore::open(&store_path).await.unwrap();
-        assert!(store.tree.doc(a_id).unwrap().missing().is_some(), "still waiting after a restart, from the disk");
+        assert!(store.peek(a_id).await.unwrap().unwrap().missing().is_some(), "still waiting after a restart, from the disk");
+        assert!(store.tree.entry(a_id).unwrap().parked.is_some(), "and its entry says so");
     }
 
     #[tokio::test]
@@ -315,8 +389,8 @@ mod tests {
         let store_path = dir.path().join("test.pimble");
         let mut store = LocalStore::create(&store_path, "Store").await.unwrap();
         let root_id = store.root_node_id();
-        let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).unwrap();
-        let (b_id, _) = store.create_node(Node::document("B"), Some(root_id)).unwrap();
+        let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).await.unwrap();
+        let (b_id, _) = store.create_node(Node::document("B"), Some(root_id)).await.unwrap();
         store.flush().await.unwrap();
         assert!(store.dirty.is_empty());
 
@@ -324,9 +398,9 @@ mod tests {
         let (root_before, a_before, b_before) = (before(root_id), before(a_id), before(b_id));
 
         // A rename touches one document; the flush rewrites that one.
-        let mut metadata = store.get_node(a_id).unwrap().metadata;
+        let mut metadata = store.get_node(a_id).await.unwrap().metadata;
         metadata.title = "A renamed".into();
-        let edit = store.update_node_metadata(a_id, &metadata).unwrap();
+        let edit = store.update_node_metadata(a_id, &metadata).await.unwrap();
         assert_eq!(edit.node_ids(), vec![a_id]);
         assert_eq!(store.dirty, HashSet::from([a_id]));
         store.flush().await.unwrap();
@@ -337,12 +411,16 @@ mod tests {
         assert!(!tfs::exists(&node_file(&store_path, a_id).with_extension("tmp")), "no temp file left behind");
 
         // An edit through `tree_mut` reaches disk only once marked dirty.
+        // Held open, so that the flush between does not put it to rest
+        // (which would drop the unmarked edit, as it should).
+        store.set_open(HashSet::from([b_id]));
+        store.wake(&[b_id]).await.unwrap();
         store.tree_mut().set_title(b_id, "B renamed", &now()).unwrap();
         store.flush().await.unwrap();
         assert_eq!(before(b_id), b_before);
         store.mark_dirty(b_id);
         store.flush().await.unwrap();
         assert_ne!(before(b_id), b_before);
-        assert_eq!(LocalStore::open(&store_path).await.unwrap().get_node(b_id).unwrap().metadata.title, "B renamed");
+        assert_eq!(LocalStore::open(&store_path).await.unwrap().get_node(b_id).await.unwrap().metadata.title, "B renamed");
     }
 }

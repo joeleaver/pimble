@@ -65,6 +65,12 @@ pub enum StoreError {
     #[error("{0}")]
     BlobRefused(String),
 
+    /// A document the store holds at rest whose file is gone or does not
+    /// load (docs/DOCS_AT_REST_CONTRACT.md section 4): the store never stands
+    /// in an empty document for it.
+    #[error("Store {store_id}: document {node_id} is held but its file {reason}")]
+    DocumentUnreadable { store_id: StoreId, node_id: NodeId, reason: String },
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

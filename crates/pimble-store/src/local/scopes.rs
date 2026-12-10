@@ -158,8 +158,8 @@ impl LocalStore {
         }
         let mut awaited: HashSet<NodeId> = HashSet::new();
         for id in self.tree.list_node_ids() {
-            let Some(doc) = self.tree.doc(id) else { continue };
-            awaited.extend(doc.children().into_iter().filter(|child| !self.tree.doc(*child).is_some_and(|held| held.fields().is_ok())));
+            let Some(entry) = self.tree.entry(id) else { continue };
+            awaited.extend(entry.raw_children.iter().flatten().copied().filter(|child| !self.tree.entry(*child).is_some_and(|held| held.fields.is_some())));
         }
         awaited.into_iter().collect()
     }
@@ -215,13 +215,13 @@ mod tests {
         let owner_path = dir.path().join("owner.pimble");
         let mut owner = LocalStore::create(&owner_path, "Owner").await.unwrap();
         let root = owner.root_node_id();
-        let (r1, _) = owner.create_node(Node::folder("Share 1"), Some(root)).unwrap();
-        let (r2, _) = owner.create_node(Node::folder("Share 2"), Some(root)).unwrap();
-        let (a, _) = owner.create_node(Node::document("A"), Some(r1)).unwrap();
-        let (b, _) = owner.create_node(Node::document("B"), Some(r2)).unwrap();
-        let (b2, _) = owner.create_node(Node::document("B2"), Some(b)).unwrap();
-        let (elsewhere, _) = owner.create_node(Node::folder("Elsewhere"), Some(root)).unwrap();
-        let (stray, _) = owner.create_node(Node::document("Stray"), Some(elsewhere)).unwrap();
+        let (r1, _) = owner.create_node(Node::folder("Share 1"), Some(root)).await.unwrap();
+        let (r2, _) = owner.create_node(Node::folder("Share 2"), Some(root)).await.unwrap();
+        let (a, _) = owner.create_node(Node::document("A"), Some(r1)).await.unwrap();
+        let (b, _) = owner.create_node(Node::document("B"), Some(r2)).await.unwrap();
+        let (b2, _) = owner.create_node(Node::document("B2"), Some(b)).await.unwrap();
+        let (elsewhere, _) = owner.create_node(Node::folder("Elsewhere"), Some(root)).await.unwrap();
+        let (stray, _) = owner.create_node(Node::document("Stray"), Some(elsewhere)).await.unwrap();
 
         let mut partial = LocalStore::create_replica_with_scope(dir.path().join("partial.pimble"), owner.id, "Owner", root, vec![r1, r2]).await.unwrap();
         assert!(partial.is_partial());
@@ -231,23 +231,23 @@ mod tests {
         // shape a half-arrived edit has), and a stray whose parent is held
         // by nobody here.
         for id in [r1, r2, a, b, b2, stray] {
-            partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+            partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
         }
-        partial.node_doc(b).unwrap().remove_child(b2).unwrap();
+        partial.node_doc(b).await.unwrap().remove_child(b2).unwrap();
 
-        let edit = partial.repair_tree().unwrap().expect("the half-arrived child needs listing");
+        let edit = partial.repair_tree().await.unwrap().expect("the half-arrived child needs listing");
         partial.tree().check_index();
         let touched: HashSet<_> = edit.node_ids().into_iter().collect();
         assert_eq!(touched, [b].into_iter().collect::<HashSet<_>>(), "{touched:?}");
 
-        assert_eq!(partial.get_node(r1).unwrap().parent_id, Some(root), "a scope root's parent is never rewritten");
-        assert_eq!(partial.get_node(r2).unwrap().parent_id, Some(root));
-        assert_eq!(partial.get_node(b2).unwrap().parent_id, Some(b), "in its own scope's tree, listed by its parent again");
-        assert_eq!(partial.get_children(b).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b2]);
-        assert_eq!(partial.get_node(stray).unwrap().parent_id, Some(elsewhere), "a document that leads to no scope root is not adopted");
-        assert_eq!(partial.get_children(r1).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![a]);
-        assert_eq!(partial.get_children(r2).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b]);
-        assert!(partial.repair_tree().unwrap().is_none(), "settled");
+        assert_eq!(partial.get_node(r1).await.unwrap().parent_id, Some(root), "a scope root's parent is never rewritten");
+        assert_eq!(partial.get_node(r2).await.unwrap().parent_id, Some(root));
+        assert_eq!(partial.get_node(b2).await.unwrap().parent_id, Some(b), "in its own scope's tree, listed by its parent again");
+        assert_eq!(partial.get_children(b).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b2]);
+        assert_eq!(partial.get_node(stray).await.unwrap().parent_id, Some(elsewhere), "a document that leads to no scope root is not adopted");
+        assert_eq!(partial.get_children(r1).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![a]);
+        assert_eq!(partial.get_children(r2).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b]);
+        assert!(partial.repair_tree().await.unwrap().is_none(), "settled");
         partial.tree().check_index();
 
         // A reopen keeps the roots and repairs nothing more.
@@ -256,9 +256,9 @@ mod tests {
         drop(partial);
         let reopened = LocalStore::open(&path).await.unwrap();
         assert_eq!(reopened.scope_roots(), &[r1, r2]);
-        assert_eq!(reopened.get_node(r2).unwrap().parent_id, Some(root));
-        assert_eq!(reopened.get_children(r2).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b]);
-        assert_eq!(reopened.get_node(stray).unwrap().parent_id, Some(elsewhere));
+        assert_eq!(reopened.get_node(r2).await.unwrap().parent_id, Some(root));
+        assert_eq!(reopened.get_children(r2).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![b]);
+        assert_eq!(reopened.get_node(stray).await.unwrap().parent_id, Some(elsewhere));
     }
 
     /// A single scope root is a root too (one root was repaired as a whole
@@ -271,29 +271,29 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut owner = LocalStore::create(dir.path().join("owner.pimble"), "Owner").await.unwrap();
         let root = owner.root_node_id();
-        let (share, _) = owner.create_node(Node::folder("Share"), Some(root)).unwrap();
-        let (a, _) = owner.create_node(Node::document("A"), Some(share)).unwrap();
-        let (late, _) = owner.create_node(Node::document("Late"), Some(share)).unwrap();
-        let (moved_out, _) = owner.create_node(Node::document("Moved out"), Some(root)).unwrap();
+        let (share, _) = owner.create_node(Node::folder("Share"), Some(root)).await.unwrap();
+        let (a, _) = owner.create_node(Node::document("A"), Some(share)).await.unwrap();
+        let (late, _) = owner.create_node(Node::document("Late"), Some(share)).await.unwrap();
+        let (moved_out, _) = owner.create_node(Node::document("Moved out"), Some(root)).await.unwrap();
 
         let mut partial = LocalStore::create_replica_with_scope(dir.path().join("partial.pimble"), owner.id, "Share", root, vec![share]).await.unwrap();
         for id in [share, a, moved_out] {
-            partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+            partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
         }
         // Something for repair to want: `a` dropped from the share's list.
-        partial.node_doc(share).unwrap().remove_child(a).unwrap();
+        partial.node_doc(share).await.unwrap().remove_child(a).unwrap();
 
-        assert!(partial.repair_tree().unwrap().is_none(), "the share lists `late`, which is not here yet: not judged");
+        assert!(partial.repair_tree().await.unwrap().is_none(), "the share lists `late`, which is not here yet: not judged");
         partial.tree().check_index();
-        assert!(partial.node_doc(share).unwrap().children().contains(&late), "and the entry is still there for the owner's folder");
-        assert_eq!(partial.get_node(moved_out).unwrap().parent_id, Some(root), "a stray is not adopted under a single root either");
+        assert!(partial.node_doc(share).await.unwrap().children().contains(&late), "and the entry is still there for the owner's folder");
+        assert_eq!(partial.get_node(moved_out).await.unwrap().parent_id, Some(root), "a stray is not adopted under a single root either");
 
-        partial.apply_node_update(late, &owner.tree().doc(late).unwrap().save()).unwrap();
-        let edit = partial.repair_tree().unwrap().expect("judged now");
+        partial.apply_node_update(late, &owner.node_doc_bytes(late).await.unwrap()).await.unwrap();
+        let edit = partial.repair_tree().await.unwrap().expect("judged now");
         partial.tree().check_index();
         assert_eq!(edit.node_ids(), vec![share]);
-        assert_eq!(partial.get_children(share).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![late, a]);
-        assert_eq!(partial.get_node(share).unwrap().parent_id, Some(root));
+        assert_eq!(partial.get_children(share).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![late, a]);
+        assert_eq!(partial.get_node(share).await.unwrap().parent_id, Some(root));
     }
 
     /// Overlapping shares: a scope root held under another scope root is an
@@ -305,18 +305,18 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut owner = LocalStore::create(dir.path().join("owner.pimble"), "Owner").await.unwrap();
         let root = owner.root_node_id();
-        let (outer, _) = owner.create_node(Node::folder("Outer"), Some(root)).unwrap();
-        let (inner, _) = owner.create_node(Node::folder("Inner"), Some(outer)).unwrap();
-        let (leaf, _) = owner.create_node(Node::document("Leaf"), Some(inner)).unwrap();
+        let (outer, _) = owner.create_node(Node::folder("Outer"), Some(root)).await.unwrap();
+        let (inner, _) = owner.create_node(Node::folder("Inner"), Some(outer)).await.unwrap();
+        let (leaf, _) = owner.create_node(Node::document("Leaf"), Some(inner)).await.unwrap();
 
         let mut partial = LocalStore::create_replica_with_scope(dir.path().join("partial.pimble"), owner.id, "Outer", root, vec![inner, outer]).await.unwrap();
         for id in [outer, inner, leaf] {
-            partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+            partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
         }
-        assert!(partial.repair_tree().unwrap().is_none(), "nothing to fix, and nothing removed");
+        assert!(partial.repair_tree().await.unwrap().is_none(), "nothing to fix, and nothing removed");
         partial.tree().check_index();
-        assert_eq!(partial.get_children(outer).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![inner]);
-        assert_eq!(partial.get_children(inner).unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![leaf]);
+        assert_eq!(partial.get_children(outer).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![inner]);
+        assert_eq!(partial.get_children(inner).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![leaf]);
     }
 
     /// `sync.json` says what this device may change: everything, nothing,
@@ -328,17 +328,17 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut owner = LocalStore::create(dir.path().join("owner.pimble"), "Owner").await.unwrap();
         let root = owner.root_node_id();
-        let (edited, _) = owner.create_node(Node::folder("Edited"), Some(root)).unwrap();
-        let (read, _) = owner.create_node(Node::folder("Read"), Some(root)).unwrap();
-        let (under_edited, _) = owner.create_node(Node::document("E"), Some(edited)).unwrap();
-        let (under_read, _) = owner.create_node(Node::document("R"), Some(read)).unwrap();
-        let (read_inside_edited, _) = owner.create_node(Node::folder("Read inside"), Some(edited)).unwrap();
-        let (deep, _) = owner.create_node(Node::document("Deep"), Some(read_inside_edited)).unwrap();
+        let (edited, _) = owner.create_node(Node::folder("Edited"), Some(root)).await.unwrap();
+        let (read, _) = owner.create_node(Node::folder("Read"), Some(root)).await.unwrap();
+        let (under_edited, _) = owner.create_node(Node::document("E"), Some(edited)).await.unwrap();
+        let (under_read, _) = owner.create_node(Node::document("R"), Some(read)).await.unwrap();
+        let (read_inside_edited, _) = owner.create_node(Node::folder("Read inside"), Some(edited)).await.unwrap();
+        let (deep, _) = owner.create_node(Node::document("Deep"), Some(read_inside_edited)).await.unwrap();
 
         let path = dir.path().join("partial.pimble");
         let mut partial = LocalStore::create_replica_with_scope(&path, owner.id, "Shares", root, vec![edited, read, read_inside_edited]).await.unwrap();
         for id in [edited, read, under_edited, under_read, read_inside_edited, deep] {
-            partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+            partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
         }
         assert!(!partial.write_refused(&[under_read]), "unlinked: full");
 
@@ -390,15 +390,15 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut owner = LocalStore::create(dir.path().join("owner.pimble"), "Owner").await.unwrap();
         let root = owner.root_node_id();
-        let (trips, _) = owner.create_node(Node::folder("Trips"), Some(root)).unwrap();
-        let (recipes, _) = owner.create_node(Node::folder("Recipes"), Some(root)).unwrap();
-        let (under_trips, _) = owner.create_node(Node::document("Lisbon"), Some(trips)).unwrap();
-        let (under_recipes, _) = owner.create_node(Node::document("Soup"), Some(recipes)).unwrap();
+        let (trips, _) = owner.create_node(Node::folder("Trips"), Some(root)).await.unwrap();
+        let (recipes, _) = owner.create_node(Node::folder("Recipes"), Some(root)).await.unwrap();
+        let (under_trips, _) = owner.create_node(Node::document("Lisbon"), Some(trips)).await.unwrap();
+        let (under_recipes, _) = owner.create_node(Node::document("Soup"), Some(recipes)).await.unwrap();
 
         let path = dir.path().join("partial.pimble");
         let mut partial = LocalStore::create_replica_with_scope(&path, owner.id, "Shares", root, vec![trips, recipes]).await.unwrap();
         for id in [trips, recipes, under_trips, under_recipes] {
-            partial.apply_node_update(id, &owner.tree().doc(id).unwrap().save()).unwrap();
+            partial.apply_node_update(id, &owner.node_doc_bytes(id).await.unwrap()).await.unwrap();
         }
         partial.flush().await.unwrap();
         assert!(partial.ended_roots().is_empty());
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(partial.ended_roots(), &[trips, recipes], "in scope-root order");
         assert!(partial.is_partial(), "never a whole store");
         assert!(partial.write_refused(&[under_trips]) && partial.write_refused(&[under_recipes]));
-        assert_eq!(partial.get_node(under_trips).unwrap().metadata.title, "Lisbon", "nothing was deleted");
+        assert_eq!(partial.get_node(under_trips).await.unwrap().metadata.title, "Lisbon", "nothing was deleted");
         assert!(tfs::exists(&path.join("nodes").join(format!("{}.yrs", under_trips))));
 
         // The manifest round trip: a reopen reads what was recorded.
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(reopened.scope_roots(), &[trips, recipes]);
         assert!(reopened.is_partial());
         assert!(reopened.write_refused(&[under_recipes]));
-        assert_eq!(reopened.get_node(under_recipes).unwrap().metadata.title, "Soup");
+        assert_eq!(reopened.get_node(under_recipes).await.unwrap().metadata.title, "Soup");
 
         // Invited again to one of them: left out of the next set.
         assert!(reopened.set_ended_roots(vec![trips]).await.unwrap().is_some());

@@ -91,7 +91,7 @@ impl StoreManager {
 
             self.open_registered_store(current_store).await?;
 
-            let node = self.local(current_store)?.get_node(current_node)?;
+            let node = self.local(current_store)?.get_node_without_content(current_node)?;
 
             if node.is_mount() {
                 if let Some(nested_ref) = node.mount_ref() {
@@ -131,7 +131,7 @@ impl StoreManager {
 
         let mut current = node_id;
         loop {
-            let node = store.get_node(current)?;
+            let node = store.get_node_without_content(current)?;
             match node.parent_id {
                 Some(parent_id) => {
                     ancestors.push(parent_id);

@@ -180,13 +180,13 @@ mod tests {
         (store_id, root_id, nodes)
     }
 
-    fn assert_migrated(store: &LocalStore, root_id: NodeId, nodes: &[OldNode], name: &str) {
-        let root = store.get_node(root_id).unwrap();
+    async fn assert_migrated(store: &LocalStore, root_id: NodeId, nodes: &[OldNode], name: &str) {
+        let root = store.get_node(root_id).await.unwrap();
         assert_eq!(root.metadata.title, name);
         assert_eq!(root.parent_id, None);
         assert_eq!(root.node_type, "folder");
         for old in nodes {
-            let node = store.get_node(old.id).unwrap();
+            let node = store.get_node(old.id).await.unwrap();
             assert_eq!(node.parent_id, Some(old.parent), "{}", old.title);
             assert_eq!(node.node_type, old.node_type);
             assert_eq!(node.metadata.title, old.title);
@@ -201,7 +201,7 @@ mod tests {
         }
         // The lists, in the old order.
         assert_eq!(root.children, vec![nodes[0].id, nodes[3].id]);
-        assert_eq!(store.get_node(nodes[0].id).unwrap().children, vec![nodes[2].id, nodes[1].id]);
+        assert_eq!(store.get_node(nodes[0].id).await.unwrap().children, vec![nodes[2].id, nodes[1].id]);
         assert!(store.tree().validate_tree().is_empty());
         assert_eq!(store.list_node_ids().len(), nodes.len() + 1);
     }
@@ -215,7 +215,7 @@ mod tests {
         let store = LocalStore::open(&store_path).await.unwrap();
         assert_eq!(store.id, store_id);
         assert_eq!(store.manifest().version, StoreManifest::CURRENT_VERSION);
-        assert_migrated(&store, root_id, &nodes, "Old Store");
+        assert_migrated(&store, root_id, &nodes, "Old Store").await;
         assert!(!tfs::exists(&store_path.join("store.yrs")), "the tree document is retired");
         assert!(tfs::exists(&store_path.join("store.yrs.migrated")));
         for id in std::iter::once(root_id).chain(nodes.iter().map(|n| n.id)) {
@@ -234,7 +234,7 @@ mod tests {
         let manifest_before = tfs::read(store_path.join("manifest.json")).unwrap();
         let files_before = snapshot(&store_path);
         let store = LocalStore::open(&store_path).await.unwrap();
-        assert_migrated(&store, root_id, &nodes, "Old Store");
+        assert_migrated(&store, root_id, &nodes, "Old Store").await;
         assert_eq!(snapshot(&store_path), files_before, "no document was rewritten");
         assert_eq!(tfs::read(store_path.join("manifest.json")).unwrap(), manifest_before);
         let manifest_json = tfs::read_to_string(store_path.join("manifest.json")).unwrap();
@@ -252,20 +252,37 @@ mod tests {
         let store_doc_bytes = tfs::read(store_path.join("store.yrs")).unwrap();
 
         let store = LocalStore::open(&store_path).await.unwrap();
-        let states: Vec<Vec<u8>> = store.doc_ids().into_iter().map(|id| store.tree().doc(id).unwrap().save()).collect();
+        let states = saved_documents(&store).await;
         drop(store);
 
         // Put the tree document back, as if the rename never happened.
         tfs::write(store_path.join("store.yrs"), &store_doc_bytes).unwrap();
         tfs::remove_file(store_path.join("store.yrs.migrated")).unwrap();
         let store = LocalStore::open(&store_path).await.unwrap();
-        assert_migrated(&store, root_id, &nodes, "Old Store");
+        assert_migrated(&store, root_id, &nodes, "Old Store").await;
         assert!(!tfs::exists(&store_path.join("store.yrs")));
-        let mut after: Vec<Vec<u8>> = store.doc_ids().into_iter().map(|id| store.tree().doc(id).unwrap().save()).collect();
+        let mut after = saved_documents(&store).await;
         let mut before = states;
         before.sort();
         after.sort();
         assert_eq!(before, after, "the second migration wrote nothing into any document");
+    }
+
+    /// Every held document of `store`, saved.
+    async fn saved_documents(store: &LocalStore) -> Vec<Vec<u8>> {
+        let mut saved = Vec::new();
+        for id in store.doc_ids() {
+            saved.push(store.node_doc_bytes(id).await.unwrap());
+        }
+        saved
+    }
+
+    /// `id`'s document in `store` saved, or `None` when it is not held.
+    async fn saved_if_held(store: &LocalStore, id: NodeId) -> Option<Vec<u8>> {
+        match store.tree().is_held(id) {
+            true => Some(store.node_doc_bytes(id).await.unwrap()),
+            false => None,
+        }
     }
 
     fn copy_dir(from: &Path, to: &Path) {
@@ -285,46 +302,46 @@ mod tests {
 
         let mut a = LocalStore::open(&path_a).await.unwrap();
         let mut b = LocalStore::open(&path_b).await.unwrap();
-        assert_migrated(&a, root_id, &nodes, "Shared");
-        assert_migrated(&b, root_id, &nodes, "Shared");
+        assert_migrated(&a, root_id, &nodes, "Shared").await;
+        assert_migrated(&b, root_id, &nodes, "Shared").await;
 
         // One reconcile round: every document's snapshot both ways, a repair
         // on each side, and each side's repair applied to the other.
         let ids: HashSet<NodeId> = a.doc_ids().into_iter().chain(b.doc_ids()).collect();
         for &id in &ids {
-            let from_a = a.tree().doc(id).map(|doc| doc.save());
-            let from_b = b.tree().doc(id).map(|doc| doc.save());
+            let from_a = saved_if_held(&a, id).await;
+            let from_b = saved_if_held(&b, id).await;
             if let Some(bytes) = from_a {
-                b.apply_node_update(id, &bytes).unwrap();
+                b.apply_node_update(id, &bytes).await.unwrap();
             }
             if let Some(bytes) = from_b {
-                a.apply_node_update(id, &bytes).unwrap();
+                a.apply_node_update(id, &bytes).await.unwrap();
             }
         }
         // Before the repair the lists hold both migrations' entries.
-        assert_eq!(a.tree().doc(root_id).unwrap().children().len(), 4);
-        let repair_a = a.repair_tree().unwrap().expect("doubled lists need a repair");
-        let repair_b = b.repair_tree().unwrap().expect("doubled lists need a repair");
+        assert_eq!(a.peek(root_id).await.unwrap().unwrap().children().len(), 4);
+        let repair_a = a.repair_tree().await.unwrap().expect("doubled lists need a repair");
+        let repair_b = b.repair_tree().await.unwrap().expect("doubled lists need a repair");
         for (id, update) in &repair_a.touched {
-            b.apply_node_update(*id, update).unwrap();
+            b.apply_node_update(*id, update).await.unwrap();
         }
         for (id, update) in &repair_b.touched {
-            a.apply_node_update(*id, update).unwrap();
+            a.apply_node_update(*id, update).await.unwrap();
         }
-        assert!(a.repair_tree().unwrap().is_none(), "converged in one round");
-        assert!(b.repair_tree().unwrap().is_none());
+        assert!(a.repair_tree().await.unwrap().is_none(), "converged in one round");
+        assert!(b.repair_tree().await.unwrap().is_none());
 
         for store in [&a, &b] {
-            assert_migrated(store, root_id, &nodes, "Shared");
+            assert_migrated(store, root_id, &nodes, "Shared").await;
             for id in store.doc_ids() {
-                let list = store.tree().doc(id).unwrap().children();
+                let list = store.peek(id).await.unwrap().unwrap().children();
                 let unique: HashSet<NodeId> = list.iter().copied().collect();
                 assert_eq!(list.len(), unique.len(), "duplicate children in {}", id);
             }
         }
         for &id in &ids {
-            assert_eq!(a.tree().doc(id).unwrap().children(), b.tree().doc(id).unwrap().children());
-            assert_eq!(a.get_node(id).unwrap().metadata.title, b.get_node(id).unwrap().metadata.title);
+            assert_eq!(a.peek(id).await.unwrap().unwrap().children(), b.peek(id).await.unwrap().unwrap().children());
+            assert_eq!(a.get_node(id).await.unwrap().metadata.title, b.get_node(id).await.unwrap().metadata.title);
         }
         a.flush().await.unwrap();
         b.flush().await.unwrap();
