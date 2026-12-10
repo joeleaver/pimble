@@ -154,23 +154,21 @@ pub(super) fn node_transplanted(store: AppStore, tree_state: UseTreeReturn, tran
     }
 
     // Each pane's editor follows the node it had open to its new
-    // id: a fresh collab session on the new document, the old one
-    // closed. Selecting first and then asking for the node is
-    // what makes `NodeLoaded`'s own "selected and not already
-    // editing" check start that session once the answer lands —
-    // the one path a document is ever opened through.
+    // id: the old session closes now, the pane keeps showing its
+    // text, locked, while it waits for the new document
+    // (`pane_view::opening`), and the answer starts a fresh session
+    // on it — the one path a document is ever opened through.
     let was_open = store.panes_editing(*from_store_id, *old_node_id);
     for &pane in &was_open {
         let value = format!("node_{}_{}", to_store_id, node_id);
+        crate::editor::stop_editing(store, pane);
         store.select_in_pane(pane, Some(value.clone()));
         store.pane(pane).show_editor.set(true);
         if pane == store.focused() {
             tree_state.controller.set_selection([value.clone()]);
             store.node_title.set(title.clone());
         }
-    }
-    if !was_open.is_empty() {
-        store.send(BackendCommand::GetNode { store_id: *to_store_id, node_id: *node_id });
+        crate::pane_view::opening::wait_for(store, pane, *to_store_id, *node_id);
     }
 
     // The nearest share it left, if any: one line for the person

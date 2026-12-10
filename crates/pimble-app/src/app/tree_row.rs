@@ -4,7 +4,7 @@ use rinch::prelude::*;
 use rinch_tabler_icons::{TablerIcon, TablerIconStyle, render_tabler_icon};
 
 use crate::appearance::{display_color, icon_by_name, row_background, IconGlyph};
-use crate::state::{parse_tree_value, display_label_from_node, mount_is_dimmed, mount_label_suffix, AppStore};
+use crate::state::{entry_label, mount_is_dimmed, mount_label_suffix, parse_tree_value, AppStore, RowEntry};
 use pimble_ui::presence::PersonDot;
 use super::explorer::{commit_rename, mark_fresh, start_rename};
 use super::row_marks;
@@ -142,7 +142,7 @@ pub(super) fn render_tree_row(__scope: &mut RenderScope, store: AppStore, tree_s
     let viewer_icon = if is_store_root {
         None
     } else {
-        let child_icon = |n: &pimble_core::Node| parsed.and_then(|(s_id, _)| store.child_viewer(s_id, n)).and_then(|c| c.icon);
+        let child_icon = |n: &pimble_core::NodeEntry| parsed.and_then(|(s_id, _)| store.child_viewer(s_id, n)).and_then(|c| c.icon);
         node_sig
             .and_then(|sig| sig.with(|n| match n.metadata.metanode.as_ref() {
                 Some(m) => store.viewer_icon(&m.viewer),
@@ -334,7 +334,7 @@ pub(super) fn render_tree_row(__scope: &mut RenderScope, store: AppStore, tree_s
                         .unwrap_or_default()
                 } else {
                     let live = live_label.and_then(|sig| sig.get());
-                    live.or_else(|| node_sig.map(|s| s.with(display_label_from_node)))
+                    live.or_else(|| node_sig.map(|s| s.with(entry_label)))
                         .unwrap_or_else(|| "Untitled".to_string())
                 };
 
@@ -395,7 +395,7 @@ pub(super) fn render_tree_row(__scope: &mut RenderScope, store: AppStore, tree_s
     // How many discussions are on the node (docs/DISCUSSIONS_CONTRACT.md
     // section 1): read from its signal, so it follows without a tree
     // rebuild.
-    let discussions = move || node_sig.map_or(0, |s| s.with(|n| n.attachments));
+    let discussions = move || node_sig.map_or(0, |s| s.with(|n| n.attachments()));
     // The 4px the people box puts before what follows it, kept while it is
     // absent: an empty one was on every row until 2026-12-07, so the
     // discussions count and the rename box sit where they always have.

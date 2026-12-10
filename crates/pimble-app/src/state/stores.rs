@@ -130,6 +130,7 @@ impl AppStore {
         self.set_owner_offline(store_id, false);
         self.set_waiting(store_id, Vec::new());
         crate::metanodes::store_closed(store_id);
+        crate::discussions::forget_store(*self, store_id);
     }
 
     /// Get the per-store signal (untracked read of the registry).

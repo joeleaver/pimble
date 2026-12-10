@@ -69,6 +69,9 @@ pub(super) fn connected(store: AppStore, server_addr: &String, client_id: &Strin
     // are the API's to make again (`Pimble::watch`, when each
     // store's `StoreOpened` subscribes it).
     crate::doc_session::reconnected(store);
+    // So does every pane still waiting for its document, or that could not
+    // open it: the answer may have been lost with the old connection.
+    crate::pane_view::opening::retry(store, None, true);
 }
 
 /// `BackendEvent::Disconnected`.

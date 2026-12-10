@@ -154,6 +154,11 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             Some(BackendEvent::MetanodeRead { store_id, node_id, forest, lives })
         }
 
+        C::SetField { store_id, node_id, name, value } => {
+            let edited = api.edit(Addr::new(store_id, node_id), move |doc, now| doc.set_field(&name, value.as_deref(), now)).await;
+            renamed(ctx, store_id, node_id, edited).await
+        }
+
         C::SetMetanode { store_id, node_id, viewer, source } => {
             let edited = api.set_metanode(Addr::new(store_id, node_id), viewer.as_deref(), source.as_ref()).await;
             renamed(ctx, store_id, node_id, edited).await
@@ -211,6 +216,18 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             let store_tags = api.tags_in(store_id).await.unwrap_or_default();
             Some(BackendEvent::PropertiesLoaded { store_id, node_id, lives_in, store_tags })
         }
+
+        C::CountTextTags { store_id, node_id } => match api.node(Addr::new(store_id, node_id)).await {
+            Ok(node) => {
+                let counts = pimble_crdt::NodeDoc::load(&node.content).map(|doc| doc.text_tag_counts()).unwrap_or_default();
+                Some(BackendEvent::TextTagsCounted { store_id, node_id, counts })
+            }
+            // The panel shows a text tag in one place until it is known.
+            Err(e) => {
+                tracing::debug!("the text tags of {node_id} could not be counted: {}", error_message(&e));
+                None
+            }
+        },
 
         C::GetReferences { store_id, node_id } => {
             use crate::properties::{Mention, References, RowsMention};

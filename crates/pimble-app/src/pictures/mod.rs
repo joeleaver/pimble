@@ -575,9 +575,7 @@ mod tests {
         let mut node = pimble_core::Node::new("document");
         node.id = node_id;
         node.access = pimble_core::StoreAccess::Read;
-        store.node_data.update(|map| {
-            map.insert((store_id, node_id), rinch::prelude::Signal::new(node));
-        });
+        store.upsert_node(store_id, &node);
         add_picture(store, P[1], PNG.to_vec(), String::new(), handle.anchor_selection());
         store.focus_pane(P[1]);
         insert_image(store);

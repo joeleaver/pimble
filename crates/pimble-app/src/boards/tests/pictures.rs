@@ -108,9 +108,7 @@ fn a_read_only_board_takes_no_pictures() {
     let mut node = pimble_core::Node::new(node_types::BOARD);
     node.id = held.1;
     node.access = pimble_core::StoreAccess::Read;
-    store.node_data.update(|map| {
-        map.insert(held, rinch::prelude::Signal::new(node));
-    });
+    store.upsert_node(held.0, &node);
     let _ = commands.try_iter().count();
     add_to_board(store, P[0], None, vec![(None, b"a".to_vec())]);
     assert!(commands.try_iter().all(|c| !matches!(c, BackendCommand::PutBlob { .. })));

@@ -53,7 +53,7 @@ pub use deleted_modal::{open_deleted_modal, open_deleted_modal_for_selection};
 pub use explorer::focus_explorer;
 pub(crate) use explorer::{start_rename, toggle_group};
 pub use hosting::{host_to_share, open_host_modal, open_hosted_modal, open_stop_relay_modal, share_from_this_computer};
-pub(crate) use navigation::{open_node, open_node_in};
+pub(crate) use navigation::{open_in_split, open_node, open_node_in};
 pub(crate) use rows::{copy_rows, reveal_row};
 pub use search::{focus_search, rebuild_search_indexes};
 pub(crate) use search::search_for;

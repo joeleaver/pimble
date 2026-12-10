@@ -61,7 +61,7 @@ impl AppStore {
             return pimble_core::StoreAccess::Read;
         }
         let node_sig = self.node_data.with(|map| map.get(&(store_id, node_id)).copied());
-        pimble_core::plan::node_access(store_access, node_sig.map(|sig| sig.with(|n| n.access)))
+        pimble_core::plan::node_access(store_access, node_sig.map(|sig| sig.with(|n| n.access())))
     }
 
     /// Record what this device may change in a store as the server has it
@@ -423,7 +423,7 @@ mod tests {
         let mut read_only = Node::document("Under the root that is read");
         read_only.access = StoreAccess::Read;
         let read_only_id = read_only.id;
-        app.upsert_node(store_id, read_only);
+        app.upsert_node(store_id, &read_only);
 
         assert_eq!(app.store_access(store_id), StoreAccess::Full);
         assert_eq!(app.node_access(store_id, read_only_id), StoreAccess::Read, "the store's `Full` spoke for it");
@@ -596,7 +596,7 @@ mod tests {
         let mut note = Node::document("Kept");
         note.parent_id = Some(root);
         app.set_children(store_id, root, vec![(store_id, note.id)]);
-        app.upsert_node(store_id, note);
+        app.upsert_node(store_id, &note);
         let before = untracked(|| app.build_tree_data_structural());
         assert_eq!(before[0].children.len(), 1);
 

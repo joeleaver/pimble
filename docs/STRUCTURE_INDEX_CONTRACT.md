@@ -671,6 +671,15 @@ dependents, and wave 2 the gate in section 5.
    reader in 4.4 reads its view's document. The app still calls today's `Pimble` methods
    and keeps only the entry of what they answer, so this wave stands alone and removes the
    per-row content cache (up to 21 MB) and the per-row decode for labels.
+   *Built (branch `structure-index/wave4-rows`):* `AppStore::node_data` holds
+   `Signal<NodeEntry>` (`state::row_entry` fills `first_line` and `data_kinds` from what
+   today's methods answer, and drops the content). A pane asks for its node (`GetNode`)
+   and the answer opens its view; the discussion lists keep their own copies
+   (`discussions::copies`), the notes formulas read are held by `sheets::reads`, embedded
+   sheet nodes come from the answer to their ask, a field write is the backend's
+   (`BackendCommand::SetField`), and the Properties panel's text-tag counts are the
+   editing pane's. Rows' `stored_children` carry the list the API answered until wave 5
+   brings `live_children`.
 5. **`pimble_api` holds entries.** `HeldStore` as in 6.2 with `DocCache` and the freshness
    rules (`STRUCTURE_INDEX_FRESHNESS.md`) with their tests; every reader in
    4.3 moves; `Pimble::children`/`listing`/`walk` answer entries; query metanodes call

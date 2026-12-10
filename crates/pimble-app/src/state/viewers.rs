@@ -4,11 +4,13 @@
 //! by the kanban's column viewer: docs/PLUGINS_CONTRACT.md, ABI 7). Nothing
 //! is stored for a child viewer: it follows from where the node is.
 
-use pimble_core::{Node, StoreId};
+use pimble_core::StoreId;
+#[cfg(test)]
+use pimble_core::Node;
 use pimble_plugin_abi::ChildViewerDecl;
 use rinch::prelude::*;
 
-use super::AppStore;
+use super::{AppStore, NodeShape};
 
 impl AppStore {
     /// The icon a viewer's metanodes show when they have none of their own:
@@ -27,11 +29,11 @@ impl AppStore {
     /// mount's row and pane stay a mount's. `None` too while the parent is
     /// not held: the parent arriving judges the panes holding its children
     /// again (`crate::events`, `take_node`).
-    pub fn child_viewer(&self, store_id: StoreId, node: &Node) -> Option<ChildViewerDecl> {
-        if node.metadata.metanode.is_some() || node.is_mount() {
+    pub fn child_viewer(&self, store_id: StoreId, node: &impl NodeShape) -> Option<ChildViewerDecl> {
+        if node.metadata().metanode.is_some() || node.is_mount() {
             return None;
         }
-        let parent = node.parent_id?;
+        let parent = node.parent_id()?;
         let parent = untracked(|| self.node_data.with(|map| map.get(&(store_id, parent)).copied()))?;
         let viewer = untracked(|| parent.with(|p| p.metadata.metanode.as_ref().filter(|m| !m.is_query()).map(|m| m.viewer.clone())))?;
         untracked(|| self.child_viewers.with(|all| all.iter().find(|c| c.of == viewer).cloned()))
@@ -40,9 +42,9 @@ impl AppStore {
     /// The icon `node` (of store `store_id`) shows in its row and its pane's
     /// strip: its own, else its viewer's (`viewer_icon`), else its child
     /// viewer's (`child_viewer`), else its type's.
-    pub fn node_icon(&self, store_id: StoreId, node: &Node) -> String {
-        if node.metadata.icon().is_none() {
-            if let Some(m) = node.metadata.metanode.as_ref().filter(|m| !m.is_query()) {
+    pub fn node_icon(&self, store_id: StoreId, node: &impl NodeShape) -> String {
+        if node.metadata().icon().is_none() {
+            if let Some(m) = node.metadata().metanode.as_ref().filter(|m| !m.is_query()) {
                 if let Some(icon) = self.viewer_icon(&m.viewer) {
                     return icon;
                 }
@@ -51,7 +53,7 @@ impl AppStore {
                 return icon;
             }
         }
-        pimble_ui::appearance::node_icon(node)
+        pimble_ui::appearance::icon_of(node.node_type(), node.metadata())
     }
 }
 
@@ -73,10 +75,10 @@ mod tests {
         let (app, store_id, child_id) = store_with_a_child();
         let kanban = Node::document("Board");
         let parent_id = kanban.id;
-        app.upsert_node(store_id, kanban);
+        app.upsert_node(store_id, &kanban);
         let mut column = app.get_node_signal(store_id, child_id).map(|sig| untracked(|| sig.get())).expect("the child is held");
         column.parent_id = Some(parent_id);
-        app.upsert_node(store_id, column.clone());
+        app.upsert_entry(store_id, column.clone());
         let set_parent_viewer = |viewer: Option<&str>| {
             let sig = app.get_node_signal(store_id, parent_id).expect("the parent is held");
             sig.update(|p| p.metadata.metanode = viewer.and_then(|v| pimble_core::metanode::Metanode::from_stored(Some(v), Some("children 2"))));

@@ -26,12 +26,12 @@ use std::cell::RefCell;
 use rinch::prelude::untracked;
 use std::collections::{HashMap, HashSet};
 
-use pimble_core::{Node, NodeId, StoreId};
+use pimble_core::{Node, NodeEntry, NodeId, StoreId};
 use pimble_themes::{Drawn, InForce, Link, Origin, Theme, ThemeSource, WithStore};
 
 use crate::panes::PaneId;
 use crate::protocol::BackendCommand;
-use crate::state::{display_label_from_node, AppStore};
+use crate::state::{entry_label, AppStore};
 
 /// A chain is not walked further than this: no real tree is this deep, and a
 /// broken one (a loop of parents) stops here at the latest.
@@ -73,9 +73,9 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    fn of(node: &Node) -> Held {
+    fn of(node: &NodeEntry) -> Held {
         Held {
-            step: Step { node_id: node.id, label: display_label_from_node(node), theme: node.metadata.theme().map(String::from) },
+            step: Step { node_id: node.id, label: entry_label(node), theme: node.metadata.theme().map(String::from) },
             parent_id: node.parent_id,
             spaced: node.metadata.spaced_paragraphs(),
         }

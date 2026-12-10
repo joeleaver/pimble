@@ -36,9 +36,9 @@ fn store_with_a_share(shared_by: Option<&str>) -> (AppStore, crossbeam_channel::
     let plain = Node::document("Pasta");
     let (store_id, shared_id, plain_id) = (store.id, recipes.id, plain.id);
     app.upsert_store(store);
-    app.upsert_node(store_id, root);
-    app.upsert_node(store_id, recipes);
-    app.upsert_node(store_id, plain);
+    app.upsert_node(store_id, &root);
+    app.upsert_node(store_id, &recipes);
+    app.upsert_node(store_id, &plain);
     (app, cmd_rx, store_id, shared_id, plain_id)
 }
 

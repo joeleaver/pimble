@@ -159,7 +159,7 @@ fn focus_in_browser(selector: &'static str) {
 }
 
 /// Publish the node cards on pane `pane`'s board, whose live titles and
-/// colors an effect in [`render_board`] reads from the node cache.
+/// colors an effect in [`render_board`] reads from the rows' entries.
 pub(super) fn refresh_card_labels(store: AppStore, pane: PaneId) {
     let cards: Vec<(StoreId, NodeId, String)> = with_session(pane, |s| {
         s.snapshot()
@@ -271,7 +271,7 @@ pub(crate) fn render_board(__scope: &mut RenderScope, store: AppStore, pane: Pan
     });
 
     // Node cards show their node's title and color live (contract section
-    // 4): read from the node cache, tracked, so a rename shows at once.
+    // 4): read from the rows' entries, tracked, so a rename shows at once.
     let _ = rinch::Effect::new(move || {
         let cards = ui.cards.get();
         let mut labels = HashMap::new();

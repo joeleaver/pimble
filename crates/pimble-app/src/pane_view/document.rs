@@ -5,7 +5,7 @@ use rinch_tabler_icons::TablerIcon;
 
 use crate::appearance::display_color;
 use crate::panes::PaneId;
-use crate::state::{display_label_from_node, parse_tree_value, AppStore};
+use crate::state::{entry_label, parse_tree_value, AppStore, RowEntry};
 
 /// The node pane `pane` shows as a document, tracked: its canonical pair.
 pub(crate) fn pane_document(store: AppStore, pane: PaneId) -> Option<(pimble_core::StoreId, pimble_core::NodeId)> {
@@ -39,7 +39,7 @@ pub(crate) fn pane_title(store: AppStore, pane: PaneId) -> String {
     // One signal read at a time: a tracked read inside another's `with`
     // panics (see `editor_read_only` below).
     let node = store.node_data.with(|map| map.get(&(store_id, node_id)).copied());
-    node.map(|sig| sig.with(display_label_from_node)).unwrap_or_else(|| "Untitled".to_string())
+    node.map(|sig| sig.with(entry_label)).unwrap_or_else(|| "Untitled".to_string())
 }
 
 /// The icon in pane `pane`'s strip and its colour, tracked: the node's own
@@ -119,7 +119,7 @@ pub(super) fn pane_access(store: AppStore, pane: PaneId) -> pimble_core::StoreAc
     };
     let sig = store.store_data.with(|map| map.get(&active.store_id).copied());
     let node_sig = store.node_data.with(|map| map.get(&(active.store_id, active.node_id)).copied());
-    let node = node_sig.map_or(pimble_core::StoreAccess::Full, |sig| sig.with(|n| n.access));
+    let node = node_sig.map_or(pimble_core::StoreAccess::Full, |sig| sig.with(|n| n.access()));
     // A discussion node answers for itself: the store's `Comment` lets its
     // commenter write it.
     if !node.allows_write() || node_sig.is_some_and(|sig| sig.with(|n| n.node_type == pimble_core::node_types::DISCUSSION)) {

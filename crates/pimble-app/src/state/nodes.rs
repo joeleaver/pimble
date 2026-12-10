@@ -12,6 +12,7 @@ impl AppStore {
     pub fn remove_node(&self, store_id: StoreId, node_id: NodeId) {
         let key = (store_id, node_id);
         self.node_data.update(|map| { map.remove(&key); });
+        crate::discussions::forget(*self, store_id, node_id);
         self.mount_data.update(|map| { map.remove(&key); });
         self.children_of.update(|map| { map.remove(&key); });
         untracked(|| self.live_label.update(|map| { map.remove(&key); }));
@@ -24,7 +25,7 @@ impl AppStore {
     /// notification (which names only the subtree's root) need to drop the
     /// rest of it here too.
     ///
-    /// Recurses through each cached node's own `children` field, which is
+    /// Recurses through each cached entry's own `stored_children`, which is
     /// always addressed within `store_id` — never through the `children_of`
     /// cache, whose entry for a MOUNT node holds pairs from the mount's
     /// SOURCE store: those are a different store's real nodes, unaffected by
@@ -33,7 +34,7 @@ impl AppStore {
         let child_ids: Vec<NodeId> = untracked(|| {
             self.node_data.with(|map| {
                 map.get(&(store_id, node_id))
-                    .map(|sig| sig.with(|n| n.children.clone()))
+                    .map(|sig| sig.with(|n| n.stored_children.clone()))
                     .unwrap_or_default()
             })
         });
@@ -49,21 +50,27 @@ impl AppStore {
         }
     }
 
+    /// Take the row's entry of a node the backend answered whole: only its
+    /// entry is kept ([`super::row_entry`]), never its document.
+    pub fn upsert_node(&self, store_id: StoreId, node: &Node) {
+        self.upsert_entry(store_id, super::row_entry(node));
+    }
+
     /// Insert or update a node's per-entity signal.
     ///
     /// Sets the inner signal outside the outer borrow to avoid re-entrancy.
-    pub fn upsert_node(&self, store_id: StoreId, node: Node) {
-        let key = (store_id, node.id);
+    pub fn upsert_entry(&self, store_id: StoreId, entry: NodeEntry) {
+        let key = (store_id, entry.id);
         let existing = self.node_data.with(|map| map.get(&key).copied());
         if let Some(sig) = existing {
-            sig.set(node);
+            sig.set(entry);
         } else {
-            let new_sig = Signal::new(node);
+            let new_sig = Signal::new(entry);
             self.node_data.update(|map| {
                 map.insert(key, new_sig);
             });
         }
-        // Authoritative content just replaced the cached node — drop any stale
+        // An authoritative entry just replaced the held one — drop any stale
         // locally-computed label override for it (see `live_label`). Only a
         // row that has an entry hears about it, and only if it held a label.
         if let Some(live) = untracked(|| self.live_label.with(|m| m.get(&key).copied())) {
@@ -108,7 +115,7 @@ impl AppStore {
     }
 
     /// Get the per-node signal (untracked read of the registry).
-    pub fn get_node_signal(&self, store_id: StoreId, node_id: NodeId) -> Option<Signal<Node>> {
+    pub fn get_node_signal(&self, store_id: StoreId, node_id: NodeId) -> Option<Signal<NodeEntry>> {
         untracked(|| self.node_data.with(|map| map.get(&(store_id, node_id)).copied()))
     }
 
@@ -217,7 +224,7 @@ mod tests {
         let (app, store_id, child_id) = store_with_a_child();
         let other = Node::document("Other");
         let other_id = other.id;
-        app.upsert_node(store_id, other);
+        app.upsert_node(store_id, &other);
 
         let mine = app.live_label_signal((store_id, child_id));
         let theirs = app.live_label_signal((store_id, other_id));
@@ -233,7 +240,7 @@ mod tests {
 
         mine.set_if_changed(Some("Typed in the editor".into()));
         let child = untracked(|| app.get_node_signal(store_id, child_id).unwrap().get());
-        app.upsert_node(store_id, child);
+        app.upsert_entry(store_id, child);
         assert_eq!(mine.get(), None, "authoritative content clears the node's own live label");
         assert_eq!(runs.get(), before, "another row's label is untouched");
 
@@ -265,8 +272,8 @@ mod tests {
         let (app, store_id, child_id) = store_with_a_child();
         let mut child = untracked(|| app.get_node_signal(store_id, child_id).unwrap().get());
         let grandchild = Node::document("Soup");
-        child.children = vec![grandchild.id];
-        app.upsert_node(store_id, child);
+        child.stored_children = vec![grandchild.id];
+        app.upsert_entry(store_id, child);
         let row = |app: &AppStore| untracked(|| app.build_tree_data_structural())[0].children[0].clone();
         let before = row(&app);
         assert_eq!(before.children.len(), 1, "an unloaded branch has its placeholder");

@@ -7,6 +7,7 @@ use pimble_core::{NodeId, StoreId};
 use rinch::prelude::*;
 
 use super::{panel_context, panel_node, panel_writable, shown};
+use crate::panes::PaneId;
 use crate::protocol::{BackendCommand, TagEdit};
 use crate::state::AppStore;
 
@@ -92,13 +93,9 @@ impl Chip {
 }
 
 /// The chips of a node: every tag, each text tag with its places in `content`
-/// (the node's document; counted only when it has text tags).
-pub(crate) fn chips(tags: &[String], text_tags: &[String], content: &[u8]) -> Vec<Chip> {
-    let counts = if text_tags.is_empty() {
-        Vec::new()
-    } else {
-        pimble_crdt::NodeDoc::load(content).map(|d| d.text_tag_counts()).unwrap_or_default()
-    };
+/// (`counts`, as the editor holding the node's document read them; a text
+/// tag counted nowhere is in one place).
+pub(crate) fn chips(tags: &[String], text_tags: &[String], counts: &[(String, usize)]) -> Vec<Chip> {
     let same = pimble_crdt::hashtags::same_tag;
     tags.iter()
         .map(|tag| {
@@ -114,15 +111,77 @@ pub(crate) fn chips(tags: &[String], text_tags: &[String], content: &[u8]) -> Ve
         .collect()
 }
 
-/// The chips of `(s, n)` as this window has them, tracked.
+/// The chips of `(s, n)` as this window has them, tracked: its tags from
+/// its entry, how often each is in the text from its document
+/// (`text_counts`).
 fn node_chips(store: AppStore, node: Option<(StoreId, NodeId)>) -> Vec<Chip> {
     let Some((s, n)) = node else { return Vec::new() };
     let Some(sig) = store.node_data.with(|map| map.get(&(s, n)).copied()) else { return Vec::new() };
-    sig.with(|node| chips(&node.metadata.tags, &node.metadata.text_tags, &node.content))
+    let counts = text_counts(store, s, n);
+    sig.with(|node| chips(&node.metadata.tags, &node.metadata.text_tags, &counts))
+}
+
+/// How many places each tag is in the text of `(s, n)`, tracked: as an
+/// editor of this window holding its document counts them (as they are
+/// typed), and otherwise as the backend counted them from its document
+/// (`ask_counts`), whichever view holds it.
+fn text_counts(store: AppStore, s: StoreId, n: NodeId) -> Vec<(String, usize)> {
+    for pane in PaneId::ALL {
+        let state = store.pane(pane);
+        if state.active_edit.get().is_some_and(|e| (e.store_id, e.node_id) == (s, n)) {
+            return state.text_tag_counts.get();
+        }
+    }
+    store
+        .properties_text_tags
+        .with(|counted| counted.as_ref().filter(|(cs, cn, _)| (*cs, *cn) == (s, n)).map(|(_, _, counts)| counts.clone()))
+        .unwrap_or_default()
+}
+
+/// How many places each tag is in a node's text, as the backend counted
+/// them: the node, then each tag with its count.
+pub(crate) type TextTagCounts = (StoreId, NodeId, Vec<(String, usize)>);
+
+/// What `ask_counts` last asked: the node, its text tags and when it last
+/// changed.
+type CountsAsked = (StoreId, NodeId, Vec<String>, chrono::DateTime<chrono::Utc>);
+
+thread_local! {
+    static COUNTS_ASKED: std::cell::RefCell<Option<CountsAsked>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While the panel is open on a node with text tags that no editor of this
+/// window holds, ask the backend to count them (`CountTextTags`), and again
+/// whenever its text tags or its last change do. The effect lives as long as
+/// the app.
+fn ask_counts(store: AppStore) {
+    let _ = rinch::Effect::new(move || {
+        if !store.properties_open.get() {
+            COUNTS_ASKED.with(|a| *a.borrow_mut() = None);
+            return;
+        }
+        let Some((s, n)) = shown(store) else { return };
+        let mut edited = false;
+        for pane in PaneId::ALL {
+            edited |= store.pane(pane).active_edit.get().is_some_and(|e| (e.store_id, e.node_id) == (s, n));
+        }
+        let Some(sig) = store.node_data.with(|map| map.get(&(s, n)).copied()) else { return };
+        let (text_tags, modified_at) = sig.with(|node| (node.metadata.text_tags.clone(), node.metadata.modified_at));
+        if edited || text_tags.is_empty() {
+            return;
+        }
+        let asked = (s, n, text_tags, modified_at);
+        if COUNTS_ASKED.with(|a| a.borrow().as_ref() == Some(&asked)) {
+            return;
+        }
+        COUNTS_ASKED.with(|a| *a.borrow_mut() = Some(asked));
+        store.send(BackendCommand::CountTextTags { store_id: s, node_id: n });
+    });
 }
 
 /// The panel's "Tags" section.
 pub(super) fn render_tags(__scope: &mut RenderScope, store: AppStore) -> NodeHandle {
+    ask_counts(store);
     let node = move || panel_node(store);
     let writable = move || panel_writable(store);
     let context = move || panel_context(store);
@@ -249,7 +308,7 @@ mod tests {
         doc.init("document", "Note", None, "2026-11-20T10:00:00Z").unwrap();
         doc.replace_content_markdown("About #Pimble and #pimble, and #home.").unwrap();
         let node = doc.fields().unwrap().into_node(NodeId::new());
-        let chips = chips(&node.metadata.tags, &node.metadata.text_tags, &doc.save());
+        let chips = chips(&node.metadata.tags, &node.metadata.text_tags, &doc.text_tag_counts());
         assert_eq!(chips.iter().map(|c| (c.tag.as_str(), c.in_text)).collect::<Vec<_>>(), [("Pimble", Some(2)), ("home", Some(1))]);
         assert_eq!(chips[0].tooltip(), "From the text: #Pimble (2 places). \u{d7} removes it from the text.");
         let entered = chips_of_entered();

@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use pimble_core::{MountRef, MountState, Node, NodeId, RemoteEndpoint, Store, StoreId, SyncState};
+use pimble_core::{MountRef, MountState, Node, NodeEntry, NodeId, RemoteEndpoint, Store, StoreId, SyncState};
 use rinch::components::TreeNodeData;
 use rinch::prelude::*;
 
@@ -31,6 +31,7 @@ use crate::protocol::BackendHandle;
 
 mod access;
 mod deleted;
+mod entries;
 mod found;
 mod internal;
 mod internal_rows;
@@ -48,13 +49,14 @@ mod viewers;
 pub(crate) mod test_fixtures;
 
 pub use access::RootsChange;
+pub use entries::{entry_label, row_entry, NodeShape, RowEntry};
 pub use deleted::{deleted_row, deleted_row_meta, deleted_row_read_only, DeletedRow, readable_instant};
 pub use found::{first_found, Found, found_row, FoundRow};
 pub use internal::hidden_count_text;
 pub use internal_rows::{internal_group, internal_group_value, is_internal_group, InternalGroup, INTERNAL_ROW};
 pub use mounts::{mount_is_dimmed, mount_label_suffix, mount_state_kind, MountInfo, MountStateKind, PendingMount};
 pub use nodes::SLOW_CHILDREN_MS;
-pub use pane_state::{ActiveEdit, PaneState};
+pub use pane_state::{ActiveEdit, Opening, PaneState};
 pub use pending::{
     set_last_drop_target_value, set_pending_create, take_last_drop_target_value, take_pending_create,
     take_pending_rename,
@@ -66,7 +68,7 @@ pub use share_words::{
     share_state_text, shared_by_sentence, shared_by_words,
 };
 pub use stores::{OPENING_ROW, OpeningStore};
-pub use tree_rows::{display_label_from_node, get_node_content_text, parse_tree_value};
+pub use tree_rows::{display_label_from_node, parse_tree_value};
 pub use values::{
     CloudAnswer, ConnectionState, LinkOpen, LinkTooltip, PluginRecipe, SearchState, ServerVersion,
     SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, UpdateStatus,
@@ -104,7 +106,10 @@ pub struct AppStoreData {
     // Per-entity signal registries
     pub store_ids: Signal<Vec<StoreId>>,
     pub store_data: Signal<HashMap<StoreId, Signal<Store>>>,
-    pub node_data: Signal<HashMap<(StoreId, NodeId), Signal<Node>>>,
+    /// Each row's node as its entry (docs/STRUCTURE_INDEX_CONTRACT.md
+    /// section 2.2): structure, label and what the row snapshots, never the
+    /// document. A view showing a document holds it itself.
+    pub node_data: Signal<HashMap<(StoreId, NodeId), Signal<NodeEntry>>>,
     /// Each parent's children, as their OWN canonical `(StoreId, NodeId)`
     /// pairs — the same as the parent's store for an ordinary parent, the
     /// mount's source store when the parent is a mount node (decision 1).
@@ -266,6 +271,10 @@ pub struct AppStoreData {
     pub properties_width: Signal<f32>,
     pub properties_adding_field: Signal<bool>,
     pub properties_context: Signal<Option<crate::properties::Context>>,
+    /// How many places each tag is in the text of the node the panel shows,
+    /// as the backend last counted them (`CountTextTags`), for when no editor
+    /// of this window holds it.
+    pub properties_text_tags: Signal<Option<crate::properties::TextTagCounts>>,
     /// What points at the node the panel shows, as last answered
     /// (`BackendEvent::ReferencesLoaded`).
     pub properties_references: Signal<Option<(StoreId, NodeId, crate::properties::References)>>,
@@ -531,8 +540,12 @@ pub struct AppStoreData {
 
     /// The discussions on each node whose list this window asked for
     /// (`ListAttachments`, docs/DISCUSSIONS_CONTRACT.md section 1), oldest
-    /// first; each discussion's node is in the node cache.
+    /// first; each discussion's entry is a row's, its document in
+    /// `discussion_docs`.
     pub attachments: Signal<HashMap<(StoreId, NodeId), Vec<NodeId>>>,
+    /// The documents of the discussions this window lists, as the lists read
+    /// them (`crate::discussions::copies`): a row holds no content.
+    pub discussion_docs: Signal<HashMap<(StoreId, NodeId), crate::discussions::ListedDoc>>,
     /// Bumped whenever the personal document changes (`crate::personal`):
     /// what shows read state reads it, to follow.
     pub read_version: Signal<u64>,

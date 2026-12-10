@@ -316,7 +316,7 @@ mod tests {
         let (root_id, list_id, plain_id, own_id) = (root.id, list.id, plain.id, own.id);
         app.upsert_store(st);
         for n in [root, list, plain, own] {
-            app.upsert_node(s, n);
+            app.upsert_node(s, &n);
         }
         app.set_children(s, root_id, vec![(s, plain_id), (s, list_id)]);
         app.set_children(s, list_id, vec![(s, own_id)]);
@@ -373,7 +373,7 @@ mod tests {
             if i == 0 {
                 a_root = Some(root.id);
             }
-            app.upsert_node(stores[i], root);
+            app.upsert_node(stores[i], &root);
         }
         let a = stores[0];
         let (folder, x, y, leaf) = (Node::folder("Folder"), Node::document("X"), Node::document("Y"), Node::document("Leaf"));
@@ -385,7 +385,7 @@ mod tests {
         x.parent_id = Some(ids.0);
         y.parent_id = Some(ids.0);
         for n in [folder, x, y, leaf] {
-            app.upsert_node(a, n);
+            app.upsert_node(a, &n);
         }
         app.set_children(a, root, vec![(a, ids.0), (a, ids.3)]);
         app.set_children(a, ids.0, vec![(a, ids.1), (a, ids.2)]);

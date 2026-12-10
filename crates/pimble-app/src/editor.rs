@@ -98,22 +98,6 @@ pub(crate) fn focused_editor(store: AppStore) -> EditorHandle {
     editor(store.focused())
 }
 
-/// Give the keyboard to pane `pane`: to its editor when it holds a document,
-/// and to no editor when it holds none (Joe, 2026-10-08: "Focus should work as
-/// expected"). Called when the focused pane changes; an editor that already
-/// has the keyboard is left alone, and an editor that does not hold it is not
-/// touched by `blur`, so a tree row or a text field keeps what is its own.
-pub(crate) fn give_keyboard_to(store: AppStore, pane: PaneId) {
-    // A picture being marked up over the text has the board's keys.
-    if untracked(|| store.pane(pane).show_editor.get() && !store.pane(pane).show_board.get()) {
-        editor(pane).focus();
-    } else {
-        for other in PaneId::ALL {
-            editor(other).blur();
-        }
-    }
-}
-
 /// Switch every pane's editor stylesheet between the dark and light schemes.
 pub(crate) fn set_dark_mode(dark: bool) {
     for pane in PaneId::ALL {
@@ -167,7 +151,7 @@ pub(crate) fn start_editing(
     stop_editing(store, pane);
     let handle = editor(pane);
     // Another pane of this window may hold the node already: its session is
-    // the freshest copy there is (the cache is as old as the last fetch), and
+    // the freshest copy there is (the backend's answer may be older), and
     // for a note nothing was ever written to, joining it is what keeps two
     // panes from each hosting an empty document of their own, which would
     // merge into two paragraphs.
@@ -329,6 +313,7 @@ pub(crate) fn start_editing(
 
     let state = store.pane(pane);
     state.active_edit.set(Some(ActiveEdit { store_id, node_id }));
+    state.text_tag_counts.set(text_tag_counts_of(store, store_id, node_id, content_bytes));
     store.editor_dirty.set(false);
     // The note's boards (its marked-up pictures) are read from its document
     // as this window holds it.
@@ -375,17 +360,14 @@ pub(crate) fn stop_editing(store: AppStore, pane: PaneId) {
     let handle = editor(pane);
     // Where this person leaves it, for next time.
     crate::places::remember(store, pane, active.store_id, active.node_id);
-    // The node cache holds the content bytes from the last fetch; the
-    // session's edits never touched them. Write the session's final state
-    // back so labels and anything else reading the cache see what was
-    // typed. (Opening a document still fetches from the server, which may
-    // hold remote edits this session never saw.)
-    if let Some(snapshot) = handle.collab_snapshot() {
-        if let Some(sig) = store.get_node_signal(active.store_id, active.node_id) {
-            sig.update(|node| node.content = snapshot);
-        }
+    // The last pane holding the node shows what was typed before it lets
+    // go: a label refresh still owed is made now, from this pane's document,
+    // rather than dropped (a row holds no content to read it from later).
+    if store.panes_editing(active.store_id, active.node_id) == [pane] {
+        flush_label_refresh(store, pane, active.store_id, active.node_id);
     }
     handle.stop_collaboration();
+    state.text_tag_counts.set(Vec::new());
     crate::links::hover_link(store, None, None);
     crate::text_boards::host_closed(store, pane);
     crate::sheets::text_closed(store, pane);
@@ -393,11 +375,6 @@ pub(crate) fn stop_editing(store: AppStore, pane: PaneId) {
         crate::link_picker::close(store);
     }
     state.active_edit.set(None);
-    // The last pane holding the node lets go of the label refresh it may
-    // be owed.
-    if !store.is_editing(active.store_id, active.node_id) {
-        cancel_pending_label_refresh(active.store_id, active.node_id);
-    }
     crate::toolbar::bump_toolbar(pane);
 }
 
@@ -454,13 +431,29 @@ pub(crate) fn apply_reconcile(
     }
 }
 
-/// Cancel the debounced label refresh a node may still be owed.
-fn cancel_pending_label_refresh(store_id: StoreId, node_id: NodeId) {
+/// Cancel the debounced label refresh a node may still be owed; answers
+/// whether one was.
+fn cancel_pending_label_refresh(store_id: StoreId, node_id: NodeId) -> bool {
     LABEL_REFRESH.with(|pending| {
-        if let Some(handle) = pending.borrow_mut().remove(&(store_id, node_id)) {
-            clear_timeout(handle);
-        }
-    });
+        let owed = pending.borrow_mut().remove(&(store_id, node_id));
+        owed.map(clear_timeout).is_some()
+    })
+}
+
+/// The label refresh `node_id` may be owed, made now from pane `pane`'s
+/// document instead of when typing rests: the pane is about to let go of it.
+fn flush_label_refresh(store: AppStore, pane: PaneId, store_id: StoreId, node_id: NodeId) {
+    if cancel_pending_label_refresh(store_id, node_id) {
+        refresh_label(store, store_id, node_id, &editor(pane));
+    }
+}
+
+/// `node_id`'s live label and text tags, from `handle`'s document.
+fn refresh_label(store: AppStore, store_id: StoreId, node_id: NodeId, handle: &EditorHandle) {
+    if let Some(label) = compute_live_label(store, store_id, node_id, handle) {
+        store.live_label_signal((store_id, node_id)).set_if_changed(Some(label));
+    }
+    refresh_text_tags(store, store_id, node_id, handle);
 }
 
 /// Schedule a debounced refresh (~300ms after the last call) of `node_id`'s tree
@@ -476,24 +469,21 @@ fn schedule_label_refresh(store: AppStore, pane: PaneId, store_id: StoreId, node
         // holding the node has the same words.
         let holders = store.panes_editing(store_id, node_id);
         let Some(holder) = holders.iter().find(|p| **p == pane).or(holders.first()).copied() else { return };
-        if let Some(label) = compute_live_label(store, store_id, node_id, &editor(holder)) {
-            store.live_label_signal((store_id, node_id)).set_if_changed(Some(label));
-        }
-        refresh_text_tags(store, store_id, node_id, &editor(holder));
+        refresh_label(store, store_id, node_id, &editor(holder));
     });
     LABEL_REFRESH.with(|pending| { pending.borrow_mut().insert((store_id, node_id), timeout); });
 }
 
 /// The node's tags follow the #hashtags typed in this window
 /// (docs/HASHTAGS_CONTRACT.md): this window's own edits are not shown back
-/// to it, so once typing rests the node's signal takes its tags, which tags
-/// are in the text, and the text they were read from (what Properties counts
-/// a text tag's places in) from the editor's document. Nothing is written
-/// unless they changed, and nothing is read while neither the text nor the
-/// node has a `#` to speak of.
+/// to it, so once typing rests the node's entry takes its tags and which
+/// tags are in the text, and every pane editing it how many places each is
+/// in (what Properties counts), all from the editor's document. Nothing is
+/// written unless it changed, and nothing is read while neither the text
+/// nor the node has a `#` to speak of.
 fn refresh_text_tags(store: AppStore, store_id: StoreId, node_id: NodeId, handle: &EditorHandle) {
     let Some(sig) = store.get_node_signal(store_id, node_id) else { return };
-    let (old_text, old_content) = untracked(|| sig.with(|n| (n.metadata.text_tags.clone(), n.content.clone())));
+    let old_text = untracked(|| sig.with(|n| n.metadata.text_tags.clone()));
     if old_text.is_empty() && !doc_text(handle).contains('#') {
         return;
     }
@@ -504,16 +494,27 @@ fn refresh_text_tags(store: AppStore, store_id: StoreId, node_id: NodeId, handle
     let Ok(mut fields) = doc.stored_fields() else { return };
     fields.text_tags = doc.text_tags();
     let counts = doc.text_tag_counts();
-    let old_counts = pimble_crdt::NodeDoc::load(&old_content).map(|d| d.text_tag_counts()).unwrap_or_default();
-    if fields.text_tags == old_text && counts == old_counts {
+    for pane in store.panes_editing(store_id, node_id) {
+        store.pane(pane).text_tag_counts.set_if_changed(counts.clone());
+    }
+    if fields.text_tags == old_text {
         return;
     }
     let tags = fields.all_tags();
     sig.update(|n| {
         n.metadata.tags = tags;
         n.metadata.text_tags = fields.text_tags;
-        n.content = snapshot;
     });
+}
+
+/// How many places each tag is in `content`'s text, for a pane opening it:
+/// read only when the node has text tags to count.
+fn text_tag_counts_of(store: AppStore, store_id: StoreId, node_id: NodeId, content: &[u8]) -> Vec<(String, usize)> {
+    let tagged = store.get_node_signal(store_id, node_id).is_some_and(|sig| untracked(|| sig.with(|n| !n.metadata.text_tags.is_empty())));
+    if !tagged {
+        return Vec::new();
+    }
+    pimble_crdt::NodeDoc::load(content).map(|doc| doc.text_tag_counts()).unwrap_or_default()
 }
 
 /// Compute `node_id`'s tree label from the editor's live document, mirroring

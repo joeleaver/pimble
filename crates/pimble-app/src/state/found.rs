@@ -71,7 +71,7 @@ mod tests {
         let deep = Node::document("Deep");
         let (list_id, own_id, smart_id, deep_id) = (list.id, own.id, smart.id, deep.id);
         for n in [list, own, smart, deep] {
-            app.upsert_node(s, n);
+            app.upsert_node(s, &n);
         }
         app.set_children(s, root, vec![(s, recipes), (s, list_id)]);
         app.set_children(s, list_id, vec![(s, own_id)]);
@@ -127,7 +127,7 @@ mod tests {
         let (app, s, recipes, list, ..) = a_query_metanode();
         let leaf = Node::document("Leaf");
         let leaf_id = leaf.id;
-        app.upsert_node(s, leaf);
+        app.upsert_node(s, &leaf);
         app.set_children(s, recipes, vec![(s, leaf_id)]);
         let data = untracked(|| app.build_tree_data_structural());
         let found = &data[0].children[1].children[1];

@@ -22,13 +22,13 @@ use std::collections::{HashMap, HashSet};
 
 use pimble_api::Forest;
 use pimble_core::metanode::outline_line;
-use pimble_core::{Node, NodeId, StoreId};
+use pimble_core::{NodeId, StoreId};
 use rinch::prelude::*;
 
 use crate::appearance::{display_color, IconGlyph};
 use crate::panes::PaneId;
 use crate::protocol::BackendCommand;
-use crate::state::{display_label_from_node, ActiveEdit, AppStore, Found, LinkOpen};
+use crate::state::{display_label_from_node, ActiveEdit, AppStore, Found, LinkOpen, NodeShape};
 
 /// How long changes rest before the forests they touched are read again: a
 /// match walks its whole store each time, and typing is a change a keystroke.
@@ -109,8 +109,8 @@ thread_local! {
 }
 
 /// Whether `node` is a query metanode, whose row shows what it finds.
-pub(crate) fn is_query(node: &Node) -> bool {
-    node.metadata.metanode.as_ref().is_some_and(|m| m.is_query())
+pub(crate) fn is_query(node: &impl NodeShape) -> bool {
+    node.metadata().metanode.as_ref().is_some_and(|m| m.is_query())
 }
 
 /// Whether the explorer shows what metanode `key` finds: its row has loaded
@@ -129,14 +129,14 @@ pub(crate) fn children_loaded(store: AppStore, store_id: StoreId, node_id: NodeI
 }
 
 /// Whether `node` is a metanode, so a pane shows its outline.
-pub(crate) fn is_metanode(node: &Node) -> bool {
-    node.metadata.metanode.is_some()
+pub(crate) fn is_metanode(node: &impl NodeShape) -> bool {
+    node.metadata().metanode.is_some()
 }
 
 /// Whether a pane shows `node` (of `store_id`) as a metanode: it is one, or
 /// a child viewer shows it from where it is (a kanban's column opened on its
 /// own, docs/PLUGINS_CONTRACT.md ABI 7; `AppStore::child_viewer`).
-pub(crate) fn shows_as_metanode(store: AppStore, store_id: StoreId, node: &Node) -> bool {
+pub(crate) fn shows_as_metanode(store: AppStore, store_id: StoreId, node: &impl NodeShape) -> bool {
     is_metanode(node) || store.child_viewer(store_id, node).is_some()
 }
 
@@ -147,13 +147,13 @@ pub(crate) fn shows_as_metanode(store: AppStore, store_id: StoreId, node: &Node)
 /// share's scope root on a member's replica has a parent outside what this
 /// device may read), or for a metanode or a mount (no child viewer shows
 /// them).
-pub(crate) fn ask_for_parent(store: AppStore, store_id: StoreId, node: &Node) {
+pub(crate) fn ask_for_parent(store: AppStore, store_id: StoreId, node: &impl NodeShape) {
     if is_metanode(node) || node.is_mount() {
         return;
     }
-    let Some(parent) = node.parent_id else { return };
-    if store.panes_showing(store_id, node.id).is_empty()
-        || store.shown_roots(store_id).contains(&node.id)
+    let Some(parent) = node.parent_id() else { return };
+    if store.panes_showing(store_id, node.id()).is_empty()
+        || store.shown_roots(store_id).contains(&node.id())
         || store.get_node_signal(store_id, parent).is_some()
     {
         return;
@@ -304,9 +304,9 @@ fn show_finds(store: AppStore, key: (StoreId, NodeId), forest: &Forest, lives: &
     for entry in forest.found() {
         let lives_in = lives.iter().find(|(a, _)| *a == entry.addr).map(|(_, l)| l.clone()).unwrap_or_default();
         let refusal = pimble_core::plan::found_refusal(&reason, &lives_in);
-        // Its row reads the node from the cache, as every row does.
+        // Its row holds the node's entry, as every row does.
         store.track_mount_info(entry.addr.store, &entry.node);
-        store.upsert_node(entry.addr.store, entry.node.clone());
+        store.upsert_node(entry.addr.store, &entry.node);
         found.push(Found { store_id: entry.addr.store, node_id: entry.addr.node, lives_in, refusal });
     }
     let changed = untracked(|| store.finds.with(|f| f.get(&key) != Some(&found)));
