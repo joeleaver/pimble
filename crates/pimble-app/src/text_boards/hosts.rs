@@ -382,7 +382,13 @@ pub(crate) fn text_changed(store: AppStore) {
 pub(super) fn sweep(store: AppStore) {
     let shown = shown_sources(store);
     EMBEDS.with(|embeds| embeds.borrow_mut().retain(|_, e| e.srcs.iter().any(|s| shown.contains(s))));
-    forget_unshown(&shown);
+    if forget_unshown(&shown) {
+        // A note was closed or left, or pictures were taken out of one:
+        // rinch drops their decoded pixels now, where its own rules would
+        // keep up to a budget of them for as long as nothing else loads
+        // (docs/IMAGES_CONTRACT.md, "At the size shown").
+        rinch::image::release_unused_images();
+    }
     for src in shown {
         let held = match parse_source(&src) {
             Some(Source::Embed(url)) => EMBEDS.with(|e| e.borrow().get(&(url.store, url.node)).is_some_and(|e| e.srcs.contains(&src))),
@@ -401,12 +407,15 @@ pub(super) fn sweep(store: AppStore) {
 /// Let go of every rendering, wait and pending draw of a source no open
 /// text shows: what this loader keeps is bounded by what is on screen, not
 /// by every note opened since the app started. rinch asking again (a note
-/// opened again) draws it again.
-pub(super) fn forget_unshown(shown: &HashSet<String>) {
-    rendered(|r| {
+/// opened again) draws it again. Answers whether a source this loader
+/// answered or was asked for was let go of.
+pub(super) fn forget_unshown(shown: &HashSet<String>) -> bool {
+    let let_go = rendered(|r| {
+        let before = r.images.len() + r.asked.len() + r.plain.len();
         r.images.retain(|src, _| shown.contains(src));
         r.asked.retain(|src| shown.contains(src));
         r.plain.retain(|src| shown.contains(src));
+        r.images.len() + r.asked.len() + r.plain.len() != before
     });
     WAITING_BLOB.with(|w| {
         let mut w = w.borrow_mut();
@@ -421,4 +430,5 @@ pub(super) fn forget_unshown(shown: &HashSet<String>) {
     crate::boards::forget_text_needs(shown);
     DIRTY.with(|d| d.borrow_mut().retain(|src| shown.contains(src)));
     STARTED.with(|s| s.borrow_mut().retain(|src, _| shown.contains(src)));
+    let_go
 }
