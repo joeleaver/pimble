@@ -155,7 +155,7 @@ impl Picture {
         }
         let mut base = halve(&self.base)?;
         let mut at = self.reduction * 2;
-        while at < r && base.width() > 1 && base.height() > 1 {
+        while at < r {
             base = halve(&base)?;
             at *= 2;
         }
