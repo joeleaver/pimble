@@ -130,19 +130,17 @@ impl Picture {
     }
 
     /// Decode a blob's bytes held `reduction` times smaller on each side
-    /// (rounded to a power of two, at most [`MAX_REDUCTION`]): the decode
-    /// at full size is let go of before this returns, so what stays is the
-    /// size asked for.
+    /// (rounded to a power of two, at most [`MAX_REDUCTION`]), never holding
+    /// the picture at full size to get there where its codec allows: a JPEG
+    /// is scaled in the DCT, a PNG read a row at a time
+    /// ([`pimble_image::decode_reduced`]). As stored: its EXIF orientation
+    /// is not applied, as it never was on a board.
     pub fn decode_reduced(bytes: &[u8], reduction: u32) -> Result<Picture, image::ImageError> {
-        let img = image::load_from_memory(bytes)?;
-        let full = (img.width(), img.height());
         let r = reduction.clamp(1, MAX_REDUCTION).next_power_of_two();
-        let (w, h) = held_size(full, r);
-        // An area average: every pixel of the picture counts once.
-        let img = if r > 1 { img.thumbnail_exact(w, h) } else { img };
-        let rgba = img.into_rgba8();
-        let (w, h) = rgba.dimensions();
-        Picture::held_from_rgba(full, r, w, h, rgba.into_raw()).ok_or_else(|| {
+        let reduced = pimble_image::decode_reduced(bytes, r)?;
+        let (w, h) = reduced.image.dimensions();
+        debug_assert_eq!((w, h), held_size(reduced.full, r));
+        Picture::held_from_rgba(reduced.full, r, w, h, reduced.image.into_raw()).ok_or_else(|| {
             image::ImageError::Limits(image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError))
         })
     }
@@ -157,10 +155,11 @@ impl Picture {
         }
         let mut base = halve(&self.base)?;
         let mut at = self.reduction * 2;
-        while at < r && base.width() > 1 && base.height() > 1 {
+        while at < r {
             base = halve(&base)?;
             at *= 2;
         }
+        debug_assert_eq!((base.width(), base.height()), held_size(self.full, at));
         Some(Picture { base, full: self.full, reduction: at, levels: OnceLock::new(), opaque: self.opaque })
     }
 
@@ -196,19 +195,23 @@ impl Picture {
         }
     }
 
-    /// How many of the picture's own pixels one pixel of `pixmap` (the held
-    /// pixels or one of their smaller copies) spans, across and down.
-    fn factors_of(&self, pixmap: &Pixmap) -> (f32, f32) {
-        (self.full.0 as f32 / pixmap.width().max(1) as f32, self.full.1 as f32 / pixmap.height().max(1) as f32)
+    /// The held pixels, and how many of the picture's own pixels one of them
+    /// spans on a side: exactly the reduction, held pixel `i` covering the
+    /// picture's pixels `i * r` to `(i + 1) * r` (the last one, of a picture
+    /// whose side is not a multiple of it, covering fewer). That is how every
+    /// smaller copy is made: a decode at reduced size
+    /// (`pimble_image::decode_reduced`) and each half-size copy alike.
+    fn held(&self) -> (&Pixmap, f32) {
+        (&self.base, self.reduction as f32)
     }
 
     /// The copy to sample when one picture pixel lands on `scale` output
     /// pixels, and how many of the picture's own pixels one of its pixels
-    /// spans, across and down.
-    fn level_for(&self, scale: f32) -> (&Pixmap, (f32, f32)) {
+    /// spans on a side.
+    fn level_for(&self, scale: f32) -> (&Pixmap, f32) {
         let held = self.reduction as f32;
         if scale * held >= 0.5 {
-            return (&self.base, self.factors_of(&self.base));
+            return self.held();
         }
         let levels = self.levels.get_or_init(|| {
             let mut out: Vec<Pixmap> = Vec::new();
@@ -233,30 +236,46 @@ impl Picture {
             factor *= 2.0;
             chosen = level;
         }
-        (chosen, self.factors_of(chosen))
+        (chosen, factor)
     }
 }
 
 /// The size a picture of `full` pixels is held at, reduced `r` times.
 fn held_size(full: (u32, u32), r: u32) -> (u32, u32) {
-    (full.0.div_ceil(r).max(1), full.1.div_ceil(r).max(1))
+    pimble_image::reduced_size(full, r)
 }
 
-/// A 2x2 box-filtered half-size copy.
+/// The pixel size stored in a picture's bytes, read from its header without
+/// decoding it (what a new canvas of a picture, or an SVG export, needs).
+pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    pimble_image::size(bytes)
+}
+
+/// A half-size copy, rounded up: out pixel `(x, y)` is the mean of the
+/// source pixels `2x..2x+2` by `2y..2y+2` that exist, so the last column or
+/// row of an odd-sized source averages the one it has (the block alignment
+/// of `pimble_image::decode_reduced`). The pixels are premultiplied, so a
+/// plain mean weights color by alpha.
 fn halve(src: &Pixmap) -> Option<Pixmap> {
-    let (w, h) = (src.width() / 2, src.height() / 2);
-    let mut out = Pixmap::new(w.max(1), h.max(1))?;
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    let (w, h) = (sw.div_ceil(2), sh.div_ceil(2));
+    let mut out = Pixmap::new(w as u32, h as u32)?;
     let s = src.data();
-    let sw = src.width() as usize;
     let d = out.data_mut();
-    for y in 0..h as usize {
-        for x in 0..w as usize {
-            let i0 = ((2 * y) * sw + 2 * x) * 4;
-            let i1 = i0 + sw * 4;
-            let o = (y * w as usize + x) * 4;
+    for y in 0..h {
+        let rows = (2 * y)..(2 * y + 2).min(sh);
+        for x in 0..w {
+            let cols = (2 * x)..(2 * x + 2).min(sw);
+            let n = (rows.len() * cols.len()) as u16;
+            let o = (y * w + x) * 4;
             for c in 0..4 {
-                let sum = s[i0 + c] as u16 + s[i0 + 4 + c] as u16 + s[i1 + c] as u16 + s[i1 + 4 + c] as u16;
-                d[o + c] = ((sum + 2) / 4) as u8;
+                let mut sum = 0u16;
+                for sy in rows.clone() {
+                    for sx in cols.clone() {
+                        sum += s[(sy * sw + sx) * 4 + c] as u16;
+                    }
+                }
+                d[o + c] = ((sum + n / 2) / n) as u8;
             }
         }
     }
@@ -338,6 +357,13 @@ pub trait PictureSource {
         let _ = scale;
         self.picture(src)
     }
+
+    /// Whether the picture can be drawn now, so a draw that has it may be
+    /// kept: what a source that decodes on demand answers without decoding.
+    /// By default, whether [`PictureSource::picture`] answers one.
+    fn is_here(&self, src: &str) -> bool {
+        self.picture(src).is_some()
+    }
 }
 
 impl<F: Fn(&str) -> Option<Arc<Picture>>> PictureSource for F {
@@ -377,8 +403,8 @@ pub(crate) fn draw_picture_rect(pixmap: &mut Pixmap, picture: &Picture, r: Rect,
     // Picture pixels to element space.
     let (kx, ky) = (r.w / crop.w, r.h / crop.h);
     let out_scale = ts_scale(&ts) * (kx * ky).abs().sqrt();
-    let (level, (fx, fy)) = if nearest { (&picture.base, picture.factors_of(&picture.base)) } else { picture.level_for(out_scale) };
-    let image_ts = Affine::from_row(kx * fx, 0.0, 0.0, ky * fy, r.x - crop.x * kx, r.y - crop.y * ky);
+    let (level, f) = if nearest { picture.held() } else { picture.level_for(out_scale) };
+    let image_ts = Affine::from_row(kx * f, 0.0, 0.0, ky * f, r.x - crop.x * kx, r.y - crop.y * ky);
     let full = ts.pre_concat(image_ts);
     // Exactly one pixel per pixel, unrotated, on whole pixels: no sampling.
     let exact = (full.sx - 1.0).abs() < 1e-4
@@ -414,8 +440,8 @@ pub(crate) fn draw_placed_picture(pixmap: &mut Pixmap, picture: &Picture, r: Rec
     }
     let Some(path) = rect_path(&r.inflate(0.5 / scale)) else { return };
     let (kx, ky) = (r.w / picture.width() as f32, r.h / picture.height() as f32);
-    let (level, (fx, fy)) = picture.level_for(scale * (kx * ky).abs().sqrt());
-    let image_ts = Affine::from_row(kx * fx, 0.0, 0.0, ky * fy, r.x, r.y);
+    let (level, f) = picture.level_for(scale * (kx * ky).abs().sqrt());
+    let image_ts = Affine::from_row(kx * f, 0.0, 0.0, ky * f, r.x, r.y);
     let shader = Pattern::new(level.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, image_ts);
     let paint = Paint { shader, anti_alias: true, ..Paint::default() };
     pixmap.fill_path(&path, &paint, FillRule::Winding, ts, None);
@@ -457,5 +483,31 @@ fn copy_opaque(dst: &mut Pixmap, src: &Pixmap, x: i64, y: i64) {
         let di = ((dy * dw + x0) * 4) as usize;
         let n = ((x1 - x0) * 4) as usize;
         d[di..di + n].copy_from_slice(&s[si..si + n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Out pixel `(x, y)` of a half-size copy is the mean of the source
+    /// pixels it covers: four inside, two on the last column or row of an
+    /// odd source, and the corner one alone.
+    #[test]
+    fn a_half_size_copy_averages_only_the_pixels_it_covers() {
+        // 3x3, gray: each pixel's value is 10 * (index + 1), opaque.
+        let mut src = Pixmap::new(3, 3).unwrap();
+        for (i, px) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = 10 * (i as u8 + 1);
+            px.copy_from_slice(&[v, v, v, 255]);
+        }
+        let out = halve(&src).unwrap();
+        assert_eq!((out.width(), out.height()), (2, 2));
+        let at = |x: usize, y: usize| out.data()[(y * 2 + x) * 4];
+        assert_eq!(at(0, 0), (10 + 20 + 40 + 50) / 4);
+        assert_eq!(at(1, 0), (30 + 60) / 2, "last column: two pixels");
+        assert_eq!(at(0, 1), (70 + 80) / 2, "last row: two pixels");
+        assert_eq!(at(1, 1), 90, "the corner alone");
+        assert!(out.data().as_chunks::<4>().0.iter().all(|px| px[3] == 255), "opaque throughout");
     }
 }

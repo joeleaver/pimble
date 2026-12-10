@@ -70,6 +70,7 @@ mod nodes;
 mod paint;
 mod paint_select;
 mod pane_ui;
+mod full_pictures;
 mod picture_cache;
 mod picture_keep;
 mod points;

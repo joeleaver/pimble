@@ -414,9 +414,9 @@ impl Source for ElementSource<'_> {
 /// Whether every picture `e` shows is loaded.
 fn element_ready(e: &Element, pictures: &dyn PictureSource) -> bool {
     match &e.raw.geom {
-        Geom::Picture(p) => pictures.picture(&p.src).is_some(),
+        Geom::Picture(p) => pictures.is_here(&p.src),
         _ => match e.scatter.as_ref().and_then(|s| s.def.as_ref()) {
-            Some(def) => def.pictures.iter().all(|src| pictures.picture(src).is_some()),
+            Some(def) => def.pictures.iter().all(|src| pictures.is_here(src)),
             None => true,
         },
     }
@@ -534,7 +534,7 @@ impl Source for LayerSource<'_> {
             return None;
         }
         let info = self.info();
-        if !info.pictures.iter().all(|src| self.pictures.picture(src).is_some()) {
+        if !info.pictures.iter().all(|src| self.pictures.is_here(src)) {
             return None;
         }
         let mut h = Fx::default();

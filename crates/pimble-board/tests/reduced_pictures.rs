@@ -80,6 +80,22 @@ fn reducing_a_held_picture_only_ever_goes_coarser() {
     assert!(eighth.reduced(2).is_none(), "never finer than it is held");
 }
 
+/// An odd-sized picture made coarser from what is held keeps its last
+/// column and row, as a reduced decode does: the two hold the same pixels.
+#[test]
+fn a_picture_made_coarser_keeps_its_last_column_and_row() {
+    for (w, h) in [(5, 3), (1, 9), (257, 129)] {
+        let bytes = png(w, h);
+        let full = Picture::decode(&bytes).unwrap();
+        for r in [2, 4, 8] {
+            let held = full.reduced(r).unwrap();
+            let decoded = Picture::decode_reduced(&bytes, r).unwrap();
+            assert_eq!(held.bytes_held(), decoded.bytes_held(), "{w}x{h} at 1/{r}");
+            assert_eq!(held.bytes_held(), (w.div_ceil(r) * h.div_ceil(r) * 4) as usize, "{w}x{h} at 1/{r}");
+        }
+    }
+}
+
 /// Drawn at a quarter of its size, a picture held at a quarter draws what the
 /// full one draws: the same colors on each side, to within rounding.
 #[test]
@@ -151,4 +167,72 @@ fn a_picture_element_asks_for_the_detail_it_is_drawn_at() {
     let asked = source.0.lock().unwrap().clone();
     assert!(!asked.is_empty());
     assert!(asked.iter().all(|s| (s - 0.25).abs() < 1e-4), "{asked:?}");
+}
+
+/// A JPEG, `w` × `h`, its left half red and its right half blue.
+fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    let rgb: Vec<u8> = halves(w, h).as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode(&rgb, w, h, image::ExtendedColorType::Rgb8).unwrap();
+    out
+}
+
+/// A photo shown small is decoded small (a JPEG scaled in its DCT), at the
+/// size each reduction asks, and full detail is still every pixel.
+#[test]
+fn a_photo_is_decoded_at_the_size_it_is_held() {
+    let bytes = jpeg(1001, 601);
+    for r in [1, 2, 4, 8, 16, 64] {
+        let picture = Picture::decode_reduced(&bytes, r).unwrap();
+        assert_eq!((picture.width(), picture.height(), picture.reduction()), (1001, 601, r));
+        assert_eq!(picture.bytes_held(), (1001usize.div_ceil(r as usize)) * (601usize.div_ceil(r as usize)) * 4, "1/{r}");
+    }
+    assert_eq!(Picture::decode(&bytes).unwrap().bytes_held(), 1001 * 601 * 4, "full detail is every pixel");
+}
+
+/// A board's picture keeps the orientation it is stored with, as it always
+/// has: a photo whose EXIF says to turn it is laid out and held unturned,
+/// at every reduction.
+#[test]
+fn a_picture_keeps_its_stored_orientation_at_every_reduction() {
+    let plain = jpeg(800, 400);
+    let mut turned = plain[..2].to_vec();
+    turned.extend_from_slice(&[
+        0xFF, 0xE1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0, 0, b'M', b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    turned.extend_from_slice(&plain[2..]);
+    assert_eq!(picture_size(&turned), Some((800, 400)));
+    for r in [1, 4] {
+        let picture = Picture::decode_reduced(&turned, r).unwrap();
+        assert_eq!((picture.width(), picture.height()), (800, 400), "1/{r}");
+        assert_eq!(picture.bytes_held(), (800 / r * 400 / r * 4) as usize);
+    }
+}
+
+/// A picture's size is read from its header, without decoding it.
+#[test]
+fn a_picture_size_is_read_from_its_header() {
+    assert_eq!(picture_size(&png(300, 200)), Some((300, 200)));
+    assert_eq!(picture_size(&jpeg(1001, 601)), Some((1001, 601)));
+    assert_eq!(picture_size(b"not a picture"), None);
+}
+
+/// A held pixel spans exactly `reduction` of the picture's own: a picture
+/// whose side is not a multiple of it is drawn where it is, not stretched
+/// by the part pixel at its edge. 1001 wide, red up to 960 and blue after,
+/// held at 1/64 (16 pixels, the last spanning 41) and drawn at 1/64: the
+/// fifteenth output pixel is all red.
+#[test]
+fn a_held_pixel_spans_exactly_its_reduction() {
+    let (w, h) = (1001u32, 256u32);
+    let data: Vec<u8> = (0..w * h).flat_map(|i| if i % w < 960 { [220, 30, 30, 255] } else { [30, 40, 220, 255] }).collect();
+    let bytes = RgbaImage { width: w, height: h, data }.encode_png().unwrap();
+    let snapshot = board_with_picture(Rect::new(0.0, 0.0, w as f32, h as f32), w, h);
+    let held: HashMap<String, Arc<Picture>> = HashMap::from([(SRC.to_string(), Arc::new(Picture::decode_reduced(&bytes, 64).unwrap()))]);
+    let out = render_extent(&snapshot, &held, 1.0 / 64.0).unwrap().image;
+    let red = px(&out, 14, 2);
+    assert!(red[0] > 200 && red[2] < 40, "all red: {red:?}");
+    let blue = px(&out, 15, 2);
+    assert!(blue[2] > 150, "blue past 960: {blue:?}");
 }

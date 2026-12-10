@@ -435,8 +435,30 @@ and nothing let go when the note closed). Now:
   says how coarse it may be held there and stay sharp (at least one held pixel per
   output pixel). `PictureSource::picture` is full detail, and is what paint layers'
   pixels, symbols, feathered elements and every exact copy (export, flattening) draw
-  from. Export, Copy Picture and flattening draw from `FullPictures`, which answers
-  only full detail (decoded then from the bytes held), whatever a view holds.
+  from. Export, Copy Picture and flattening draw from a `FullPictures` made for the
+  copy (`boards/full_pictures.rs`): the view's picture when it holds full detail, else
+  one decoded from the bytes for the copy and let go of with it (at most 256 MB held
+  at once), whatever a view holds; the view's cache is not changed. A copy can be made
+  once every picture's bytes are here (nothing is decoded to know); one whose bytes
+  are not is fetched and kept until the copy is tried again, however many pictures
+  the canvas holds. A draw's own check that a picture is here
+  (`PictureSource::is_here`) looks at the bytes too, so a canvas over the budget is
+  not decoded again for each check. A picture whose bytes are here but do not decode
+  is drawn as its placeholder, and the copy is refused with a sentence that says so.
+- **Decoded at the size held, never whole first** (2026-12-09, after the above). A
+  reduced decode (`pimble_image::decode_reduced`) never makes the full-size pixels
+  where the codec can avoid it: a JPEG (8-bit, gray or color, baseline or progressive)
+  is scaled in its DCT to 1/2, 1/4 or 1/8 (`jpeg-decoder`; zune-jpeg, which `image`
+  uses, cannot) and averaged on from 1/8 past that; a PNG that is not interlaced is
+  read a row at a time into the smaller picture. An interlaced PNG, a CMYK, 12-bit or
+  lossless JPEG, a GIF and a WebP are decoded whole, averaged down and let go of before
+  the decode returns. Held pixel `i` of a picture held at reduction `r` covers exactly
+  its pixels `i·r` to `(i+1)·r` (the last one fewer), as the DCT and every half-size
+  copy (rounded up, its last column and row the mean of what they have) make them,
+  and is drawn so. A picture keeps its stored orientation on a board,
+  as it always has; a preview for text turns it upright. A new canvas of a picture
+  reads the picture's size from its header (`pimble_board::picture_size`), never by
+  decoding it.
 - **The app's cache** (`boards/picture_cache.rs`) answers a draw with what it holds
   when that is fine enough, else decodes the finer detail from the bytes and answers
   the coarser picture meanwhile; the views showing it are drawn again when it comes.

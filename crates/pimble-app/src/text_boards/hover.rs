@@ -265,8 +265,7 @@ pub(super) fn convert(store: AppStore, pane: PaneId, hover: &PictureHover) {
         None => match &blob {
             Some(blob) => {
                 let size = crate::pictures::held_bytes(blob)
-                    .and_then(|bytes| Picture::decode(&bytes).ok())
-                    .map(|p| (p.width(), p.height()))
+                    .and_then(|bytes| pimble_board::picture_size(&bytes))
                     .unwrap_or((hover.rect.2.max(1.0) as u32, hover.rect.3.max(1.0) as u32));
                 crate::boards::new_board(Some((blob, size.0, size.1)))
             }

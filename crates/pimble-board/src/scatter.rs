@@ -541,7 +541,7 @@ pub(crate) fn draw(pixmap: &mut Pixmap, e: &Element, pictures: &dyn PictureSourc
     let world = vt.pre_concat(e.world);
     // A symbol with a picture that has not arrived is drawn with its
     // placeholder and not kept.
-    let cacheable = def.pictures.iter().all(|src| pictures.picture(src).is_some());
+    let cacheable = def.pictures.iter().all(|src| pictures.is_here(src));
     for (range, cb) in &sc.chunks {
         if !cb.intersects(&local) {
             continue;

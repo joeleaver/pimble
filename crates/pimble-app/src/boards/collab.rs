@@ -282,10 +282,7 @@ pub(crate) fn start_markup(store: AppStore, pane: PaneId, store_id: StoreId, nod
     }
     let pending = match &blob {
         Some(blob) if !board.exists() => {
-            let size = crate::pictures::held_bytes(blob)
-                .and_then(|bytes| Picture::decode(&bytes).ok())
-                .map(|p| (p.width(), p.height()))
-                .unwrap_or((640, 480));
+            let size = crate::pictures::held_bytes(blob).and_then(|bytes| pimble_board::picture_size(&bytes)).unwrap_or((640, 480));
             build_board(&Board::in_text(&doc, &board_id), author().as_ref(), Some((blob, size.0, size.1)))
         }
         _ => None,

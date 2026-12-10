@@ -1152,6 +1152,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1606,6 +1612,7 @@ dependencies = [
  "kurbo",
  "linesweeper",
  "pimble-crdt",
+ "pimble-image",
  "svgtypes",
  "thiserror 2.0.21",
  "tiny-skia",
@@ -1677,6 +1684,17 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "yrs",
+]
+
+[[package]]
+name = "pimble-image"
+version = "0.36.2"
+dependencies = [
+ "image",
+ "jpeg-decoder",
+ "pimble-core",
+ "png",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
