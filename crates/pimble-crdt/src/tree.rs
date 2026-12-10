@@ -45,8 +45,9 @@ pub use crate::store_document::{NodeInfo, TreeIssue};
 pub enum Woke {
     /// The file is the document the entry was derived from.
     AsIndexed,
-    /// The file changed while the document rested: the entry it had.
-    Changed { before: Entry },
+    /// The file changed while the document rested: the entry it had (boxed:
+    /// an entry is several hundred bytes, `AsIndexed` none).
+    Changed { before: Box<Entry> },
 }
 
 mod editing;
@@ -363,7 +364,7 @@ impl Tree {
         let woke = if held.derives_the_same(&Entry::of(&doc, held.version)) {
             Woke::AsIndexed
         } else {
-            let before = held.clone();
+            let before = Box::new(held.clone());
             self.index.refresh(id, &doc);
             Woke::Changed { before }
         };

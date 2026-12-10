@@ -216,7 +216,7 @@ impl LocalStore {
                     "store {}: {id}'s file is the one last read or written, yet differs from its entry",
                     self.id
                 );
-                self.changed_while_at_rest(id, before)
+                self.changed_while_at_rest(id, *before)
             }
         }
     }

@@ -180,6 +180,61 @@ pub(crate) fn goodbye(frame: &PresenceFrame) -> PresenceFrame {
     PresenceFrame { seq: frame.seq + 1, left: true, body: String::new(), sealed: false, ..frame.clone() }
 }
 
+/// Send `frame` to the subscribers of its store who may read its document,
+/// except the one it came from. A free function over the hub and the store
+/// manager so the sweep can hold neither alive.
+pub(crate) async fn deliver(hub: &PresenceHub, manager: &tokio::sync::RwLock<pimble_store::StoreManager>, frame: &PresenceFrame, origin: &str) {
+    // What is open pins it in the store's cache, a session's document as
+    // long as the session lives (docs/DOCS_AT_REST_CONTRACT.md section 4).
+    // The write lock only when the set changed, not per caret move.
+    if let Some(open) = hub.open_changed(frame.store_id) {
+        let _ = manager.write().await.set_open(frame.store_id, open);
+    }
+    let subs = hub.subs_of(frame.store_id).await;
+    if subs.is_empty() {
+        return;
+    }
+    let Ok(msg) = pimble_rpc::dispatch::SubscriptionMessage::from_json(frame) else { return };
+    let mut allowed: HashMap<Vec<NodeId>, bool> = HashMap::new();
+    {
+        let manager = manager.read().await;
+        for (_, roots, _) in &subs {
+            if let Some(roots) = roots {
+                allowed
+                    .entry(roots.clone())
+                    .or_insert_with(|| crate::handler::scope_set_of(&manager, frame.store_id, roots).contains(&frame.doc_id));
+            }
+        }
+    }
+    for (tx, roots, client) in subs {
+        if client == origin {
+            continue;
+        }
+        if let Some(roots) = &roots {
+            if !allowed.get(roots).copied().unwrap_or(false) {
+                continue;
+            }
+        }
+        let _ = tx.send(msg.clone());
+    }
+}
+
+/// Every [`SWEEP_EVERY`], end the sessions that went quiet and tell everyone.
+/// Stops once the server that owns the hub is gone.
+pub(crate) fn spawn_sweep(runtime: &Runtime, hub: std::sync::Weak<PresenceHub>, manager: std::sync::Weak<tokio::sync::RwLock<pimble_store::StoreManager>>) {
+    let clock = runtime.clone();
+    runtime.spawn(async move {
+        loop {
+            clock.sleep(SWEEP_EVERY).await;
+            let (Some(hub), Some(manager)) = (hub.upgrade(), manager.upgrade()) else { return };
+            for ended in hub.expire() {
+                deliver(&hub, &manager, &ended.frame, &ended.origin).await;
+                hub.relay_locally(&ended.frame, &ended.origin);
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,59 +306,4 @@ mod tests {
         let ended = hub.expire();
         assert_eq!(ended.iter().map(|r| r.frame.session.as_str()).collect::<Vec<_>>(), vec!["a:0"]);
     }
-}
-
-/// Send `frame` to the subscribers of its store who may read its document,
-/// except the one it came from. A free function over the hub and the store
-/// manager so the sweep can hold neither alive.
-pub(crate) async fn deliver(hub: &PresenceHub, manager: &tokio::sync::RwLock<pimble_store::StoreManager>, frame: &PresenceFrame, origin: &str) {
-    // What is open pins it in the store's cache, a session's document as
-    // long as the session lives (docs/DOCS_AT_REST_CONTRACT.md section 4).
-    // The write lock only when the set changed, not per caret move.
-    if let Some(open) = hub.open_changed(frame.store_id) {
-        let _ = manager.write().await.set_open(frame.store_id, open);
-    }
-    let subs = hub.subs_of(frame.store_id).await;
-    if subs.is_empty() {
-        return;
-    }
-    let Ok(msg) = pimble_rpc::dispatch::SubscriptionMessage::from_json(frame) else { return };
-    let mut allowed: HashMap<Vec<NodeId>, bool> = HashMap::new();
-    {
-        let manager = manager.read().await;
-        for (_, roots, _) in &subs {
-            if let Some(roots) = roots {
-                allowed
-                    .entry(roots.clone())
-                    .or_insert_with(|| crate::handler::scope_set_of(&manager, frame.store_id, roots).contains(&frame.doc_id));
-            }
-        }
-    }
-    for (tx, roots, client) in subs {
-        if client == origin {
-            continue;
-        }
-        if let Some(roots) = &roots {
-            if !allowed.get(roots).copied().unwrap_or(false) {
-                continue;
-            }
-        }
-        let _ = tx.send(msg.clone());
-    }
-}
-
-/// Every [`SWEEP_EVERY`], end the sessions that went quiet and tell everyone.
-/// Stops once the server that owns the hub is gone.
-pub(crate) fn spawn_sweep(runtime: &Runtime, hub: std::sync::Weak<PresenceHub>, manager: std::sync::Weak<tokio::sync::RwLock<pimble_store::StoreManager>>) {
-    let clock = runtime.clone();
-    runtime.spawn(async move {
-        loop {
-            clock.sleep(SWEEP_EVERY).await;
-            let (Some(hub), Some(manager)) = (hub.upgrade(), manager.upgrade()) else { return };
-            for ended in hub.expire() {
-                deliver(&hub, &manager, &ended.frame, &ended.origin).await;
-                hub.relay_locally(&ended.frame, &ended.origin);
-            }
-        }
-    });
 }
