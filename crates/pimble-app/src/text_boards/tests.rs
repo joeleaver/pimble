@@ -7,6 +7,17 @@ use crossbeam_channel::bounded;
 
 const P: [PaneId; crate::panes::MAX_PANES] = PaneId::ALL;
 
+/// The loader's answers ([`RENDERED`]) are one per process, since rinch
+/// calls the loader from its own thread, while everything else these tests
+/// touch is per thread. Run in parallel, one test's sweep judges the shared
+/// answers against its own thread's notes and lets go of another test's
+/// renders. Each test here holds this lock for its whole run.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn store_with_commands() -> (AppStore, crossbeam_channel::Receiver<BackendCommand>) {
     let store = AppStore::new();
     let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(512);
@@ -38,6 +49,7 @@ fn broadcasts(sent: &[BackendCommand], node: NodeId) -> usize {
 /// caret beside it, or text, is text.
 #[test]
 fn a_selection_of_exactly_a_canvas_is_a_canvas_item() {
+    let _serial = serial();
     use crate::toolbar::Item;
     use rinch_editor_core::{Pos, Selection};
     let (store, _commands) = store_with_commands();
@@ -70,6 +82,7 @@ fn a_selection_of_exactly_a_canvas_is_a_canvas_item() {
 /// "Done" goes back to the text.
 #[test]
 fn the_first_mark_mints_the_board_and_names_it_on_the_picture() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id, src) = note_with_picture(store, P[0]);
     let (pos, attrs) = atoms(P[0]).remove(0);
@@ -114,6 +127,7 @@ fn the_first_mark_mints_the_board_and_names_it_on_the_picture() {
 /// picture's.
 #[test]
 fn the_highlighter_marks_a_picture_in_text() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id, src) = note_with_picture(store, P[0]);
     let (pos, _) = atoms(P[0]).remove(0);
@@ -155,6 +169,7 @@ fn first_broadcast(sent: &[BackendCommand], node: NodeId) -> NodeDoc {
 /// picture itself, and the first mark is only the mark.
 #[test]
 fn a_picture_put_into_text_is_a_canvas_from_the_start() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id) = (StoreId::new(), NodeId::new());
     crate::editor::start_editing(store, P[2], store_id, node_id, &[]);
@@ -192,6 +207,7 @@ fn a_picture_put_into_text_is_a_canvas_from_the_start() {
 /// picture.
 #[test]
 fn insert_canvas_puts_an_empty_canvas_in_the_text() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id) = (StoreId::new(), NodeId::new());
     crate::editor::start_editing(store, P[3], store_id, node_id, &[]);
@@ -222,6 +238,7 @@ fn insert_canvas_puts_an_empty_canvas_in_the_text() {
 /// before every picture was a canvas) gets a canvas of its own.
 #[test]
 fn a_pasted_bare_picture_gets_a_canvas() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id) = (StoreId::new(), NodeId::new());
     crate::editor::start_editing(store, P[0], store_id, node_id, &[]);
@@ -253,6 +270,7 @@ fn a_pasted_bare_picture_gets_a_canvas() {
 /// it gets a board of its own, a copy, even in the same note.
 #[test]
 fn a_pasted_marked_up_picture_brings_a_copy_of_its_board() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id, src) = note_with_picture(store, P[1]);
     let pos = atoms(P[1])[0].0;
@@ -292,6 +310,7 @@ fn a_pasted_marked_up_picture_brings_a_copy_of_its_board() {
 /// picture's markup, and the picture replaced by an embed of it.
 #[test]
 fn converting_a_picture_makes_an_image_node_and_embeds_it() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id, src) = note_with_picture(store, P[2]);
     let pos = atoms(P[2])[0].0;
@@ -347,6 +366,7 @@ fn converting_a_picture_makes_an_image_node_and_embeds_it() {
 /// document arrives, and let go of when no text shows it.
 #[test]
 fn an_embed_holds_its_board_while_it_is_shown() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, note) = (StoreId::new(), NodeId::new());
     crate::editor::start_editing(store, P[3], store_id, note, &[]);
@@ -401,6 +421,7 @@ fn an_embed_holds_its_board_while_it_is_shown() {
 /// every canvas ever shown again, each asking for its picture anew).
 #[test]
 fn a_canvas_asks_for_its_picture_once_and_is_let_go_of_when_unshown() {
+    let _serial = serial();
     let (store, commands) = store_with_commands();
     let (store_id, node_id) = (StoreId::new(), NodeId::new());
     crate::editor::start_editing(store, P[0], store_id, node_id, &[]);
@@ -449,6 +470,7 @@ fn a_canvas_asks_for_its_picture_once_and_is_let_go_of_when_unshown() {
 
 #[test]
 fn sources_are_told_apart() {
+    let _serial = serial();
     let blob = BlobUrl::new(StoreId::new(), pimble_core::BlobId::new());
     let marked = marked_src(&blob.to_string(), "a1b2");
     assert!(marked.ends_with("#canvas=a1b2"));
@@ -473,6 +495,7 @@ fn sources_are_told_apart() {
 /// (rinch would decode and keep them at full size).
 #[test]
 fn a_bare_picture_is_shown_as_a_preview_never_its_original() {
+    let _serial = serial();
     let (store, _commands) = store_with_commands();
     let (store_id, node_id) = (StoreId::new(), NodeId::new());
     crate::editor::start_editing(store, P[0], store_id, node_id, &[]);
