@@ -200,6 +200,21 @@ struct Live {
     /// Dropped to end the subscription's stream; `None` until the server
     /// has accepted it.
     cancel: Option<oneshot::Sender<()>>,
+    /// The subscribe method has finished (`Done::Ran`).
+    ran: bool,
+    /// The stream of its messages has ended (every sink dropped).
+    drained: bool,
+}
+
+impl Live {
+    /// Whether nothing more can be said of it: its method has finished and
+    /// its stream has ended. Either can come first: a method that ends the
+    /// subscription with an error drops its sink as it returns, and the
+    /// error is sent when `Done::Ran` comes, so the entry must outlive
+    /// whichever of the two is heard first.
+    fn over(&self) -> bool {
+        self.ran && self.drained
+    }
 }
 
 struct Connection<S> {
@@ -316,7 +331,7 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
         // Remembered with the key until the decision comes.
         self.subscriptions.insert(
             key,
-            Live { id: SubscriptionId::Num(key), notification, unsubscribe, cancel: None },
+            Live { id: SubscriptionId::Num(key), notification, unsubscribe, cancel: None, ran: false, drained: false },
         );
     }
 
@@ -383,21 +398,38 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
             // A subscription that ends with an error says so in a last
             // notification, as jsonrpsee's does; one never accepted has
             // been answered already.
-            Done::Ran { key, result: Err(e) } => match self.subscriptions.get(&key) {
-                Some(live) if live.cancel.is_some() => {
-                    let payload = SubscriptionPayloadError { subscription: live.id.clone(), error: e.0 };
-                    text_of(&Notification::new(live.notification.into(), payload)).into_iter().map(Frame::Text).collect()
+            Done::Ran { key, result } => {
+                let Some(live) = self.subscriptions.get_mut(&key) else { return Vec::new() };
+                live.ran = true;
+                let accepted = live.cancel.is_some();
+                let frames = match result {
+                    Err(e) if accepted => {
+                        let payload = SubscriptionPayloadError { subscription: live.id.clone(), error: e.0 };
+                        text_of(&Notification::new(live.notification.into(), payload)).into_iter().map(Frame::Text).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                // Ended with an error, nothing more is sent of it, whether
+                // or not its stream has drained yet.
+                if live.over() || !frames.is_empty() {
+                    self.subscriptions.remove(&key);
                 }
-                _ => Vec::new(),
-            },
-            Done::Ran { .. } => Vec::new(),
+                frames
+            }
         }
     }
 
     fn notify(&mut self, (key, msg): (u64, Option<SubscriptionMessage>)) -> Vec<Frame> {
         let Some(msg) = msg else {
             // The server dropped every sink, or the client unsubscribed.
-            self.subscriptions.remove(&key);
+            // Kept until its method has finished too: an error it ends with
+            // is still to be sent (see [`Live::over`]).
+            if let Some(live) = self.subscriptions.get_mut(&key) {
+                live.drained = true;
+                if live.over() {
+                    self.subscriptions.remove(&key);
+                }
+            }
             return Vec::new();
         };
         let Some(live) = self.subscriptions.get(&key) else { return Vec::new() };

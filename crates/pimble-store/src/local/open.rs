@@ -320,7 +320,7 @@ impl LocalStore {
             tree: Tree::from_docs(manifest.root_node_id, docs),
             manifest,
             dirty,
-            link_access: std::sync::RwLock::new(link_access),
+            link_access,
             state_dir,
             disk_hashes: loaded.hashes,
             manifest_base,

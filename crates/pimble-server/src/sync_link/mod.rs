@@ -193,10 +193,13 @@ async fn set_state(handler: &RpcHandler, link: &LinkState, state: SyncState) {
 /// on disk here). Best effort: a store closed or unlinked under us — in
 /// which case there is no `sync.json` and recreating one would resurrect a
 /// link the user just removed — and a failed write are both logged, never
-/// propagated; this is bookkeeping, not part of the sync protocol.
+/// propagated; this is bookkeeping, not part of the sync protocol. Every
+/// judgement input is copied as it is, under the same write lock it was
+/// read under, so the write takes no `seq` of the structure index
+/// (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
 async fn persist_last_sync(handler: &RpcHandler, store_id: StoreId, last_sync: Option<DateTime<Utc>>) {
     let manager = handler.store_manager_handle();
-    let manager = manager.read().await;
+    let mut manager = manager.write().await;
     let existing = match manager.read_sync_config(store_id).await {
         Ok(Some(config)) => config,
         Ok(None) => return,
@@ -469,6 +472,7 @@ fn document_of(kind: &StoreChangeKind) -> Option<NodeId> {
         | StoreChangeKind::MountStateChanged { .. }
         | StoreChangeKind::ShareStateChanged { .. }
         | StoreChangeKind::SharesEnded { .. }
+        | StoreChangeKind::AccessChanged
         | StoreChangeKind::PeopleChanged
         | StoreChangeKind::IndexStateChanged { .. }
         | StoreChangeKind::VaultAppended { .. }

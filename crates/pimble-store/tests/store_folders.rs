@@ -234,7 +234,7 @@ async fn per_computer_state_moves_out_once() {
     tfs::write(path.join("index").join("rhypedb").join("data"), b"x").unwrap();
 
     let state_root = dir.path().join("state-a");
-    let a = LocalStore::open_in(&path, Some(&state_root)).await.unwrap();
+    let mut a = LocalStore::open_in(&path, Some(&state_root)).await.unwrap();
     let state = state_root.join(a.id.to_string());
     assert_eq!(a.state_dir(), Some(state.as_path()));
     let config = a.read_sync_config().await.unwrap().unwrap();

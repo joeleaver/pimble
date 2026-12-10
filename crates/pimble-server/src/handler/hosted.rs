@@ -94,20 +94,7 @@ impl RpcHandler {
         if open_roots.is_some() {
             // Another root for the replica that is here: the link is
             // restarted so that it lists again and pulls the new scope.
-            {
-                let mut manager = self.store_manager.write().await;
-                for root in &held_as.roots {
-                    manager.add_scope_root(store_id, *root).await.map_err(to_rpc_error)?;
-                }
-                // A share granted again is no longer ended. One that has
-                // ended since is the link's to find, and to announce
-                // (`crate::vault_link`'s `refresh_grant`, at the connect below).
-                let still_ended: Vec<NodeId> = manager.ended_roots(store_id).into_iter().filter(|root| !held_as.roots.contains(root)).collect();
-                manager.set_ended_roots(store_id, still_ended).await.map_err(to_rpc_error)?;
-                // One share's replica carries that share's name; with
-                // another it is "Shared by ...", as one added with both is.
-                manager.set_partial_replica_name(store_id, &name).await.map_err(to_rpc_error)?;
-            }
+            self.add_roots_again(store_id, &held_as, &name).await?;
             self.stop_vault_link(store_id).await;
             let rpc_url = self.link_hosted_store(store_id, &account, key_id, &held_as).await?;
             self.ensure_vault_link_started(store_id, LinkEndpoint::Remote(rpc_url), key_id).await;
@@ -174,5 +161,37 @@ impl RpcHandler {
         self.mark_replica(&mut store);
 
         Ok(OpenStoreResponse { store })
+    }
+
+    /// Add to the share's replica already here the roots of a share given
+    /// since (`held_as.roots`), a vault replica's and a plain one's alike: a
+    /// share granted again is no longer ended (one that has ended since is
+    /// the link's to find and announce, `crate::grant::refresh` at its next
+    /// connect), and one share's replica carries that share's name, with
+    /// another "Shared by ...", as one added with both is. Scope roots and
+    /// ended roots are judgement inputs, written under the write lock; each
+    /// change takes a `seq` and is announced with it, the scope roots as
+    /// `AccessChanged` and the ended ones as `SharesEnded`
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md sections 2.1 and 6.1).
+    pub(super) async fn add_roots_again(&self, store_id: StoreId, held_as: &HeldAs, name: &str) -> Result<(), ErrorObjectOwned> {
+        let (roots_at, ended_at) = {
+            let mut manager = self.store_manager.write().await;
+            let mut roots_at = None;
+            for root in &held_as.roots {
+                if let Some(at) = manager.add_scope_root(store_id, *root).await.map_err(to_rpc_error)? {
+                    roots_at = Some(at);
+                }
+            }
+            let still_ended: Vec<NodeId> = manager.ended_roots(store_id).into_iter().filter(|root| !held_as.roots.contains(root)).collect();
+            let ended_at = manager.set_ended_roots(store_id, still_ended).await.map_err(to_rpc_error)?;
+            manager.set_partial_replica_name(store_id, name).await.map_err(to_rpc_error)?;
+            (roots_at, ended_at)
+        };
+        self.notify_access_changed(store_id, roots_at).await;
+        // Only roots granted again leave the ended set here: none ended now.
+        if let Some(at) = ended_at {
+            self.notify_shares_ended(store_id, Vec::new(), at).await;
+        }
+        Ok(())
     }
 }

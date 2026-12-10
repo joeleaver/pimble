@@ -110,6 +110,15 @@ pub enum StoreChangeKind {
     /// again. A client stops showing the ones named; nothing is deleted
     /// before the replica is removed. Derived state: links never forward it.
     SharesEnded { node_ids: Vec<NodeId> },
+    /// How this store is held on this server changed: a role, the roots
+    /// only read or commented on, the scope roots
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md sections 2.1 and 7). What this
+    /// principal may do with any node of it may have changed, and no
+    /// document says so: a subscriber asks the judgements again. The
+    /// notification's `at` is the `seq` the change took; an answer read at
+    /// or after it carries the new judgement. Derived state: links never
+    /// forward it. An older client cannot parse it and skips it.
+    AccessChanged,
     /// An attachment of `host_id` was created, deleted or put back
     /// (docs/DISCUSSIONS_CONTRACT.md section 1); `live` says which it is now.
     /// A subscriber refetches the host's attachments.
@@ -194,5 +203,25 @@ mod tests {
         answer.ended_roots = vec![root];
         let back: GetStoreSyncResponse = serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
         assert_eq!(back.ended_roots, vec![root]);
+    }
+
+    /// `AccessChanged` on the wire carries its `seq` in the notification's
+    /// `at`, and nothing of its own.
+    #[test]
+    fn access_changed_on_the_wire() {
+        let at = EntryVersion { epoch: 7, seq: 41 };
+        let notification = StoreChangedNotification {
+            store_id: StoreId::new(),
+            change_kind: StoreChangeKind::AccessChanged,
+            source_client_id: None,
+            update: None,
+            entry: None,
+            at: Some(at),
+        };
+        let json = serde_json::to_value(&notification).unwrap();
+        assert_eq!(json["change_kind"], "access_changed");
+        let back: StoreChangedNotification = serde_json::from_value(json).unwrap();
+        assert!(matches!(back.change_kind, StoreChangeKind::AccessChanged));
+        assert_eq!(back.at, Some(at));
     }
 }

@@ -4,7 +4,7 @@
 
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{NodeId, StoreId, StoreKind, SyncState};
+use pimble_core::{EntryVersion, NodeId, StoreId, StoreKind, SyncState};
 use pimble_rpc::{AddScopeBlobsRequest, CloudListSharesResponse, CloudSetShareNameRequest, CloudShareInfoResponse, CloudShareInviteRequest, CloudShareNodeRequest, CloudShareRef, CloudShareRemoveMemberRequest, EmptyResponse, GetScopesRequest, GetScopesResponse, Scope, SetScopeRequest, StoreChangeKind, to_rpc_error, VaultDocKeys, VaultSetDocKeysRequest};
 use pimble_store::StoreError;
 use tracing::debug;
@@ -40,9 +40,24 @@ impl RpcHandler {
     /// `refresh_grant`, which has recorded it in the manifest already):
     /// `node_ids` are the roots that ended just now, none when the change
     /// was a root granted again. Derived state, like a link's: no bytes,
-    /// and no link forwards it.
-    pub(crate) async fn notify_shares_ended(&self, store_id: StoreId, node_ids: Vec<NodeId>) {
-        self.notify_store_change(store_id, StoreChangeKind::SharesEnded { node_ids }, None).await;
+    /// and no link forwards it. Ended roots are a judgement input, so the
+    /// change took a `seq` of the store's structure index, carried as `at`
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md section 6.1).
+    pub(crate) async fn notify_shares_ended(&self, store_id: StoreId, node_ids: Vec<NodeId>, at: EntryVersion) {
+        self.notify_store_change_at(store_id, StoreChangeKind::SharesEnded { node_ids }, None, Some(at)).await;
+    }
+
+    /// Tell a store's subscribers that how it is held here changed (a
+    /// role, the roots only read or commented on, the scope roots), when a
+    /// write of those took a `seq` (`at`): `AccessChanged` carrying it, so
+    /// an answer read at or after it is known to carry the new judgement
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md sections 6.1 and 7). A write that
+    /// changed nothing (`None`) says nothing. Derived state: no link
+    /// forwards it.
+    pub(crate) async fn notify_access_changed(&self, store_id: StoreId, at: Option<EntryVersion>) {
+        if let Some(at) = at {
+            self.notify_store_change_at(store_id, StoreChangeKind::AccessChanged, None, Some(at)).await;
+        }
     }
 
     pub(super) async fn handle_cloud_list_shares(&self, ext: &Extensions) -> Result<CloudListSharesResponse, ErrorObjectOwned> {

@@ -124,7 +124,7 @@ async fn a_vault_links_four_files_become_one_record() {
     let devices_before = tfs::read(&l.devices).unwrap();
     let folder_before = tfs::read(l.store_path.join("sync.json")).unwrap();
 
-    let store = LocalStore::open_in(&l.store_path, Some(&l.state_root)).await.unwrap();
+    let mut store = LocalStore::open_in(&l.store_path, Some(&l.state_root)).await.unwrap();
     assert_vault_record(&l);
     assert_eq!(tfs::read(&l.devices).unwrap(), devices_before, "devices.json holds every store's entry: read, never written");
     assert_eq!(tfs::read(l.store_path.join("sync.json")).unwrap(), folder_before, "what the folder shares stays where it is");
@@ -138,7 +138,7 @@ async fn a_vault_links_four_files_become_one_record() {
     // A write of the link changes its own section and keeps the others.
     let mut config = config;
     config.last_sync = Some("2026-11-22T10:00:00Z".parse().unwrap());
-    store.write_sync_config(&config).await.unwrap();
+    assert!(store.write_sync_config(&config).await.unwrap().is_none(), "a link's bookkeeping changes no judgement input");
     let record = record(&l);
     assert_eq!(record["link"]["last_sync"], "2026-11-22T10:00:00Z");
     assert_eq!(record["vault"], vault_link_json());
@@ -172,7 +172,7 @@ async fn a_plain_link_keeps_its_last_sync() {
 #[tokio::test]
 async fn a_store_with_no_link_gets_no_record() {
     let l = layout().await;
-    let store = LocalStore::open_in(&l.store_path, Some(&l.state_root)).await.unwrap();
+    let mut store = LocalStore::open_in(&l.store_path, Some(&l.state_root)).await.unwrap();
     assert!(store.read_sync_config().await.unwrap().is_none());
     let left: Vec<_> = tfs::names(&l.state_dir).unwrap();
     assert!(left.is_empty(), "nothing written for a store that was never linked: {left:?}");

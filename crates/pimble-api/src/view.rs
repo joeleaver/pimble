@@ -58,6 +58,7 @@ impl Affected {
             | StoreChangeKind::MountStateChanged { .. }
             | StoreChangeKind::ShareStateChanged { .. }
             | StoreChangeKind::SharesEnded { .. }
+            | StoreChangeKind::AccessChanged
             | StoreChangeKind::PeopleChanged
             | StoreChangeKind::IndexStateChanged { .. }
             | StoreChangeKind::VaultAppended { .. }

@@ -47,18 +47,7 @@ impl RpcHandler {
         let rpc_url = minted.reach(store_id, None).map_err(to_rpc_error)?.url;
 
         if already_open {
-            {
-                let mut manager = self.store_manager.write().await;
-                for root in &held_as.roots {
-                    manager.add_scope_root(store_id, *root).await.map_err(to_rpc_error)?;
-                }
-                // A share granted again is no longer ended; one that has
-                // ended since is the link's to find and announce
-                // (`crate::grant::refresh`, at the connect below).
-                let still_ended: Vec<NodeId> = manager.ended_roots(store_id).into_iter().filter(|root| !held_as.roots.contains(root)).collect();
-                manager.set_ended_roots(store_id, still_ended).await.map_err(to_rpc_error)?;
-                manager.set_partial_replica_name(store_id, name).await.map_err(to_rpc_error)?;
-            }
+            self.add_roots_again(store_id, held_as, name).await?;
             self.stop_link(store_id).await;
             self.write_account_sync_config(store_id, &rpc_url, held_as).await?;
             self.ensure_link_started(store_id, RemoteEndpoint { url: rpc_url, auth: AuthMethod::None }).await;
@@ -112,8 +101,12 @@ impl RpcHandler {
     /// here keeps when it last synced (what a mount of it reports as
     /// `Cached { last_sync }` while the link is down) and what it had kept
     /// per document.
+    ///
+    /// How the account holds the store is a judgement input: read and
+    /// written under one write lock, and a change is announced
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
     async fn write_account_sync_config(&self, store_id: StoreId, rpc_url: &url::Url, held_as: &HeldAs) -> Result<(), ErrorObjectOwned> {
-        let manager = self.store_manager.read().await;
+        let mut manager = self.store_manager.write().await;
         let before = manager.read_sync_config(store_id).await.map_err(to_rpc_error)?;
         let config = SyncConfig {
             remote: RemoteEndpoint { url: rpc_url.clone(), auth: AuthMethod::None },
@@ -128,6 +121,9 @@ impl RpcHandler {
             read_only_roots: held_as.read_only_roots.clone(),
             comment_roots: held_as.comment_roots.clone(),
         };
-        manager.write_sync_config(store_id, &config).await.map_err(to_rpc_error)
+        let at = manager.write_sync_config(store_id, &config).await.map_err(to_rpc_error)?;
+        drop(manager);
+        self.notify_access_changed(store_id, at).await;
+        Ok(())
     }
 }

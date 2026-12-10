@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use base64::Engine;
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{NodeEntry, NodeId, StoreId, SyncState};
+use pimble_core::{EntryVersion, NodeEntry, NodeId, StoreId, SyncState};
 use pimble_crdt::{derive_changes, NodeDoc, NodeUpdateEffect, TreeEdit};
 use pimble_rpc::{
     ApplyEditRequest, ApplyEditResponse, EditOperation, MAX_SYNC_NODE_CONTENTS,
@@ -96,6 +96,14 @@ impl RpcHandler {
     /// Notify store subscribers about a change that is not about a document
     /// (a link's or a mount's state); it carries no bytes.
     pub(super) async fn notify_store_change(&self, store_id: StoreId, kind: StoreChangeKind, source: Option<&str>) {
+        self.notify_store_change_at(store_id, kind, source, None).await;
+    }
+
+    /// [`RpcHandler::notify_store_change`] for a change that took a `seq` of
+    /// the store's structure index (a judgement input changed,
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 6.1): it carries the `seq`
+    /// as `at`.
+    pub(super) async fn notify_store_change_at(&self, store_id: StoreId, kind: StoreChangeKind, source: Option<&str>, at: Option<EntryVersion>) {
         let delivery = self.delivery_for(store_id, &kind).await;
         let notification = StoreChangedNotification {
             store_id,
@@ -103,7 +111,7 @@ impl RpcHandler {
             source_client_id: source.map(String::from),
             update: None,
             entry: None,
-            at: None,
+            at,
         };
         self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
     }

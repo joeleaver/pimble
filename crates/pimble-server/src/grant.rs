@@ -195,18 +195,20 @@ pub(crate) async fn refresh(handler: &RpcHandler, store_id: StoreId, who: &str) 
             Some(ended) => ended,
             None => return Some(Held { owner, account }),
         };
-        {
-            let manager = manager.read().await;
-            if let Ok(Some(mut config)) = manager.read_sync_config(store_id).await {
-                if config.access != StoreAccess::Read {
+        // Read and written under one write lock: how the store is held is
+        // a judgement input (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
+        let at = {
+            let mut manager = manager.write().await;
+            match manager.read_sync_config(store_id).await {
+                Ok(Some(mut config)) if config.access != StoreAccess::Read => {
                     info!("{} for store {}: the account holds nothing of it any more; read only here now", who, store_id);
                     config.access = StoreAccess::Read;
-                    if let Err(e) = manager.write_sync_config(store_id, &config).await {
-                        warn!("{} for store {}: could not record how the store is held: {}", who, store_id, e);
-                    }
+                    write_held_as(&mut manager, store_id, &config, who).await
                 }
+                _ => None,
             }
-        }
+        };
+        handler.notify_access_changed(store_id, at).await;
         // The documents stay where they are until the replica is removed;
         // the app stops showing them.
         record_ended_roots(handler, store_id, ended, who).await;
@@ -226,7 +228,10 @@ pub(crate) async fn refresh(handler: &RpcHandler, store_id: StoreId, who: &str) 
         let mut added = false;
         for root in held_as.roots.iter().filter(|root| !local_roots.contains(root)) {
             match manager.write().await.add_scope_root(store_id, *root).await {
-                Ok(()) => added = true,
+                Ok(at) => {
+                    added = true;
+                    handler.notify_access_changed(store_id, at).await;
+                }
                 Err(e) => warn!("{} for store {}: could not add scope root {}: {}", who, store_id, root, e),
             }
         }
@@ -238,23 +243,27 @@ pub(crate) async fn refresh(handler: &RpcHandler, store_id: StoreId, who: &str) 
             }
         }
     }
-    {
-        let manager = manager.read().await;
-        if let Ok(Some(mut config)) = manager.read_sync_config(store_id).await {
-            let read_only_roots = if local_roots.is_empty() { Vec::new() } else { held_as.read_only_roots.clone() };
-            let comment_roots = if local_roots.is_empty() { Vec::new() } else { held_as.comment_roots.clone() };
-            if config.access != held_as.access || config.shared_by != held_as.shared_by || config.read_only_roots != read_only_roots || config.comment_roots != comment_roots {
-                info!("{} for store {}: held as {:?} now (shared by {:?})", who, store_id, held_as.access, held_as.shared_by);
-                config.access = held_as.access;
-                config.shared_by = held_as.shared_by.clone();
-                config.read_only_roots = read_only_roots;
-                config.comment_roots = comment_roots;
-                if let Err(e) = manager.write_sync_config(store_id, &config).await {
-                    warn!("{} for store {}: could not record how the store is held: {}", who, store_id, e);
+    let at = {
+        let mut manager = manager.write().await;
+        match manager.read_sync_config(store_id).await {
+            Ok(Some(mut config)) => {
+                let read_only_roots = if local_roots.is_empty() { Vec::new() } else { held_as.read_only_roots.clone() };
+                let comment_roots = if local_roots.is_empty() { Vec::new() } else { held_as.comment_roots.clone() };
+                if config.access != held_as.access || config.shared_by != held_as.shared_by || config.read_only_roots != read_only_roots || config.comment_roots != comment_roots {
+                    info!("{} for store {}: held as {:?} now (shared by {:?})", who, store_id, held_as.access, held_as.shared_by);
+                    config.access = held_as.access;
+                    config.shared_by = held_as.shared_by.clone();
+                    config.read_only_roots = read_only_roots;
+                    config.comment_roots = comment_roots;
+                    write_held_as(&mut manager, store_id, &config, who).await
+                } else {
+                    None
                 }
             }
+            _ => None,
         }
-    }
+    };
+    handler.notify_access_changed(store_id, at).await;
     // The shares that ended: exactly the roots held here that the account's
     // rows no longer name, so one granted again is un-ended by the same
     // comparison. After `sync.json`, so that whoever hears of it and asks
@@ -265,6 +274,17 @@ pub(crate) async fn refresh(handler: &RpcHandler, store_id: StoreId, who: &str) 
     let ended = if held_as.roots.is_empty() { Vec::new() } else { local_roots.iter().filter(|root| !held_as.roots.contains(root)).copied().collect() };
     record_ended_roots(handler, store_id, ended, who).await;
     Some(Held { owner, account })
+}
+
+/// Write how the account holds the store into `sync.json`, under the write
+/// lock the caller read it under, answering the `seq` the change took (see
+/// `StoreManager::write_sync_config`). Best effort, as all of
+/// [`refresh`] is: a failure is logged and takes none.
+async fn write_held_as(manager: &mut pimble_store::StoreManager, store_id: StoreId, config: &pimble_store::SyncConfig, who: &str) -> Option<pimble_core::EntryVersion> {
+    manager.write_sync_config(store_id, config).await.unwrap_or_else(|e| {
+        warn!("{} for store {}: could not record how the store is held: {}", who, store_id, e);
+        None
+    })
 }
 
 /// What ends when the account's rows name the store no more: every scope
@@ -297,11 +317,11 @@ pub(crate) async fn record_ended_roots(handler: &RpcHandler, store_id: StoreId, 
         (before, manager.set_ended_roots(store_id, ended.clone()).await)
     };
     match changed {
-        Ok(false) => {}
-        Ok(true) => {
+        Ok(None) => {}
+        Ok(Some(at)) => {
             let just_now: Vec<NodeId> = ended.iter().filter(|root| !before.contains(root)).copied().collect();
             info!("{} for store {}: {} share(s) of it ended just now; {} of the shares held here have ended in all", who, store_id, just_now.len(), ended.len());
-            handler.notify_shares_ended(store_id, just_now).await;
+            handler.notify_shares_ended(store_id, just_now, at).await;
         }
         Err(e) => warn!("{} for store {}: could not record which shares have ended: {}", who, store_id, e),
     }

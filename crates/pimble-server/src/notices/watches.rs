@@ -82,6 +82,7 @@ fn structural(kind: &StoreChangeKind) -> bool {
             | StoreChangeKind::NodeMoved { .. }
             | StoreChangeKind::TreeStructure { .. }
             | StoreChangeKind::SharesEnded { .. }
+            | StoreChangeKind::AccessChanged
             | StoreChangeKind::SyncStateChanged { .. }
     )
 }

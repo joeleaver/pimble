@@ -132,9 +132,12 @@ pub(super) async fn connect(
 /// The accounts service names an endpoint of the store's own: `sync.json`
 /// says so from now on (`Store::relay`, and where the next connect falls
 /// back to). Best effort, like every other note the link keeps there.
+/// Every judgement input is copied as it is, under the write lock it was
+/// read under, so the write takes no `seq` of the structure index
+/// (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
 pub(super) async fn note_endpoint(handler: &RpcHandler, store_id: StoreId, url: &Url) {
     let manager = handler.store_manager_handle();
-    let manager = manager.read().await;
+    let mut manager = manager.write().await;
     let Ok(Some(mut config)) = manager.read_sync_config(store_id).await else { return };
     if config.via_relay && config.remote.url == *url {
         return;
