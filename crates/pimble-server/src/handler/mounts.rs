@@ -11,7 +11,7 @@ use pimble_rpc::{CreateMountRequest, CreateMountResponse, GetMountStateRequest, 
 use pimble_store::StoreEndpoint;
 use tracing::{debug, info};
 
-use crate::principal::{Access, authorize, principal_of};
+use crate::principal::{Access, authorize, Principal, principal_of};
 
 use super::indexer::IndexEvent;
 use super::reach::{Reach, require_in_scope, write_refusal};
@@ -44,6 +44,42 @@ pub(super) struct MountTracking {
 }
 
 impl RpcHandler {
+    /// Ready a listing of `node_id`'s children (`getChildren`,
+    /// `listEntries`): `node_id` must be in the principal's reach, and when
+    /// it is a mount, its children are its source's, which may need
+    /// resolving first, opening it from disk or replicating it from a remote
+    /// (docs/history/REMOTE_MOUNTS_CONTRACT.md decision 1). Resolution also
+    /// records the mount, so a later change to the source's link state
+    /// reaches the client as `MountStateChanged`. Answers the mount, `None`
+    /// for an ordinary node; its source is open here when it answers one.
+    pub(super) async fn resolve_listed_mount(&self, principal: &Principal, store_id: StoreId, node_id: NodeId) -> Result<Option<MountRef>, ErrorObjectOwned> {
+        let mount_ref = {
+            let manager = self.store_manager.read().await;
+            require_in_scope(&Reach::of(&manager, principal, store_id), node_id, Access::Read)?;
+            manager.mount_of(store_id, node_id).map_err(to_rpc_error)?
+        };
+        let Some(mount_ref) = mount_ref else { return Ok(None) };
+        // A mount's children are its source's; a principal that can't read
+        // the source has no business seeing them just because it can read
+        // the mounting store (docs/CLOUD_CONTRACT.md "B: pimble-server" item
+        // 5), and one scoped in the source store reaches the mounted node
+        // only when it is in that scope.
+        authorize(principal, mount_ref.source_store, Access::Read)?;
+        require_in_scope(&self.reach_of(principal, mount_ref.source_store).await, mount_ref.source_node, Access::Read)?;
+        let state = self.resolve_mount(store_id, node_id, &mount_ref).await;
+        if !self.store_manager.read().await.is_open(mount_ref.source_store) {
+            // Decision 7: the error carries the state, because that is what
+            // a client can act on: it lists again when a `MountStateChanged`
+            // says the source is back.
+            return Err(to_rpc_error(match state {
+                MountState::Unavailable { reason: Some(reason) } => format!("mount source unavailable: {}", reason),
+                MountState::Unavailable { reason: None } => "mount source unavailable".to_string(),
+                _ => "mount source is connecting".to_string(),
+            }));
+        }
+        Ok(Some(mount_ref))
+    }
+
     /// Resolve `mount_node`'s source and report the mount's state
     /// (decisions 1 and 3). The single resolution path: `get_mount_state`,
     /// `get_children` on a mount and `create_mount` all come through here,

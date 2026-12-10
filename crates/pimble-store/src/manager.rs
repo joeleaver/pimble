@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use pimble_core::{LeftShare, MountRef, Node, NodeId, NodeMetadata, Place, Store, StoreId, StoreKind, StoreLocation, SyncState};
+use pimble_core::{EntryVersion, LeftShare, MountRef, Node, NodeId, NodeMetadata, Place, Store, StoreId, StoreKind, StoreLocation, SyncState};
 use pimble_crdt::{NodeDoc, NodeUpdateEffect, Tree, TreeEdit};
 use pimble_host::{Disk, Runtime};
 use tracing::info;
@@ -475,13 +475,15 @@ impl StoreManager {
     }
 
     /// Record which of a partial replica's scope roots have ended, answering
-    /// whether that changed anything (see [`LocalStore::set_ended_roots`]).
-    pub async fn set_ended_roots(&mut self, store_id: StoreId, ended: Vec<NodeId>) -> Result<bool> {
+    /// the `seq` of the structure index the change took, `None` when it
+    /// changed nothing (see [`LocalStore::set_ended_roots`]).
+    pub async fn set_ended_roots(&mut self, store_id: StoreId, ended: Vec<NodeId>) -> Result<Option<EntryVersion>> {
         self.local_mut(store_id)?.set_ended_roots(ended).await
     }
 
-    /// Add a scope root to a partial replica (see [`LocalStore::add_scope_root`]).
-    pub async fn add_scope_root(&mut self, store_id: StoreId, root: NodeId) -> Result<()> {
+    /// Add a scope root to a partial replica, answering the `seq` it took
+    /// (see [`LocalStore::add_scope_root`]).
+    pub async fn add_scope_root(&mut self, store_id: StoreId, root: NodeId) -> Result<Option<EntryVersion>> {
         self.local_mut(store_id)?.add_scope_root(root).await
     }
 
@@ -526,13 +528,18 @@ impl StoreManager {
     }
 
     /// Write a store's replica sync link, replacing any existing one.
-    pub async fn write_sync_config(&self, store_id: StoreId, config: &SyncConfig) -> Result<()> {
-        self.local(store_id)?.write_sync_config(config).await
+    /// `sync.json` holds judgement inputs (how this device holds the store,
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 2.1), so this takes the write
+    /// lock, and answers the `seq` of the structure index the write took when
+    /// it changed one of them (see [`LocalStore::write_sync_config`]).
+    pub async fn write_sync_config(&mut self, store_id: StoreId, config: &SyncConfig) -> Result<Option<EntryVersion>> {
+        self.local_mut(store_id)?.write_sync_config(config).await
     }
 
-    /// Delete a store's replica sync link, if any (unlinking it).
-    pub async fn clear_sync_config(&self, store_id: StoreId) -> Result<()> {
-        self.local(store_id)?.clear_sync_config().await
+    /// Delete a store's replica sync link, if any (unlinking it), answering
+    /// the `seq` it took as [`StoreManager::write_sync_config`] does.
+    pub async fn clear_sync_config(&mut self, store_id: StoreId) -> Result<Option<EntryVersion>> {
+        self.local_mut(store_id)?.clear_sync_config().await
     }
 
     /// Flush a store to disk

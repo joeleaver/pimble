@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use pimble_core::{NodeId, StoreAccess};
+use pimble_core::{EntryVersion, NodeId, StoreAccess};
 
 use super::LocalStore;
 use crate::error::Result;
@@ -14,25 +14,25 @@ impl LocalStore {
     /// What this device may change here (`sync.json`'s `access`; `Full`
     /// when unlinked).
     pub fn access(&self) -> StoreAccess {
-        self.link_access.read().unwrap().access
+        self.link_access.access
     }
 
     /// The owner's email when this store is someone else's share.
     pub fn shared_by(&self) -> Option<String> {
-        self.link_access.read().unwrap().shared_by.clone()
+        self.link_access.shared_by.clone()
     }
 
     /// The scope roots this device may only read while it edits others
     /// (`sync.json`'s `read_only_roots`; empty when [`LocalStore::access`]
     /// answers for the whole store).
     pub fn read_only_roots(&self) -> Vec<NodeId> {
-        self.link_access.read().unwrap().read_only_roots.clone()
+        self.link_access.read_only_roots.clone()
     }
 
     /// The commenter's roots among the read-only ones (`sync.json`'s
     /// `comment_roots`).
     pub fn comment_roots(&self) -> Vec<NodeId> {
-        self.link_access.read().unwrap().comment_roots.clone()
+        self.link_access.comment_roots.clone()
     }
 
     /// Whether a write of discussions `ids` (or a new discussion on them) is
@@ -40,7 +40,7 @@ impl LocalStore {
     /// held as a reader; on one with a role per root, a document whose every
     /// scope is a reader's (a commenter's root is not) or has ended.
     pub fn comment_refused(&self, ids: &[NodeId]) -> bool {
-        let link = self.link_access.read().unwrap();
+        let link = &self.link_access;
         if !link.access.allows_comment() {
             return true;
         }
@@ -67,7 +67,7 @@ impl LocalStore {
     /// hosted server; one that reaches no scope root at all is not this
     /// check's to judge.
     pub fn write_refused(&self, ids: &[NodeId]) -> bool {
-        let link = self.link_access.read().unwrap();
+        let link = &self.link_access;
         if !link.access.allows_write() {
             return true;
         }
@@ -130,19 +130,21 @@ impl LocalStore {
     /// root granted again is un-ended by leaving it out. Only the roots the
     /// store holds count (its scope roots; a whole store's own root), and
     /// anything else in `ended` is dropped; `scope_roots` itself is
-    /// untouched, and nothing on disk but the manifest is. Answers whether
-    /// anything changed; an unchanged set writes nothing.
-    pub async fn set_ended_roots(&mut self, ended: Vec<NodeId>) -> Result<bool> {
+    /// untouched, and nothing on disk but the manifest is. Answers the `seq`
+    /// the change took (ended roots are a judgement input,
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 2.1), or `None` for an
+    /// unchanged set, which writes nothing.
+    pub async fn set_ended_roots(&mut self, ended: Vec<NodeId>) -> Result<Option<EntryVersion>> {
         // In scope-root order, so the same set is always the same list.
         let held = if self.is_partial() { self.manifest.scope_roots.clone() } else { vec![self.manifest.root_node_id] };
         let ended: Vec<NodeId> = held.into_iter().filter(|root| ended.contains(root)).collect();
         if ended == self.manifest.ended_roots {
-            return Ok(false);
+            return Ok(None);
         }
         self.manifest.ended_roots = ended;
         self.manifest.modified_at = Utc::now();
         self.write_manifest().await?;
-        Ok(true)
+        Ok(Some(self.tree.judgement_changed()))
     }
 
     /// The documents a partial replica's lists name and it does not hold
@@ -164,14 +166,18 @@ impl LocalStore {
 
     /// Add a scope root to a partial replica (a second share of the same
     /// store reaching this device). The first root stays the tree's root;
-    /// adding one already present changes nothing.
-    pub async fn add_scope_root(&mut self, root: NodeId) -> Result<()> {
+    /// adding one already present changes nothing. Answers the `seq` the
+    /// change took (scope roots are a judgement input,
+    /// docs/STRUCTURE_INDEX_CONTRACT.md section 2.1), or `None` when the
+    /// root was there already.
+    pub async fn add_scope_root(&mut self, root: NodeId) -> Result<Option<EntryVersion>> {
         if self.manifest.scope_roots.contains(&root) {
-            return Ok(());
+            return Ok(None);
         }
         self.manifest.scope_roots.push(root);
         self.manifest.modified_at = Utc::now();
-        self.write_manifest().await
+        self.write_manifest().await?;
+        Ok(Some(self.tree.judgement_changed()))
     }
 
     /// Rename a partial replica. Its name is this device's own label for the
@@ -349,22 +355,30 @@ mod tests {
             read_only_roots,
             comment_roots: Vec::new(),
         };
-        partial.write_sync_config(&config(StoreAccess::Full, vec![read, read_inside_edited])).await.unwrap();
+        // Each change of how the store is held takes a `seq` of the structure
+        // index (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1); the same
+        // judgement written again takes none.
+        let before = partial.tree().index().as_of();
+        let taken = partial.write_sync_config(&config(StoreAccess::Full, vec![read, read_inside_edited])).await.unwrap();
+        assert_eq!(taken.map(|at| at.seq), Some(before.seq + 1));
+        assert_eq!(partial.tree().index().as_of(), taken.unwrap());
+        assert!(partial.write_sync_config(&config(StoreAccess::Full, vec![read, read_inside_edited])).await.unwrap().is_none());
         assert!(partial.write_refused(&[under_read]));
         assert!(partial.write_refused(&[under_edited, read]), "one refused document refuses the write");
         assert!(!partial.write_refused(&[under_edited, edited]));
         assert!(!partial.write_refused(&[deep, read_inside_edited]), "also under a root this device edits: the wider role");
         assert_eq!(partial.shared_by().as_deref(), Some("ann@example.com"));
 
-        partial.write_sync_config(&config(StoreAccess::Read, Vec::new())).await.unwrap();
+        assert!(partial.write_sync_config(&config(StoreAccess::Read, Vec::new())).await.unwrap().is_some());
         assert!(partial.write_refused(&[under_edited]));
         partial.flush().await.unwrap();
         drop(partial);
-        let reopened = LocalStore::open(&path).await.unwrap();
+        let mut reopened = LocalStore::open(&path).await.unwrap();
         assert_eq!(reopened.access(), StoreAccess::Read, "read at open");
         assert!(reopened.write_refused(&[under_edited]));
-        reopened.clear_sync_config().await.unwrap();
+        assert!(reopened.clear_sync_config().await.unwrap().is_some(), "unlinked reads as full: a change");
         assert!(!reopened.write_refused(&[under_edited]));
+        assert!(reopened.clear_sync_config().await.unwrap().is_none(), "nothing left to change");
     }
 
     /// A share that ended (the member was removed, or the owner stopped
@@ -388,21 +402,21 @@ mod tests {
         }
         partial.flush().await.unwrap();
         assert!(partial.ended_roots().is_empty());
-        assert!(!partial.set_ended_roots(Vec::new()).await.unwrap(), "unchanged: nothing written");
+        assert!(partial.set_ended_roots(Vec::new()).await.unwrap().is_none(), "unchanged: nothing written");
 
         // One of two ends. Something that is no scope root is not recorded.
-        assert!(partial.set_ended_roots(vec![trips, under_recipes]).await.unwrap());
+        assert!(partial.set_ended_roots(vec![trips, under_recipes]).await.unwrap().is_some());
         assert_eq!(partial.ended_roots(), &[trips]);
         assert_eq!(partial.scope_roots(), &[trips, recipes], "the scope roots are never shrunk");
         assert!(partial.write_refused(&[under_trips]), "an ended root takes no edits");
         assert!(!partial.write_refused(&[under_recipes]), "the share still held does");
         assert!(partial.under_ended_root(under_trips) && partial.under_ended_root(trips));
         assert!(!partial.under_ended_root(under_recipes));
-        assert!(!partial.set_ended_roots(vec![trips]).await.unwrap(), "the same set again changes nothing");
+        assert!(partial.set_ended_roots(vec![trips]).await.unwrap().is_none(), "the same set again changes nothing");
 
         // Every share ended: still partial, read only throughout, and every
         // document still here.
-        assert!(partial.set_ended_roots(vec![recipes, trips]).await.unwrap());
+        assert!(partial.set_ended_roots(vec![recipes, trips]).await.unwrap().is_some());
         assert_eq!(partial.ended_roots(), &[trips, recipes], "in scope-root order");
         assert!(partial.is_partial(), "never a whole store");
         assert!(partial.write_refused(&[under_trips]) && partial.write_refused(&[under_recipes]));
@@ -419,12 +433,12 @@ mod tests {
         assert_eq!(reopened.get_node(under_recipes).unwrap().metadata.title, "Soup");
 
         // Invited again to one of them: left out of the next set.
-        assert!(reopened.set_ended_roots(vec![trips]).await.unwrap());
+        assert!(reopened.set_ended_roots(vec![trips]).await.unwrap().is_some());
         assert_eq!(reopened.ended_roots(), &[trips]);
         assert!(!reopened.write_refused(&[under_recipes]));
 
         // A manifest written before ended roots existed has none.
-        assert!(reopened.set_ended_roots(Vec::new()).await.unwrap());
+        assert!(reopened.set_ended_roots(Vec::new()).await.unwrap().is_some());
         let written = tfs::read_to_string(path.join("manifest.json")).unwrap();
         assert!(!written.contains("ended_roots"), "skipped when empty, so an old manifest is what an unended one looks like: {written}");
         drop(reopened);

@@ -274,6 +274,20 @@ impl Held {
             // The roots a store shows changed: the rows are listed again.
             self.listed = false;
         }
+        if matches!(change.kind, StoreChangeKind::AccessChanged) {
+            // How the store is held changed (a role, a read-only root, a
+            // scope root): the row says how it is held, so it is listed
+            // again, and every judgement held of it may be wrong, which no
+            // document says, so each is asked again before it is answered.
+            self.listed = false;
+            if let Some(held) = self.held.get_mut(&change.store) {
+                for j in held.judged.values_mut() {
+                    j.stale = true;
+                }
+                held.bump();
+            }
+            return Vec::new();
+        }
         let Some(held) = self.held.get_mut(&change.store) else { return Vec::new() };
         if let StoreChangeKind::AttachmentChanged { host_id, .. } = &change.kind {
             if let Some(j) = held.judged.get_mut(host_id) {
@@ -346,7 +360,7 @@ mod tests {
     }
 
     fn change(store: StoreId, kind: StoreChangeKind, update: Vec<u8>) -> StoreChange {
-        StoreChange { store, kind, source: Some("elsewhere".into()), update: Some(update) }
+        StoreChange { store, kind, source: Some("elsewhere".into()), update: Some(update), entry: None, at: None }
     }
 
     /// A node moved under a root this principal only reads is read-only
@@ -406,5 +420,23 @@ mod tests {
         let delta = f.server.doc(elsewhere).unwrap().diff_since(&before).unwrap();
         f.held.apply(&change(f.store, StoreChangeKind::MetadataUpdated { node_id: elsewhere }, delta));
         assert!(f.held.store(f.store).unwrap().tree.doc(elsewhere).is_none());
+    }
+
+    /// `AccessChanged`: how the store is held changed, so every judgement
+    /// held of it is asked again before it is answered, and the stores are
+    /// listed again; the documents stay.
+    #[test]
+    fn access_changed_asks_every_judgement_again() {
+        let mut f = fixture();
+        f.held.listed = true;
+        f.held.store_mut(f.store).live = true;
+        let ids = [f.reading, f.mine, f.note, f.child];
+        assert!(ids.iter().all(|id| f.held.store(f.store).unwrap().fresh(*id)));
+        let at = pimble_core::EntryVersion { epoch: 1, seq: 41 };
+        let rejudged = f.held.apply(&StoreChange { store: f.store, kind: StoreChangeKind::AccessChanged, source: None, update: None, entry: None, at: Some(at) });
+        assert!(rejudged.is_empty(), "nothing is derived: the server is asked");
+        let h = f.held.store(f.store).unwrap();
+        assert!(ids.iter().all(|id| !h.fresh(*id) && h.tree.doc(*id).is_some()), "every judgement asked again, every document kept");
+        assert!(!f.held.listed, "the store row is listed again");
     }
 }

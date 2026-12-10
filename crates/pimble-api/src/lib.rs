@@ -30,14 +30,13 @@ pub mod themes;
 pub mod rpc;
 pub mod metanode;
 pub mod references;
-mod matching;
 pub mod view;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 mod tree_view;
 
 pub use api::{now, Change, Edited, MovedTo, Pimble, Walked};
-pub use backend::{Backend, MaybeSend, MaybeSync, Moved, NodeInit, StoreChange};
+pub use backend::{Backend, Entries, MaybeSend, MaybeSync, Moved, NodeInit, StoreChange};
 pub use backend::StoreCapabilities;
 pub use error::ApiError;
 pub use router::Router;

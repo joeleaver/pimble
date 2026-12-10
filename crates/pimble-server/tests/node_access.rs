@@ -167,7 +167,7 @@ async fn a_changed_role_changes_what_the_next_answer_says() {
     // The owner made this account an editor of `Edited`: what the link
     // records, written here through the same store the server has open.
     let manager = server.store_manager();
-    manager.read().await.write_sync_config(store_id, &held_as(Full, vec![r.read])).await.unwrap();
+    manager.write().await.write_sync_config(store_id, &held_as(Full, vec![r.read])).await.unwrap();
     assert_eq!(client.get_node(store_id, r.under_edited).await.unwrap().access, Full);
     assert_eq!(client.get_node(store_id, r.under_read).await.unwrap().access, Read);
     let sync = client.get_store_sync_response(store_id).await.unwrap();

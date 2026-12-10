@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use pimble_core::{NodeId, RemoteEndpoint, StoreAccess};
+use pimble_core::{EntryVersion, NodeId, RemoteEndpoint, StoreAccess};
 use pimble_host::Disk;
 use serde::{Deserialize, Serialize};
 
@@ -140,6 +140,13 @@ impl LinkAccess {
             comment_roots: config.comment_roots.clone(),
         }
     }
+
+    /// Whether a judgement reads `self` and `other` alike: the access and
+    /// the roots only read or commented on (docs/STRUCTURE_INDEX_CONTRACT.md
+    /// section 2.1). Who shared the store is not judged.
+    fn judged_alike(&self, other: &Self) -> bool {
+        self.access == other.access && self.read_only_roots == other.read_only_roots && self.comment_roots == other.comment_roots
+    }
 }
 
 impl LocalStore {
@@ -191,12 +198,23 @@ impl LocalStore {
     /// computer to merge), this computer's part to the `link` section of
     /// `sync-state.json` in the state directory. Without a state directory,
     /// the whole of it to `sync.json`.
-    pub async fn write_sync_config(&self, config: &SyncConfig) -> Result<()> {
+    ///
+    /// Answers the `seq` the write took when it changed what a judgement
+    /// reads (the access, the roots only read or commented on), and `None`
+    /// when it did not: a link's own bookkeeping (`last_sync`, `via_relay`,
+    /// the URL) copies those unchanged and takes none
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
+    pub async fn write_sync_config(&mut self, config: &SyncConfig) -> Result<Option<EntryVersion>> {
+        self.write_sync_files(config).await?;
+        Ok(self.set_link_access(LinkAccess::of(config)))
+    }
+
+    /// The files of [`LocalStore::write_sync_config`].
+    async fn write_sync_files(&self, config: &SyncConfig) -> Result<()> {
         let folder_path = self.path.join(Self::SYNC_CONFIG_FILE);
         let Some(state_dir) = &self.state_dir else {
             let json = serde_json::to_string_pretty(config)?;
             atomic_write(&self.disk, &folder_path, json).await?;
-            *self.link_access.write().unwrap() = LinkAccess::of(config);
             return Ok(());
         };
         let mut shared = serde_json::to_value(config)?;
@@ -223,14 +241,23 @@ impl LocalStore {
         if state.is_some() || crate::sync_state::exists(&self.disk, state_dir).await {
             crate::sync_state::set_section(&self.disk, state_dir, crate::sync_state::LINK, state).await?;
         }
-        *self.link_access.write().unwrap() = LinkAccess::of(config);
         Ok(())
+    }
+
+    /// Hold `next` as what `sync.json` says, taking a `seq` when a judgement
+    /// reads it otherwise than what was held.
+    fn set_link_access(&mut self, next: LinkAccess) -> Option<EntryVersion> {
+        let changed = !self.link_access.judged_alike(&next);
+        self.link_access = next;
+        changed.then(|| self.tree.judgement_changed())
     }
 
     /// Delete the store's link (unlinking it): the folder's `sync.json`, for
     /// every computer that opens the folder (Joe, 2026-11-19: they are one
-    /// store with one remote), and this computer's part.
-    pub async fn clear_sync_config(&self) -> Result<()> {
+    /// store with one remote), and this computer's part. An unlinked store
+    /// is judged as `Full` with no roots, so this takes a `seq` when the
+    /// link said otherwise (see [`LocalStore::write_sync_config`]).
+    pub async fn clear_sync_config(&mut self) -> Result<Option<EntryVersion>> {
         let path = self.path.join(Self::SYNC_CONFIG_FILE);
         if self.disk.exists(&path).await {
             self.disk.remove_file(&path).await?;
@@ -240,8 +267,7 @@ impl LocalStore {
                 crate::sync_state::set_section(&self.disk, state_dir, crate::sync_state::LINK, None).await?;
             }
         }
-        *self.link_access.write().unwrap() = Default::default();
-        Ok(())
+        Ok(self.set_link_access(LinkAccess::default()))
     }
 }
 

@@ -19,6 +19,7 @@ use crate::error::{ClientError, Result};
 mod account;
 mod blobs;
 mod cloud;
+mod entries;
 mod nodes;
 mod stores;
 mod sync;

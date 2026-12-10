@@ -51,6 +51,8 @@ mod blobs;
 mod cloud;
 mod diagnostics;
 mod edits;
+mod entries;
+mod match_nodes;
 mod flush;
 mod hosted;
 mod hosted_plain;
@@ -75,6 +77,7 @@ mod tree_edits;
 mod vault;
 mod who_can_open;
 
+pub(crate) use entries::announced_entry;
 pub(crate) use indexer::index_events_for;
 pub(crate) use reach::{plain_scope, scope_set_of};
 pub(crate) use repair::{Placement, Repair};

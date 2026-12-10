@@ -20,10 +20,10 @@ use pimble_core::metanode::{leaves_metanode_warning, parse_node_ref, Condition, 
 use pimble_core::plan::{found_refusal, lives_in, MovePlan};
 use pimble_core::{node_types, Node, NodeId, Place, StoreId};
 use pimble_core::internal::internal_kind;
-use pimble_crdt::{HeldDoc, NodeDoc, NodeFields};
+use pimble_crdt::NodeDoc;
 use pimble_rpc::StoreChangeKind;
 
-use crate::matching::{compare, Key, Matcher};
+use pimble_crdt::matching::{find_in_tree, rank, Hit, Matcher};
 use crate::{label, Addr, Affected, ApiError, Change, Pimble, View};
 
 /// One node a source found.
@@ -288,8 +288,9 @@ impl Pimble {
             Some(Within::Under(node)) => parse_node_ref(node).map(|(s, n)| vec![(s, Some(n))]).unwrap_or_default(),
             Some(Within::Everywhere) => self.stores().await?.iter().map(|s| (s.id, None)).collect(),
         };
-        // (address, sort key, lowercased title, the node when already read)
-        let mut hits: Vec<(Addr, Key, String, Option<Node>)> = Vec::new();
+        let mut hits: Vec<Hit> = Vec::new();
+        // The nodes already read whole on the way, so they are not read again.
+        let mut read: HashMap<Addr, Node> = HashMap::new();
         let mut scanned = Vec::new();
         for (store, under) in places {
             let tops = match under {
@@ -300,11 +301,6 @@ impl Pimble {
                 },
             };
             scanned.push(store);
-            let judge = |addr: Addr, doc: &HeldDoc, fields: &NodeFields, node: Option<Node>, hits: &mut Vec<_>| {
-                if !skip.contains(&addr) && fields.deleted_at.is_none() && matcher.matches(doc, fields) {
-                    hits.push((addr, matcher.key(order, fields), fields.title.trim().to_lowercase(), node));
-                }
-            };
             if self.passes_through(store) {
                 // The backend holds these documents: walk them through it.
                 let mut stack: Vec<Addr> = tops.iter().map(|n| Addr::new(store, *n)).collect();
@@ -320,14 +316,18 @@ impl Pimble {
                         }
                         let doc = if child.content.is_empty() { self.doc(addr).await.ok() } else { NodeDoc::load(&child.content).ok() };
                         let Some(doc) = doc else { continue };
-                        let Ok(fields) = doc.stored_fields() else { continue };
+                        // As an entry holds them: the text's tags filled.
+                        let Ok(fields) = doc.fields() else { continue };
                         if internal_kind(&fields.node_type).is_some() {
                             continue;
                         }
                         if child.node_type != node_types::MOUNT {
                             stack.push(addr);
                         }
-                        judge(addr, doc.as_ref(), &fields, Some(child), &mut hits);
+                        if !skip.contains(&addr) && fields.deleted_at.is_none() && matcher.matches_fields(&fields, || Some(&doc)) {
+                            hits.push(Hit { store, node: addr.node, key: matcher.key(order, &fields), title: fields.title.trim().to_lowercase() });
+                            read.insert(addr, child);
+                        }
                     }
                 }
                 continue;
@@ -338,31 +338,14 @@ impl Pimble {
             }
             let held = self.held.lock().unwrap();
             let Some(h) = held.store(store) else { continue };
-            let mut stack = tops;
-            let mut seen = HashSet::new();
-            while let Some(at) = stack.pop() {
-                if !seen.insert(at) {
-                    continue;
-                }
-                for id in h.tree.get_children(at).unwrap_or_default() {
-                    let Some(doc) = h.tree.doc(id) else { continue };
-                    let Ok(fields) = doc.stored_fields() else { continue };
-                    if internal_kind(&fields.node_type).is_some() {
-                        continue;
-                    }
-                    if fields.node_type != node_types::MOUNT {
-                        stack.push(id);
-                    }
-                    judge(Addr::new(store, id), doc, &fields, None, &mut hits);
-                }
-            }
+            // Everything held here is the principal's to read.
+            hits.extend(find_in_tree(&h.tree, store, &tops, matcher, order, &|_| true, &|id| skip.contains(&Addr::new(store, id))));
         }
-        hits.sort_by(|a, b| compare((&a.1, &a.2, a.0.node), (&b.1, &b.2, b.0.node), *descending));
-        hits.dedup_by_key(|h| h.0);
-        hits.truncate(source.limit());
+        rank(&mut hits, *descending, source.limit());
         let mut found = Vec::with_capacity(hits.len());
-        for (addr, _, _, node) in hits {
-            let node = match node {
+        for hit in hits {
+            let addr = Addr::new(hit.store, hit.node);
+            let node = match read.remove(&addr) {
                 Some(node) => node,
                 None => match self.held_node(addr).await {
                     Ok(node) => node,

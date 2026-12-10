@@ -161,9 +161,28 @@ async fn a_reader_pushes_nothing_until_the_owner_makes_them_an_editor() {
     // Made an editor: the grant check sees it, the link connects again with
     // a token that says so, and the replica takes edits that reach H, the
     // one it held back too.
+    let before = bob.get_entries(fx.store_id, vec![fx.tomatoes], false).await.unwrap();
+    assert_eq!(before.entries[0].judged.as_ref().unwrap().access, StoreAccess::Read);
+    let mut changes = bob.subscribe_store_changes(fx.store_id).await.unwrap();
     grant(&env, BOB.0, fx.store_id, "editor", None, "Allotment");
     let promoted = wait_until(Duration::from_secs(20), || async { bob.get_store_sync_response(fx.store_id).await.is_ok_and(|held| held.access == StoreAccess::Full) }).await;
     assert!(promoted, "the role the owner changed is picked up while connected");
+    // How the replica is held is a judgement input: the change took a seq
+    // and was announced with it, and an answer after it says `full`
+    // (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
+    let at = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let notif = changes.next().await.expect("open").expect("a notification");
+            if matches!(notif.change_kind, pimble_rpc::StoreChangeKind::AccessChanged) {
+                return notif.at.expect("AccessChanged carries the seq it took");
+            }
+        }
+    })
+    .await
+    .expect("the changed role is announced");
+    assert!(at.epoch == before.as_of.epoch && at.seq > before.as_of.seq, "{at:?} after {:?}", before.as_of);
+    let after = bob.get_entries(fx.store_id, vec![fx.tomatoes], false).await.unwrap();
+    assert!(after.as_of.seq >= at.seq && after.entries[0].judged.as_ref().unwrap().access == StoreAccess::Full, "{after:?}");
     assert!(synced(&bob, fx.store_id).await);
     let weeds = bob.create_node(fx.store_id, Some(fx.garden), "document", "Weeds").await.expect("an editor's replica takes edits");
     assert!(wait_until(Duration::from_secs(20), || async { env.h_admin.get_node(fx.store_id, weeds).await.is_ok() }).await, "and they reach H");

@@ -3,7 +3,7 @@
 
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{LinkResolution, MountState, NodeId, StoreId, StoreKind};
+use pimble_core::{LinkResolution, NodeId, StoreId, StoreKind};
 use pimble_crdt::{LinkHop, LinkWalk};
 use pimble_rpc::{GetChildrenRequest, GetChildrenResponse, GetNodeRequest, GetNodeResponse, GetNodesRequest, GetNodesResponse, ListAttachmentsRequest, ListAttachmentsResponse, ListDeletedRequest, ListDeletedResponse, ListDiscussionsRequest, ListDiscussionsResponse, ResolveLinkRequest, ResolveLinkResponse, to_rpc_error};
 use tracing::debug;
@@ -247,39 +247,8 @@ impl RpcHandler {
             request.node_id, request.store_id
         );
 
-        // A mount node's children live in its source store, which may need
-        // resolving first — opening it from disk, or replicating it from a
-        // remote (docs/history/REMOTE_MOUNTS_CONTRACT.md decision 1). Resolution
-        // also records the mount, so a later change to the source's link
-        // state reaches this client as `MountStateChanged`.
-        let mount_ref = {
-            let manager = self.store_manager.read().await;
-            require_in_scope(&Reach::of(&manager, &principal, request.store_id), request.node_id, Access::Read)?;
-            manager.mount_of(request.store_id, request.node_id).map_err(to_rpc_error)?
-        };
-
-        if let Some(mount_ref) = mount_ref {
-            // A mount's children are its source's; a principal that can't
-            // read the source has no business seeing them just because it
-            // can read the mounting store (docs/CLOUD_CONTRACT.md "B:
-            // pimble-server" item 5), and one scoped in the source store
-            // reaches the mounted node only when it is in that scope.
-            authorize(&principal, mount_ref.source_store, Access::Read)?;
-            require_in_scope(&self.reach_of(&principal, mount_ref.source_store).await, mount_ref.source_node, Access::Read)?;
-            let state = self.resolve_mount(request.store_id, request.node_id, &mount_ref).await;
-            if !self.store_manager.read().await.is_open(mount_ref.source_store) {
-                // Decision 7: the error carries the state, because that is
-                // what a client can act on — it refetches when a
-                // `MountStateChanged` says the source is back.
-                return Err(to_rpc_error(match state {
-                    MountState::Unavailable { reason: Some(reason) } => {
-                        format!("mount source unavailable: {}", reason)
-                    }
-                    MountState::Unavailable { reason: None } => "mount source unavailable".to_string(),
-                    _ => "mount source is connecting".to_string(),
-                }));
-            }
-        }
+        // A mount node's children live in its source store, resolved first.
+        self.resolve_listed_mount(&principal, request.store_id, request.node_id).await?;
 
         let mut manager = self.store_manager.write().await;
         let (store_id, mut children) = manager

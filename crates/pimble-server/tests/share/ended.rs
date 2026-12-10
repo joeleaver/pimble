@@ -10,6 +10,9 @@ async fn shares_ended_naming(changes: &mut jsonrpsee::core::client::Subscription
         while let Some(Ok(notif)) = changes.next().await {
             let StoreChangeKind::SharesEnded { node_ids } = notif.change_kind else { continue };
             assert_eq!(notif.source_client_id, None, "derived by this server, nobody's edit");
+            // Ended roots are a judgement input: the change took a seq
+            // (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
+            assert!(notif.at.is_some_and(|at| at.seq > 0), "SharesEnded carries the seq it took: {:?}", notif.at);
             told.push(node_ids);
             if want.iter().all(|root| told.iter().flatten().any(|named| named == root)) {
                 break;
@@ -19,6 +22,54 @@ async fn shares_ended_naming(changes: &mut jsonrpsee::core::client::Subscription
     })
     .await
     .expect("the member's replica is told which shares ended")
+}
+
+/// The next `AccessChanged` heard, and an answer read after it: it is as of
+/// the change at least, so a client holding judgements older than it asks
+/// again (docs/STRUCTURE_INDEX_CONTRACT.md sections 2.1 and 7).
+async fn access_changed_then_answered(
+    client: &PimbleClient,
+    changes: &mut jsonrpsee::core::client::Subscription<pimble_rpc::StoreChangedNotification>,
+    store_id: pimble_core::StoreId,
+    node: NodeId,
+    since: pimble_core::EntryVersion,
+) -> pimble_core::Judgement {
+    let at = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let notif = changes.next().await.expect("the subscription is open").expect("a notification");
+            if matches!(notif.change_kind, StoreChangeKind::AccessChanged) {
+                assert_eq!(notif.source_client_id, None, "derived by this server, nobody's edit");
+                let at = notif.at.expect("AccessChanged carries the seq it took");
+                if at.epoch == since.epoch && at.seq > since.seq {
+                    return at;
+                }
+            }
+        }
+    })
+    .await
+    .expect("AccessChanged is announced");
+    let answer = client.get_entries(store_id, vec![node], true).await.expect("the entry");
+    assert!(answer.as_of.epoch == at.epoch && answer.as_of.seq >= at.seq, "answered as of the change at least: {:?} {at:?}", answer.as_of);
+    answer.entries[0].judged.expect("judged")
+}
+
+/// Every `AccessChanged` newer than `since` heard until an answer read
+/// after one judges `node` as `want` (each answer checked by
+/// [`access_changed_then_answered`]).
+async fn access_changed_until(
+    client: &PimbleClient,
+    changes: &mut jsonrpsee::core::client::Subscription<pimble_rpc::StoreChangedNotification>,
+    store_id: pimble_core::StoreId,
+    node: NodeId,
+    since: pimble_core::EntryVersion,
+    want: StoreAccess,
+) {
+    while access_changed_then_answered(client, changes, store_id, node, since).await.access != want {}
+}
+
+/// The store's index counter now, as an answer reads it.
+async fn as_of(client: &PimbleClient, store_id: pimble_core::StoreId, node: NodeId) -> pimble_core::EntryVersion {
+    client.get_entries(store_id, vec![node], true).await.expect("the entry").as_of
 }
 
 /// Joe, 2026-09-21, what a removed member's machine shows: the folder
@@ -61,6 +112,7 @@ async fn a_share_that_ended_is_announced_and_kept_on_disk_until_the_replica_is_r
     let indexed = wait_until(Duration::from_secs(20), || async { bob.search("socks", vec![store_id], false, 10).await.map(found).unwrap_or_default().contains(&fx.inside) }).await;
     assert!(indexed, "a document of the share is found by a search while the share is held");
     let mut bob_changes = bob.subscribe_store_changes(store_id).await.unwrap();
+    let mut bob_access = bob.subscribe_store_changes(store_id).await.unwrap();
 
     // Removed from one of the two.
     alice.cloud_share_remove_member(store_id, holiday, BOB.0).await.unwrap();
@@ -96,12 +148,16 @@ async fn a_share_that_ended_is_announced_and_kept_on_disk_until_the_replica_is_r
     rename(&alice, store_id, fx.inside, "Packing, revised").await;
 
     // Invited again: un-ended by the same comparison, and editable again.
+    let since = as_of(&bob, store_id, holiday).await;
     alice.cloud_share_invite(store_id, holiday, BOB.0, MemberRole::Editor).await.unwrap();
     let unended = wait_until(Duration::from_secs(30), || async {
         bob.get_store_sync_response(store_id).await.is_ok_and(|held| held.ended_roots.is_empty() && held.read_only_roots.is_empty())
     })
     .await;
     assert!(unended, "a root granted again is no longer ended");
+    // How the replica is held changed with the grant: announced with the
+    // seq it took, and an answer after it says the root is edited again.
+    access_changed_until(&bob, &mut bob_access, store_id, holiday, since, StoreAccess::Full).await;
     assert!(bob.list_stores().await.unwrap().into_iter().find(|s| s.id == store_id).unwrap().ended_roots.is_empty());
     let caught_up = wait_until(Duration::from_secs(30), || async { node_title(&bob, store_id, fx.inside).await == "Packing, revised" }).await;
     assert!(caught_up, "and what was missed meanwhile arrives");
@@ -110,6 +166,7 @@ async fn a_share_that_ended_is_announced_and_kept_on_disk_until_the_replica_is_r
 
     // Removed from every share: every root ended, read only, all of it
     // still on disk.
+    let since = as_of(&bob, store_id, recipes).await;
     alice.cloud_share_remove_member(store_id, holiday, BOB.0).await.unwrap();
     alice.cloud_share_remove_member(store_id, recipes, BOB.0).await.unwrap();
     let told = shares_ended_naming(&mut bob_changes, &[holiday, recipes]).await;
@@ -119,6 +176,8 @@ async fn a_share_that_ended_is_announced_and_kept_on_disk_until_the_replica_is_r
     })
     .await;
     assert!(all_ended, "{:?}", bob.get_store_sync_response(store_id).await);
+    // Held to read throughout now: announced with its seq, and judged so.
+    access_changed_until(&bob, &mut bob_access, store_id, recipes, since, StoreAccess::Read).await;
     let listed = bob.list_stores().await.unwrap().into_iter().find(|s| s.id == store_id).unwrap();
     assert!(listed.every_share_ended() && listed.shown_roots().is_empty(), "nothing of it is shown: {listed:?}");
     assert_eq!(sorted(listed.roots.clone()), sorted(vec![holiday, recipes]), "and it is a partial replica still");
@@ -164,9 +223,26 @@ async fn a_share_granted_again_is_added_again_to_the_replica_that_kept_it() {
     let refused = bob.cloud_add_hosted_store(store_id).await.expect_err("nothing of it is granted").to_string();
     assert!(!refused.is_empty());
 
+    let since = as_of(&bob, store_id, holiday).await;
     alice.cloud_share_invite(store_id, holiday, BOB.0, MemberRole::Editor).await.unwrap();
     let again = bob.cloud_add_hosted_store(store_id).await.expect("a share granted again is added again");
     assert_eq!((again.roots.clone(), again.ended_roots.clone(), again.access), (vec![holiday], Vec::new(), StoreAccess::Full));
+    // No longer ended: a judgement input, announced with the seq it took,
+    // naming no root (none ended now).
+    let unended_at = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let notif = bob_changes.next().await.expect("open").expect("a notification");
+            if let (StoreChangeKind::SharesEnded { node_ids }, Some(at)) = (&notif.change_kind, notif.at) {
+                if node_ids.is_empty() && at.epoch == since.epoch && at.seq > since.seq {
+                    return at;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the roots granted again are announced");
+    let answer = bob.get_entries(store_id, vec![holiday], true).await.unwrap();
+    assert!(answer.as_of.seq >= unended_at.seq && answer.entries[0].judged.as_ref().unwrap().access == StoreAccess::Full, "{answer:?}");
     assert!(node_text(&bob, store_id, fx.inside).await.contains("socks and a map"), "the replica that kept it");
     let ferry = bob.create_node(store_id, Some(holiday), "document", "Ferry").await.expect("and it takes edits again");
     assert!(wait_until(Duration::from_secs(20), || async { alice.get_node(store_id, ferry).await.is_ok() }).await, "which reach the owner");

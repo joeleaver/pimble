@@ -556,6 +556,29 @@ listing methods may be removed is Open for Joe (section 12).
 - Reach: each store is matched over what the principal may read; a store it may not read
   is skipped, as `hold_store` failing skips it today.
 
+**Built in wave 3** (`crates/pimble-crdt/src/matching/`, `pimble-server/src/handler/match_nodes.rs`,
+`pimble-rpc/src/types/match_nodes.rs`):
+
+- The matcher is `pimble_crdt::matching`; `matches(entry, || doc)` loads the document at most
+  once, and `matches_fields` is the same judgement over a node's fields as an entry holds them
+  (text tags filled), for the client paths that read a whole document anyway. The walk, sort,
+  dedup and limit are `find_in_tree` and `rank`, which the server and the client's held stores
+  both call. Reading a typed number or date moved to `pimble_core::typed` (the sheet's cells
+  and the matcher read typing the same way; `pimble-sheet` depends on `pimble-crdt`, so the
+  matcher could not reach it there).
+- `names::store_tops` stays in `pimble-api`: it is a one-line `Addr` wrapper over
+  `Store::shown_roots`, which is already shared through `pimble-core`. The server's tops are
+  the place's node, else the roots of the shares a scoped principal holds (what its own
+  replica would show), else `shown_roots`; a node the principal may not read is neither
+  judged nor entered.
+- The wire: `matchNodes { stores: [{ store_id, under? }], source, skip: [[store, node]],
+  today }` → `{ hits: [{ store_id, entry, key }], scanned: [{ store_id, epoch, as_of }] }`.
+  `stores` is the source's `within` as the client resolved it; a hit's `key` is what the
+  server sorted it by, so the router merges hits from several backends in exactly the order
+  one server would have given them. A store not readable, not open or encrypted is not
+  scanned. A source that is not a match, or names a condition the server does not know,
+  looks nowhere.
+
 ## 9. Tests (each can fail)
 
 | piece | test | fails when |

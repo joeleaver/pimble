@@ -9,7 +9,7 @@ use http::Extensions;
 use pimble_core::{NodeId, StoreId};
 use pimble_rpc::dispatch::{PendingSubscriptionSink, SubscriptionMessage, SubscriptionResult, SubscriptionSink};
 use pimble_rpc::{NodeContentChangedNotification, StoreChangedNotification, StoreChangeKind, StoreSubscribeOptions, VaultDocId};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 use tracing::{debug, info, warn};
 
 use crate::principal::{Access, authorize, principal_of, scope_roots_of};
@@ -40,6 +40,45 @@ pub(super) struct ScopedSink {
     /// Whether the subscriber reads `VaultReported` (it asked,
     /// `StoreSubscribeOptions::reports`); one that did not is never sent one.
     pub(super) reports: bool,
+    /// Fired when the store is closed (`remove_store`): the subscription's
+    /// method, waiting on it, ends the subscription with a sentence, so the
+    /// subscriber sees its stream end (see [`Subscribed`]).
+    pub(super) closing: Option<oneshot::Sender<()>>,
+}
+
+/// An accepted subscription, registered: what its method waits on until the
+/// subscriber goes or the store is closed.
+pub(super) struct Subscribed {
+    sink: SubscriptionSink,
+    closed: oneshot::Receiver<()>,
+}
+
+impl Subscribed {
+    /// Make a registered sink's waiting half: the sink (a clone, which keeps
+    /// the subscription open while the method waits) and the receiver
+    /// [`ScopedSink::closing`] fires.
+    fn of(sink: &SubscriptionSink) -> (Self, oneshot::Sender<()>) {
+        let (closing, closed) = oneshot::channel();
+        (Self { sink: sink.clone(), closed }, closing)
+    }
+
+    /// Wait until the subscriber goes (unsubscribed, or its connection
+    /// closed: nothing more to say) or the store `store_id` is closed. A
+    /// closed store ends the subscription with an error, the transport's
+    /// one way to tell a subscriber its stream has ended (a last
+    /// notification carrying it, over jsonrpsee and the worker's session
+    /// alike), so no subscription spans two opens of a store, and none sees
+    /// two epochs of its structure index (docs/STRUCTURE_INDEX_CONTRACT.md
+    /// sections 6.1 and 7).
+    async fn until_ended(self, store_id: StoreId) -> SubscriptionResult {
+        let Self { sink, closed } = self;
+        let gone = std::pin::pin!(sink.closed());
+        match futures::future::select(gone, closed).await {
+            futures::future::Either::Right((Ok(()), _)) => Err(format!("store {store_id} was closed").into()),
+            // The subscriber went, or its sink was dropped for having gone.
+            _ => Ok(()),
+        }
+    }
 }
 
 /// How a notification reaches one scoped subscriber.
@@ -110,12 +149,19 @@ impl SubscriptionRegistry {
         self.local_changes.subscribe()
     }
 
-    pub(super) fn add_store_sub(&mut self, store_id: StoreId, sink: SubscriptionSink, roots: Option<Vec<NodeId>>, reports: bool) {
-        self.store_subs.entry(store_id).or_default().push(ScopedSink { sink, roots, reports });
+    /// Register a store subscriber, answering what its method waits on
+    /// ([`Subscribed::until_ended`]).
+    pub(super) fn add_store_sub(&mut self, store_id: StoreId, sink: SubscriptionSink, roots: Option<Vec<NodeId>>, reports: bool) -> Subscribed {
+        let (subscribed, closing) = Subscribed::of(&sink);
+        self.store_subs.entry(store_id).or_default().push(ScopedSink { sink, roots, reports, closing: Some(closing) });
+        subscribed
     }
 
-    pub(super) fn add_node_sub(&mut self, store_id: StoreId, node_id: NodeId, sink: SubscriptionSink, roots: Option<Vec<NodeId>>) {
-        self.node_subs.entry((store_id, node_id)).or_default().push(ScopedSink { sink, roots, reports: false });
+    /// Register a node subscriber, as [`SubscriptionRegistry::add_store_sub`].
+    pub(super) fn add_node_sub(&mut self, store_id: StoreId, node_id: NodeId, sink: SubscriptionSink, roots: Option<Vec<NodeId>>) -> Subscribed {
+        let (subscribed, closing) = Subscribed::of(&sink);
+        self.node_subs.entry((store_id, node_id)).or_default().push(ScopedSink { sink, roots, reports: false, closing: Some(closing) });
+        subscribed
     }
 
     /// The distinct root sets of `store_id`'s scoped subscribers (store and
@@ -208,10 +254,17 @@ impl SubscriptionRegistry {
         }
     }
 
-    /// Remove all subscriptions for a store.
+    /// The store was closed: every subscription to it, and to its nodes,
+    /// ends, and each subscriber is told ([`Subscribed::until_ended`]).
     pub(super) fn remove_store(&mut self, store_id: StoreId) {
-        self.store_subs.remove(&store_id);
-        self.node_subs.retain(|(sid, _), _| *sid != store_id);
+        let store_sinks = self.store_subs.remove(&store_id).unwrap_or_default();
+        let node_keys: Vec<(StoreId, NodeId)> = self.node_subs.keys().filter(|(sid, _)| *sid == store_id).copied().collect();
+        let node_sinks = node_keys.into_iter().flat_map(|key| self.node_subs.remove(&key).unwrap_or_default());
+        for mut scoped in store_sinks.into_iter().chain(node_sinks) {
+            if let Some(closing) = scoped.closing.take() {
+                let _ = closing.send(());
+            }
+        }
     }
 }
 
@@ -257,6 +310,7 @@ pub(super) fn named_by(kind: &StoreChangeKind) -> Named {
         | StoreChangeKind::MountStateChanged { .. }
         | StoreChangeKind::ShareStateChanged { .. }
         | StoreChangeKind::SharesEnded { .. }
+        | StoreChangeKind::AccessChanged
         | StoreChangeKind::PeopleChanged
         | StoreChangeKind::IndexStateChanged { .. } => Named::Nothing,
     }
@@ -329,9 +383,8 @@ impl RpcHandler {
         // are when it is sent (`delivery_for`).
         let roots = scope_roots_of(&principal, store_id, Access::Read);
         let sink = pending.accept().await?;
-        self.subscriptions.write().await.add_store_sub(store_id, sink, roots, reports);
-
-        Ok(())
+        let subscribed = self.subscriptions.write().await.add_store_sub(store_id, sink, roots, reports);
+        subscribed.until_ended(store_id).await
     }
 
     pub(super) async fn handle_subscribe_node_changes(
@@ -360,8 +413,7 @@ impl RpcHandler {
         // the share stops reaching this subscriber.
         let roots = scope_roots_of(&principal, store_id, Access::Read);
         let sink = pending.accept().await?;
-        self.subscriptions.write().await.add_node_sub(store_id, node_id, sink, roots);
-
-        Ok(())
+        let subscribed = self.subscriptions.write().await.add_node_sub(store_id, node_id, sink, roots);
+        subscribed.until_ended(store_id).await
     }
 }

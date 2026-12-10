@@ -516,6 +516,7 @@ pub(super) fn document_of(kind: &StoreChangeKind) -> Option<NodeId> {
         | StoreChangeKind::MountStateChanged { .. }
         | StoreChangeKind::ShareStateChanged { .. }
         | StoreChangeKind::SharesEnded { .. }
+        | StoreChangeKind::AccessChanged
         | StoreChangeKind::PeopleChanged
         | StoreChangeKind::IndexStateChanged { .. } => None,
     }

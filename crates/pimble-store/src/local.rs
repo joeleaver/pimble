@@ -135,10 +135,11 @@ pub struct LocalStore {
     /// kept in step with every write of that file, so the server's per-RPC
     /// "may this device write here?" check (docs/NODE_DOCUMENT_CONTRACT.md
     /// section 5) costs no file read. The default for an unlinked store.
-    /// Behind a lock of its own because `sync.json` is written through
-    /// `&self` (a link records its cursor on every append, under the
-    /// manager's read guard, and must not hold every other RPC up to do it).
-    link_access: std::sync::RwLock<LinkAccess>,
+    /// Written only through `&mut self`, under the manager's write lock,
+    /// because it is a judgement input: a change of it takes a `seq` of the
+    /// structure index in the same critical section
+    /// (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
+    link_access: LinkAccess,
 
     /// The store's pictures (`blobs/`), which no document holds: a handle
     /// over the directory, cloned out by whoever reads or writes one.

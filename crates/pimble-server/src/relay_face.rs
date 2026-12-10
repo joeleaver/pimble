@@ -507,9 +507,12 @@ impl RpcHandler {
         // link connects to the face, whose port is new every run.
         let member_url = crate::cloud::relay_member_url(&account.url, store_id).map_err(to_rpc_error)?;
         crate::vault_link::forget_progress(self, store_id).await;
+        // The owner's own store is held `Full` with no roots: a judgement
+        // input changes only for a store held otherwise until now
+        // (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
         let written = self
             .store_manager_handle()
-            .read()
+            .write()
             .await
             .write_sync_config(
                 store_id,
@@ -528,13 +531,17 @@ impl RpcHandler {
                 },
             )
             .await;
-        if let Err(e) = written {
-            self.relay().withdraw(store_id, true).await;
-            if let Err(undo) = crate::cloud::delete_store(self.http(), &account.url, &account.session, &store_id.to_string()).await {
-                warn!("Store {}: its record on {} could not be removed again: {}", store_id, account.url, undo);
+        let at = match written {
+            Ok(at) => at,
+            Err(e) => {
+                self.relay().withdraw(store_id, true).await;
+                if let Err(undo) = crate::cloud::delete_store(self.http(), &account.url, &account.session, &store_id.to_string()).await {
+                    warn!("Store {}: its record on {} could not be removed again: {}", store_id, account.url, undo);
+                }
+                return Err(to_rpc_error(e));
             }
-            return Err(to_rpc_error(e));
-        }
+        };
+        self.notify_access_changed(store_id, at).await;
 
         self.ensure_vault_link_started(store_id, LinkEndpoint::RelayFace, key_id).await;
         Ok(())
@@ -602,7 +609,8 @@ impl RpcHandler {
         self.shares().forget_store(store_id);
         self.relay().withdraw(store_id, true).await;
         crate::vault_link::forget_progress(self, store_id).await;
-        self.store_manager_handle().read().await.clear_sync_config(store_id).await.map_err(to_rpc_error)?;
+        let at = self.store_manager_handle().write().await.clear_sync_config(store_id).await.map_err(to_rpc_error)?;
+        self.notify_access_changed(store_id, at).await;
         self.notify_sync_state_changed(store_id, SyncState::Offline).await;
         Ok(())
     }

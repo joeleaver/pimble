@@ -8,7 +8,7 @@ use crate::protocol::BackendCommand;
 use crate::state::{parse_tree_value, share_state_text, take_last_drop_target_value, AppStore};
 
 use super::show_notice;
-use super::view::{apply_mount_state_followups, apply_roots_change, take_children};
+use super::view::{apply_mount_state_followups, apply_roots_change, rejudge, take_children};
 
 /// `BackendEvent::ChildrenLoaded`.
 pub(super) fn children_loaded(
@@ -297,6 +297,16 @@ pub(super) fn store_changed(
             if node_ids.is_empty() {
                 store.send(BackendCommand::GetStoreSync { store_id: *store_id });
             }
+        }
+        StoreChangeKind::AccessChanged => {
+            // How this device holds the store changed on the server (a
+            // role, a read-only root, a scope root;
+            // docs/STRUCTURE_INDEX_CONTRACT.md section 7). Every row's
+            // judgement may be wrong and no document says which: they are
+            // asked again, and so is how the store is held, which the
+            // store's row and its menu show.
+            rejudge(store, *store_id);
+            store.send(BackendCommand::GetStoreSync { store_id: *store_id });
         }
         StoreChangeKind::PeopleChanged => {
             store.send(BackendCommand::GetPeople { store_id: *store_id });

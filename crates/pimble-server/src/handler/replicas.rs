@@ -98,13 +98,18 @@ impl RpcHandler {
             .create_replica(&path, remote_store.id, &remote_store.name, remote_store.root_node_id)
             .await
             .map_err(to_rpc_error)?;
-        manager
+        // A new replica is unlinked until now, which reads as the `Full` this
+        // writes: no judgement input changes and no `seq` is taken
+        // (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1); nobody can have
+        // subscribed to it yet to hear one.
+        let at = manager
             .write_sync_config(created_id, &SyncConfig { remote: Self::without_auth(&remote), last_sync: None, mode: pimble_store::SyncMode::Sync, via_relay: false, via_account: false, last_seq: Default::default(), vault_key_id: None, access: StoreAccess::Full, shared_by: None, read_only_roots: Vec::new(), comment_roots: Vec::new() })
             .await
             .map_err(to_rpc_error)?;
         let mut store = manager.get_store_info(created_id).map_err(to_rpc_error)?;
         let newly_opened = manager.opened_since();
         drop(manager);
+        self.notify_access_changed(created_id, at).await;
 
         self.adopt_newly_opened(newly_opened).await;
 
@@ -194,12 +199,18 @@ impl RpcHandler {
                 }
                 drop(remote_client);
 
-                let manager = self.store_manager.read().await;
-                manager
+                // Linked as `Full` with no roots: a store held otherwise until
+                // now (a share's replica re-linked) is judged otherwise from
+                // here on, which takes a `seq` (docs/STRUCTURE_INDEX_CONTRACT.md
+                // section 2.1).
+                let at = self
+                    .store_manager
+                    .write()
+                    .await
                     .write_sync_config(request.store_id, &SyncConfig { remote: Self::without_auth(&remote), last_sync: None, mode: pimble_store::SyncMode::Sync, via_relay: false, via_account: false, last_seq: Default::default(), vault_key_id: None, access: StoreAccess::Full, shared_by: None, read_only_roots: Vec::new(), comment_roots: Vec::new() })
                     .await
                     .map_err(to_rpc_error)?;
-                drop(manager);
+                self.notify_access_changed(request.store_id, at).await;
 
                 // Replace any existing link so it points at the new remote.
                 self.stop_link(request.store_id).await;
@@ -215,9 +226,10 @@ impl RpcHandler {
                 self.stop_link(request.store_id).await;
                 self.stop_vault_link(request.store_id).await;
                 crate::vault_link::forget_progress(self, request.store_id).await;
-                let manager = self.store_manager.read().await;
-                manager.clear_sync_config(request.store_id).await.map_err(to_rpc_error)?;
-                drop(manager);
+                // Unlinked reads as `Full` with no roots: a change for a store
+                // that was held otherwise.
+                let at = self.store_manager.write().await.clear_sync_config(request.store_id).await.map_err(to_rpc_error)?;
+                self.notify_access_changed(request.store_id, at).await;
                 self.notify_sync_state_changed(request.store_id, SyncState::Offline).await;
             }
         }

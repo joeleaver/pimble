@@ -198,8 +198,10 @@ impl RpcHandler {
         let reach = minted.reach(store_id, None).map_err(to_rpc_error)?;
         let rpc_url = reach.url;
 
-        let manager = self.store_manager.read().await;
-        manager
+        let at = self
+            .store_manager
+            .write()
+            .await
             .write_sync_config(
                 store_id,
                 &SyncConfig {
@@ -218,6 +220,9 @@ impl RpcHandler {
             )
             .await
             .map_err(to_rpc_error)?;
+        // How the account holds the store is a judgement input
+        // (docs/STRUCTURE_INDEX_CONTRACT.md section 2.1).
+        self.notify_access_changed(store_id, at).await;
 
         Ok(rpc_url)
     }

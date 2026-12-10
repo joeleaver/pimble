@@ -13,9 +13,9 @@ use base64::Engine as _;
 use futures::StreamExt;
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
-use pimble_rpc::{EditOperation, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
+use pimble_rpc::{EditOperation, MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
 
-use crate::backend::{Backend, ChangeStream, MaybeSend, MaybeSync, Moved, NodeInit, PresenceStream, StoreChange, SyncedDoc};
+use crate::backend::{Backend, ChangeStream, Entries, MaybeSend, MaybeSync, Moved, NodeInit, PresenceStream, StoreChange, SyncedDoc};
 use crate::ApiError;
 
 /// How the RPC backend gets a live client.
@@ -77,6 +77,10 @@ fn err_at(client: &PimbleClient, e: pimble_client::ClientError, store: StoreId, 
     err(client, e)
 }
 
+fn entries_of(answer: pimble_rpc::EntriesResponse) -> Entries {
+    Entries { store: answer.store_id, epoch: answer.epoch, as_of: answer.as_of, entries: answer.entries }
+}
+
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 impl Backend for RpcBackend {
@@ -107,6 +111,26 @@ impl Backend for RpcBackend {
             },
             false => err(&c, e),
         })
+    }
+
+    async fn entries(&self, store: StoreId, nodes: Vec<NodeId>, include_deleted: bool) -> Result<Entries, ApiError> {
+        let c = self.client().await?;
+        c.get_entries(store, nodes, include_deleted).await.map(entries_of).map_err(|e| err(&c, e))
+    }
+
+    async fn child_entries(&self, store: StoreId, node: NodeId) -> Result<Entries, ApiError> {
+        let c = self.client().await?;
+        c.list_entries(store, node).await.map(entries_of).map_err(|e| err(&c, e))
+    }
+
+    async fn all_entries(&self, store: StoreId) -> Result<Entries, ApiError> {
+        let c = self.client().await?;
+        c.all_entries(store).await.map(entries_of).map_err(|e| err(&c, e))
+    }
+
+    async fn match_nodes(&self, request: MatchNodesRequest) -> Result<MatchNodesResponse, ApiError> {
+        let c = self.client().await?;
+        c.match_nodes(request).await.map_err(|e| err(&c, e))
     }
 
     async fn sync(&self, store: StoreId, have: Vec<(NodeId, Vec<u8>)>, list_unknown: bool) -> Result<(Vec<SyncedDoc>, Vec<NodeId>), ApiError> {
@@ -226,6 +250,8 @@ impl Backend for RpcBackend {
                     update: n.update.as_deref().and_then(|u| b64.decode(u).ok()),
                     kind: n.change_kind,
                     source: n.source_client_id,
+                    entry: n.entry,
+                    at: n.at,
                 }),
                 Err(e) => {
                     tracing::debug!("a change notification did not parse: {e}");

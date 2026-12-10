@@ -310,6 +310,7 @@ pub(crate) fn index_events_for(kind: &StoreChangeKind) -> Vec<IndexEvent> {
         | StoreChangeKind::MountStateChanged { .. }
         | StoreChangeKind::ShareStateChanged { .. }
         | StoreChangeKind::SharesEnded { .. }
+        | StoreChangeKind::AccessChanged
         | StoreChangeKind::PeopleChanged
         | StoreChangeKind::IndexStateChanged { .. }
         | StoreChangeKind::VaultAppended { .. }
