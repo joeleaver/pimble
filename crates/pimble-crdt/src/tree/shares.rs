@@ -128,6 +128,8 @@ impl Tree {
         }
         self.require_node(id)?;
         let members = self.collect_subtree(id, &|f| f.deleted_at.is_none());
+        let attachments: Vec<Vec<NodeId>> = members.iter().map(|&member| self.attachments_of(member)).collect();
+        self.need(members.iter().copied().chain(attachments.iter().flatten().copied()))?;
         let index_of: HashMap<NodeId, usize> = members.iter().enumerate().map(|(index, member)| (*member, index)).collect();
         let mut nodes = Vec::with_capacity(members.len());
         for (index, &member) in members.iter().enumerate() {
@@ -165,8 +167,8 @@ impl Tree {
             });
         }
         // The attachments of every member travel with it, after the subtree.
-        for (index, &member) in members.iter().enumerate() {
-            for attachment in self.attachments_of(member) {
+        for (index, attached) in attachments.iter().enumerate() {
+            for &attachment in attached {
                 let doc = &self.docs[&attachment];
                 let fields = doc.stored_fields()?;
                 let mut custom = fields.custom;
@@ -211,13 +213,14 @@ impl Tree {
         new_id: &mut dyn FnMut() -> NodeId,
     ) -> Result<(Planted, TreeEdit)> {
         self.require_node(new_parent)?;
+        self.need([new_parent])?;
         if cutting.nodes.is_empty() {
             return Err(CrdtError::Serialization("an empty cutting cannot be planted".into()));
         }
         let ids: Vec<NodeId> = cutting.nodes.iter().map(|_| new_id()).collect();
         let mut distinct = HashSet::new();
         for id in &ids {
-            if self.docs.contains_key(id) || !distinct.insert(*id) {
+            if self.is_held(*id) || !distinct.insert(*id) {
                 return Err(CrdtError::Serialization(format!("node {id} is already held")));
             }
         }

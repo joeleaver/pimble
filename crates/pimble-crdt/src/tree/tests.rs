@@ -8,6 +8,7 @@ use pimble_core::{PimbleUrl, Place, StoreId};
 use crate::error::CrdtError;
 
 mod analysis;
+mod at_rest;
 mod attachments;
 mod concurrency;
 mod convergence;
@@ -39,7 +40,7 @@ fn tree() -> (Tree, NodeId) {
 /// A second tree holding copies of every document of `a`, as a replica
 /// that reconciled once would.
 fn replica_of(a: &Tree) -> Tree {
-    let docs = a.ids().into_iter().map(|id| (id, NodeDoc::load(&a.doc(id).unwrap().save()).unwrap())).collect();
+    let docs = a.ids().into_iter().map(|id| (id, NodeDoc::load(&a.resident(id).unwrap().save()).unwrap())).collect();
     Tree::from_docs(a.root(), docs)
 }
 
@@ -60,7 +61,7 @@ fn snapshot(tree: &Tree) -> Snapshot {
     tree.ids()
         .into_iter()
         .map(|id| {
-            let doc = tree.doc(id).unwrap();
+            let doc = tree.resident(id).unwrap();
             (id.to_string(), (doc.fields().ok(), doc.children(), doc.text()))
         })
         .collect()
@@ -80,15 +81,15 @@ fn assert_same(a: &Tree, b: &Tree) {
 fn sync(a: &mut Tree, b: &mut Tree) {
     let ids: HashSet<NodeId> = a.ids().into_iter().chain(b.ids()).collect();
     for id in ids {
-        if a.doc(id).is_none() {
+        if a.resident(id).is_none() {
             a.insert_doc(id, NodeDoc::new());
         }
-        if b.doc(id).is_none() {
+        if b.resident(id).is_none() {
             b.insert_doc(id, NodeDoc::new());
         }
-        let (a_sv, b_sv) = (a.doc(id).unwrap().state_vector(), b.doc(id).unwrap().state_vector());
-        let to_b = a.doc(id).unwrap().diff_since(&b_sv).unwrap();
-        let to_a = b.doc(id).unwrap().diff_since(&a_sv).unwrap();
+        let (a_sv, b_sv) = (a.resident(id).unwrap().state_vector(), b.resident(id).unwrap().state_vector());
+        let to_b = a.resident(id).unwrap().diff_since(&b_sv).unwrap();
+        let to_a = b.resident(id).unwrap().diff_since(&a_sv).unwrap();
         b.apply_update(id, &to_b).unwrap();
         a.apply_update(id, &to_a).unwrap();
     }

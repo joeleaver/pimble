@@ -132,7 +132,7 @@ fn a_node_named_by_no_list_is_adopted_where_its_parent_id_says() {
     // put it back.
     let mut s = shared();
     tamper_parent(&mut s.tree, s.x, Some(s.private));
-    s.tree.doc_mut(s.a).unwrap().remove_child(s.x).unwrap();
+    s.tree.resident_mut(s.a).unwrap().remove_child(s.x).unwrap();
     let issues = s.tree.validate_tree();
     assert!(issues.iter().all(|i| matches!(i, TreeIssue::MissingFromList { parent_id, child_id } if *parent_id == s.private && *child_id == s.x)), "{issues:?}");
     let repair = s.tree.repair(T3).unwrap().unwrap();
@@ -165,7 +165,7 @@ fn a_destination_whose_ancestors_are_not_all_held_is_not_judged() {
         }
         assert!(s.tree.validate_tree().is_empty(), "{:?}", s.tree.validate_tree());
         assert!(s.tree.repair(T3).unwrap().is_none(), "not known, so not decided");
-        assert_eq!(s.tree.doc(s.a).unwrap().children(), vec![s.x, s.r2], "the list still names it");
+        assert_eq!(s.tree.resident(s.a).unwrap().children(), vec![s.x, s.r2], "the list still names it");
         assert_eq!(s.tree.get_node_info(s.x).unwrap().parent_id, Some(inner), "and its parent_id is as it came");
 
         // The outer folder arrives, and with it the answer.
@@ -194,7 +194,7 @@ fn a_destination_whose_ancestors_are_not_all_held_is_not_judged() {
 fn in_a_scopes_tree_the_root_is_the_top() {
     let s = shared();
     let held = [s.r0, s.a, s.b, s.x, s.r2, s.y];
-    let docs = held.iter().map(|&n| (n, NodeDoc::load(&s.tree.doc(n).unwrap().save()).unwrap())).collect();
+    let docs = held.iter().map(|&n| (n, NodeDoc::load(&s.tree.resident(n).unwrap().save()).unwrap())).collect();
     let mut scope = Tree::from_docs(s.r0, docs);
     assert!(scope.validate_tree().is_empty());
     // Out of the inner share, inside the outer: known, so the list wins.
@@ -210,7 +210,7 @@ fn in_a_scopes_tree_the_root_is_the_top() {
     tamper_parent(&mut scope, s.x, Some(s.private));
     assert!(scope.validate_tree().is_empty());
     assert!(scope.repair(T3).unwrap().is_none());
-    assert_eq!(scope.doc(s.b).unwrap().children(), vec![s.x]);
+    assert_eq!(scope.resident(s.b).unwrap().children(), vec![s.x]);
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn of_two_lists_the_one_that_keeps_the_node_in_more_shares_wins() {
     // Both `a` (in r0) and `r2` (in r2 and r0) name the node; its
     // parent_id points outside both.
     let mut s = shared();
-    s.tree.doc_mut(s.a).unwrap().insert_child(99, s.y).unwrap();
+    s.tree.resident_mut(s.a).unwrap().insert_child(99, s.y).unwrap();
     tamper_parent(&mut s.tree, s.y, Some(s.private));
     assert!(leaves_share_issue(&s.tree.validate_tree(), s.r2, s.y, Some(s.private)));
     let repair = s.tree.repair(T3).unwrap().unwrap();
@@ -234,7 +234,7 @@ fn of_two_lists_the_one_that_keeps_the_node_in_more_shares_wins() {
     let n = note(&mut t, r1, "N");
     share(&mut t, r1);
     share(&mut t, r3);
-    t.doc_mut(r3).unwrap().insert_child(0, n).unwrap();
+    t.resident_mut(r3).unwrap().insert_child(0, n).unwrap();
     tamper_parent(&mut t, n, Some(elsewhere));
     let mut other = replica_of(&t);
     t.repair(T3).unwrap().unwrap();
@@ -252,8 +252,8 @@ fn a_list_under_the_node_itself_claims_nothing() {
     // names `a` is one under it. Making that list its parent would close
     // a cycle, so there is nothing to win: the move is completed.
     let mut s = shared();
-    s.tree.doc_mut(s.r0).unwrap().remove_child(s.a).unwrap();
-    s.tree.doc_mut(s.r2).unwrap().insert_child(0, s.a).unwrap();
+    s.tree.resident_mut(s.r0).unwrap().remove_child(s.a).unwrap();
+    s.tree.resident_mut(s.r2).unwrap().insert_child(0, s.a).unwrap();
     tamper_parent(&mut s.tree, s.a, Some(s.private));
     let issues = s.tree.validate_tree();
     assert!(!issues.iter().any(|i| matches!(i, TreeIssue::LeavesShare { .. } | TreeIssue::Cycle { .. })), "{issues:?}");

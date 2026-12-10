@@ -21,7 +21,7 @@ use crate::node_doc::NodeFields;
 
 mod walk;
 
-pub use walk::{find_in_tree, rank, Hit};
+pub use walk::{find_in_tree, judge_document, rank, Hit};
 
 /// A value as a person typed it, read the way a sheet reads typing: a number
 /// (`$1,200`), else a date (`Friday`, `2026-11-06`), else text (any case).
@@ -151,6 +151,21 @@ impl Matcher {
         Some(Matcher { conditions, today })
     }
 
+    /// Whether a condition reads the document (a text or links-to one).
+    pub fn reads_documents(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Prepared::Text(_) | Prepared::LinksTo(_)))
+    }
+
+    /// Whether every condition that reads no document holds for `fields`:
+    /// a node for which this is false matches nothing, whatever its document
+    /// says.
+    pub fn may_match(&self, fields: &NodeFields) -> bool {
+        self.conditions.iter().all(|condition| match condition {
+            Prepared::Text(_) | Prepared::LinksTo(_) => true,
+            other => self.holds_without_document(fields, other),
+        })
+    }
+
     /// Whether every condition holds for the node `entry` describes. `doc`
     /// reaches its document, and is called at most once, only when a text
     /// or links-to condition is reached; a document it cannot reach holds
@@ -172,11 +187,6 @@ impl Matcher {
         let mut haystack: Option<String> = None;
         for condition in &self.conditions {
             let holds = match condition {
-                Prepared::Nothing => false,
-                Prepared::Tag(tag) => tagged(fields, tag),
-                Prepared::NoTag(tag) => !tagged(fields, tag),
-                Prepared::Type(t) => is_type(fields, t),
-                Prepared::Field { name, is, value } => self.field_holds(fields, name, *is, value.as_ref()),
                 Prepared::Text(words) => {
                     if haystack.is_none() {
                         haystack = doc.get().map(|d| format!("{}\n{}", fields.title, d.text()).to_lowercase());
@@ -187,12 +197,25 @@ impl Matcher {
                     (Some((store, node)), Some(d)) => d.links().iter().any(|l| l.target.store == *store && l.target.node == *node),
                     _ => false,
                 },
+                other => self.holds_without_document(fields, other),
             };
             if !holds {
                 return false;
             }
         }
         true
+    }
+
+    /// A condition that reads no document, judged on `fields`.
+    fn holds_without_document(&self, fields: &NodeFields, condition: &Prepared) -> bool {
+        match condition {
+            Prepared::Nothing => false,
+            Prepared::Tag(tag) => tagged(fields, tag),
+            Prepared::NoTag(tag) => !tagged(fields, tag),
+            Prepared::Type(t) => is_type(fields, t),
+            Prepared::Field { name, is, value } => self.field_holds(fields, name, *is, value.as_ref()),
+            Prepared::Text(_) | Prepared::LinksTo(_) => unreachable!("a condition that reads the document"),
+        }
     }
 
     fn field_holds(&self, fields: &NodeFields, name: &str, is: FieldOp, value: Option<&Value>) -> bool {

@@ -100,7 +100,7 @@ fn chain_of(tree: &Tree, start: NodeId) -> (Vec<NodeId>, bool) {
         if chain.contains(&cur) {
             return (chain, true);
         }
-        let Some(fields) = tree.doc(cur).and_then(|doc| doc.fields().ok()) else { return (chain, false) };
+        let Some(fields) = tree.resident(cur).and_then(|doc| doc.fields().ok()) else { return (chain, false) };
         chain.push(cur);
         match fields.parent_id.filter(|_| cur != tree.root()) {
             Some(parent) => cur = parent,
@@ -110,14 +110,14 @@ fn chain_of(tree: &Tree, start: NodeId) -> (Vec<NodeId>, bool) {
 }
 
 fn carries_marker(tree: &Tree, id: NodeId) -> bool {
-    tree.doc(id).and_then(|doc| doc.fields().ok()).is_some_and(|fields| fields.custom.contains_key(SHARE))
+    tree.resident(id).and_then(|doc| doc.fields().ok()).is_some_and(|fields| fields.custom.contains_key(SHARE))
 }
 
 /// Per live node, the live nodes whose stored list names it.
 fn naming_lists(tree: &Tree) -> HashMap<NodeId, Vec<NodeId>> {
     let mut naming: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     for owner in sorted(tree.list_node_ids()) {
-        for child in tree.doc(owner).unwrap().children() {
+        for child in tree.resident(owner).unwrap().children() {
             if tree.has_node(child) && !naming.get(&child).is_some_and(|owners| owners.contains(&owner)) {
                 naming.entry(child).or_default().push(owner);
             }
@@ -144,9 +144,9 @@ fn checked_repair(tree: &mut Tree, now: &str, stats: &mut Stats) -> Option<TreeE
     // exception is judged only while the destination's list lacks the
     // node; see `analyze`).
     let stored_before: HashMap<NodeId, Option<NodeId>> =
-        before.keys().map(|&n| (n, tree.doc(n).and_then(|d| d.fields().ok()).and_then(|f| f.parent_id))).collect();
+        before.keys().map(|&n| (n, tree.resident(n).and_then(|d| d.fields().ok()).and_then(|f| f.parent_id))).collect();
     let placed_before: HashMap<NodeId, Option<NodeId>> =
-        before.keys().map(|&n| (n, tree.doc(n).and_then(|d| d.fields().ok()).and_then(|f| f.placed_under))).collect();
+        before.keys().map(|&n| (n, tree.resident(n).and_then(|d| d.fields().ok()).and_then(|f| f.placed_under))).collect();
     let chains: HashMap<NodeId, (Vec<NodeId>, bool)> = tree.list_node_ids().into_iter().map(|n| (n, chain_of(tree, n))).collect();
     let shares_of = |list: NodeId| -> Vec<NodeId> { chains[&list].0.iter().copied().filter(|&member| carries_marker(tree, member)).collect() };
     // (node, a list that names it, the shares that list is in)
@@ -274,7 +274,7 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
         let nodes = sorted(tree.list_node_ids());
         let non_root: Vec<NodeId> = nodes.iter().copied().filter(|&n| n != root).collect();
         let dead = |tree: &Tree| -> Vec<NodeId> {
-            sorted(tree.ids()).into_iter().filter(|&id| tree.doc(id).unwrap().fields().ok().is_some_and(|f| f.deleted_at.is_some())).collect()
+            sorted(tree.ids()).into_iter().filter(|&id| tree.resident(id).unwrap().fields().ok().is_some_and(|f| f.deleted_at.is_some())).collect()
         };
         let roll = rng.below(100);
         let result = if roll < 24 {
@@ -385,7 +385,7 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
             Ok(tamper_parent(tree, id, target))
         } else {
             let Some(id) = rng.pick(&nodes) else { continue };
-            match tree.doc_mut(id).unwrap().replace_plain_text(&format!("text {step}\nline")) {
+            match tree.resident_mut(id).unwrap().replace_plain_text(&format!("text {step}\nline")) {
                 Ok(update) => {
                     stats.content_edits += 1;
                     Ok(TreeEdit { touched: vec![(id, update)] })
@@ -435,7 +435,7 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
                 for (r, tree) in replicas.iter().enumerate() {
                     dump.push_str(&format!("\nreplica {r}:"));
                     for &id in &involved {
-                        let Some(doc) = tree.doc(id) else { dump.push_str(&format!("\n  {id}: not held")); continue };
+                        let Some(doc) = tree.resident(id) else { dump.push_str(&format!("\n  {id}: not held")); continue };
                         let fields = doc.fields().unwrap();
                         let chain = chain_of(tree, id).0.iter().map(|n| n.to_string()[..8].to_string()).collect::<Vec<_>>().join(" > ");
                         dump.push_str(&format!(
@@ -471,7 +471,7 @@ fn run_convergence(seed: u64, steps: usize) -> Stats {
         assert!(issues.is_empty(), "seed {seed} replica {r}: {issues:?}");
         assert!(tree.repair("check").unwrap().is_none(), "seed {seed} replica {r}: repair not settled");
         for &id in &created {
-            let fields = tree.doc(id).unwrap_or_else(|| panic!("seed {seed} replica {r}: lost {id}")).fields().unwrap();
+            let fields = tree.resident(id).unwrap_or_else(|| panic!("seed {seed} replica {r}: lost {id}")).fields().unwrap();
             assert!(tree.has_node(id) || fields.deleted_at.is_some(), "seed {seed} replica {r}: {id} neither present nor tombstoned");
         }
     }

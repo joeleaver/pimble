@@ -25,11 +25,12 @@ impl Tree {
     ) -> Result<TreeEdit> {
         let parent = parent.unwrap_or(self.root);
         self.require_node(parent)?;
-        if self.docs.get(&id).is_some_and(NodeDoc::is_initialised) {
+        if self.index.get(id).is_some_and(|entry| entry.is_initialized()) {
             return Err(CrdtError::Serialization(format!("node {id} already exists")));
         }
+        self.need([parent, id])?;
         let mut edit = TreeEdit::default();
-        self.docs.entry(id).or_default();
+        self.hold_new(id);
         let (_, update) = self.doc_edit(id, |d, txn| d.write_init(txn, node_type, title, Some(parent), now))?;
         edit.push(id, update);
         edit.push(parent, self.list_edit(parent, |d, txn| d.list_place(txn, place, id))?);
@@ -52,9 +53,10 @@ impl Tree {
     ) -> Result<TreeEdit> {
         let parent = parent.unwrap_or(self.root);
         self.require_node(parent)?;
-        if self.docs.contains_key(&id) {
+        if self.is_held(id) {
             return Err(CrdtError::Serialization(format!("node {id} is already held")));
         }
+        self.need([parent])?;
         doc.init(node_type, title, Some(parent), now)?;
         let mut edit = TreeEdit::default();
         edit.push(id, Some(doc.save()));
@@ -71,14 +73,15 @@ impl Tree {
     /// initialised is an error.
     pub fn add_attachment(&mut self, id: NodeId, host: NodeId, node_type: &str, title: &str, content: Option<&[u8]>, now: &str) -> Result<TreeEdit> {
         self.require_node(host)?;
-        if self.docs.get(&host).is_some_and(|doc| doc.attached_to().is_some()) {
+        if self.is_attachment(host) {
             return Err(CrdtError::Serialization(format!("node {host} is an attachment and cannot hold one")));
         }
-        if self.docs.get(&id).is_some_and(NodeDoc::is_initialised) {
+        if self.index.get(id).is_some_and(|entry| entry.is_initialized()) {
             return Err(CrdtError::Serialization(format!("node {id} already exists")));
         }
+        self.need([id])?;
         let mut edit = TreeEdit::default();
-        self.docs.entry(id).or_default();
+        self.hold_new(id);
         if let Some(bytes) = content {
             self.apply_update(id, bytes)?;
         }
@@ -89,6 +92,15 @@ impl Tree {
             None => edit.push(id, update),
         }
         Ok(edit)
+    }
+
+    /// An empty document for `id` when none is resident: what a node created
+    /// here starts from (its entry is derived by the edit that follows). The
+    /// caller has made sure a held `id` is resident (`need`), so this never
+    /// stands an empty document in for one at rest.
+    fn hold_new(&mut self, id: NodeId) {
+        debug_assert!(!self.is_held(id) || self.is_resident(id), "node {id} is at rest");
+        self.docs.entry(id).or_default();
     }
 
     /// Whether `id` is a held attachment (live or tombstoned).
@@ -147,10 +159,11 @@ impl Tree {
             return Err(CrdtError::Serialization(format!("cannot move node {id} under its own descendant {new_parent}")));
         }
 
-        let mut edit = TreeEdit::default();
         // The stored parent's list loses the entry; a parent that is not held
         // has no list here. A stale entry anywhere else is repair's to remove.
-        let old_parent = fields.parent_id.filter(|p| self.docs.contains_key(p));
+        let old_parent = fields.parent_id.filter(|&p| self.is_held(p));
+        self.need([id, new_parent].into_iter().chain(old_parent))?;
+        let mut edit = TreeEdit::default();
         if old_parent == Some(new_parent) {
             // After itself is where it is: after whatever comes before it,
             // since the anchor is looked for once the node has left the list.
@@ -218,8 +231,11 @@ impl Tree {
 
     pub(super) fn tombstone(&mut self, id: NodeId, now: &str, became: &HashMap<NodeId, PimbleUrl>) -> Result<TreeEdit> {
         let fields = self.require_node(id)?;
+        let members = self.collect_subtree(id, &|f| f.deleted_at.is_none());
+        let parent = fields.parent_id.filter(|&p| self.is_held(p));
+        self.need(members.iter().copied().chain(parent))?;
         let mut edit = TreeEdit::default();
-        for member in self.collect_subtree(id, &|f| f.deleted_at.is_none()) {
+        for member in members {
             let (_, update) = self.doc_edit(member, |d, txn| {
                 d.write_deleted(txn, Some(now));
                 if let Some(url) = became.get(&member) {
@@ -229,7 +245,7 @@ impl Tree {
             })?;
             edit.push(member, update);
         }
-        if let Some(parent) = fields.parent_id.filter(|p| self.docs.contains_key(p)) {
+        if let Some(parent) = parent {
             edit.push(parent, self.list_edit(parent, |d, txn| {
                 d.list_remove_all(txn, id);
                 d.note_left(txn, id);
@@ -249,6 +265,7 @@ impl Tree {
         };
         // An attachment has no place in a list: only its tombstone goes.
         if fields.attached_to.is_some() {
+            self.need([id])?;
             let (_, update) = self.doc_edit(id, |d, txn| {
                 d.write_deleted(txn, None);
                 d.stamp_modified(txn, now);
@@ -259,18 +276,21 @@ impl Tree {
             return Ok(edit);
         }
         let parent = fields.parent_id.filter(|&p| self.has_node(p)).unwrap_or(self.root);
-
-        let mut edit = TreeEdit::default();
         // Going under the root instead of a parent that is gone is a move:
         // the old parent's list (a tombstone's, usually) loses the entry, or a
         // later undelete of that parent would show the node in two places.
-        if let Some(old_parent) = fields.parent_id.filter(|&p| p != parent && self.docs.contains_key(&p)) {
+        let old_parent = fields.parent_id.filter(|&p| p != parent && self.is_held(p));
+        let members = self.collect_subtree(id, &|f| f.deleted_at.as_deref() == Some(stamp.as_str()));
+        self.need(members.iter().copied().chain([parent]).chain(old_parent))?;
+
+        let mut edit = TreeEdit::default();
+        if let Some(old_parent) = old_parent {
             edit.push(old_parent, self.list_edit(old_parent, |d, txn| {
                 d.list_remove_all(txn, id);
                 d.note_left(txn, id);
             })?);
         }
-        for member in self.collect_subtree(id, &|f| f.deleted_at.as_deref() == Some(stamp.as_str())) {
+        for member in members {
             let (_, update) = self.doc_edit(member, |d, txn| {
                 d.write_deleted(txn, None);
                 if member == id {

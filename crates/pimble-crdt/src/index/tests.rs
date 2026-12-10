@@ -29,14 +29,14 @@ fn note(tree: &mut Tree, parent: NodeId, title: &str) -> NodeId {
 
 /// A copy of every document of `tree`, as a replica that reconciled once.
 fn replica_of(tree: &Tree) -> Tree {
-    let docs = tree.ids().into_iter().map(|id| (id, tree.doc(id).unwrap().to_doc().unwrap())).collect();
+    let docs = tree.ids().into_iter().map(|id| (id, tree.resident(id).unwrap().to_doc().unwrap())).collect();
     Tree::from_docs(tree.root(), docs)
 }
 
 /// Merge into `tree` what `change` does to a copy of `id`'s document: an
 /// update arriving from another device.
 fn merge(tree: &mut Tree, id: NodeId, change: impl FnOnce(&mut NodeDoc)) -> NodeUpdateEffect {
-    let mut copy = tree.doc(id).unwrap().to_doc().unwrap();
+    let mut copy = tree.resident(id).unwrap().to_doc().unwrap();
     let since = copy.state_vector();
     change(&mut copy);
     let update = copy.diff_since(&since).unwrap();
@@ -209,7 +209,7 @@ fn every_tree_edit_keeps_the_index() {
         tree.apply_update(*id, update).unwrap();
     }
     tree.check_index();
-    tree.doc_mut(a).unwrap().insert_child(0, NodeId::new()).unwrap();
+    tree.resident_mut(a).unwrap().insert_child(0, NodeId::new()).unwrap();
     tree.check_index();
     let loose = NodeId::new();
     let mut loose_doc = NodeDoc::new();
@@ -222,7 +222,7 @@ fn every_tree_edit_keeps_the_index() {
     // Repair, whole and per scope root, of what the `doc_mut` write broke.
     tree.repair(T2).unwrap();
     tree.check_index();
-    tree.doc_mut(a).unwrap().insert_child(0, NodeId::new()).unwrap();
+    tree.resident_mut(a).unwrap().insert_child(0, NodeId::new()).unwrap();
     tree.repair_held(&[shared], T2).unwrap();
     tree.check_index();
 }
@@ -231,7 +231,7 @@ fn every_tree_edit_keeps_the_index() {
 fn doc_mut_refreshes_on_drop() {
     let (mut tree, root) = tree();
     let a = note(&mut tree, root, "Before");
-    tree.doc_mut(a).unwrap().set_title("After", T1).unwrap();
+    tree.resident_mut(a).unwrap().set_title("After", T1).unwrap();
     assert_eq!(tree.live_fields(a).unwrap().title, "After");
     assert_eq!(tree.entry(a).unwrap().fields.as_ref().unwrap().title, "After");
 }
@@ -294,7 +294,7 @@ fn text_tags_come_from_the_index() {
     let (mut tree, root) = tree();
     let a = note(&mut tree, root, "A");
     let stored_keys = |tree: &Tree| {
-        let doc = tree.doc(a).unwrap().to_doc().unwrap();
+        let doc = tree.resident(a).unwrap().to_doc().unwrap();
         let node = doc.ydoc().get_or_insert_map("node");
         let txn = doc.ydoc().transact();
         let mut keys: Vec<String> = node.keys(&txn).map(str::to_string).collect();
@@ -302,14 +302,14 @@ fn text_tags_come_from_the_index() {
         keys
     };
     let keys_before = stored_keys(&tree);
-    let stored_before = tree.doc(a).unwrap().stored_fields().unwrap();
+    let stored_before = tree.resident(a).unwrap().stored_fields().unwrap();
 
     merge(&mut tree, a, |doc| {
         doc.replace_plain_text("an #idea").unwrap();
     });
     assert_eq!(tree.live_fields(a).unwrap().text_tags, vec!["idea".to_string()]);
     assert_eq!(stored_keys(&tree), keys_before, "no `node` root key was written");
-    assert_eq!(tree.doc(a).unwrap().stored_fields().unwrap(), stored_before, "nothing stored changed");
+    assert_eq!(tree.resident(a).unwrap().stored_fields().unwrap(), stored_before, "nothing stored changed");
 }
 
 #[test]

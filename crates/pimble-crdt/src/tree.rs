@@ -34,11 +34,20 @@ use std::collections::{HashMap, HashSet};
 
 use pimble_core::NodeId;
 
-use crate::error::Result;
+use crate::error::{CrdtError, Result};
 use crate::node_doc::{NodeDoc, NodeFields, NodeUpdateEffect};
 use crate::index::{DocMut, Entry, EntryVersion, HeldDoc, StructureIndex};
 
 pub use crate::store_document::{NodeInfo, TreeIssue};
+
+/// What [`Tree::wake`] found.
+#[derive(Debug)]
+pub enum Woke {
+    /// The file is the document the entry was derived from.
+    AsIndexed,
+    /// The file changed while the document rested: the entry it had.
+    Changed { before: Entry },
+}
 
 mod editing;
 mod helpers;
@@ -197,6 +206,13 @@ enum ShareClaim {
 /// (docs/STRUCTURE_INDEX_CONTRACT.md section 3): an entry for every held
 /// document, tombstones and uninitialized documents included, and for
 /// nothing else, kept under the same `&mut Tree` borrow as the documents.
+///
+/// A held document is *resident* (decoded in `docs`) or *at rest* (its entry
+/// alone; its file is the document: docs/DOCS_AT_REST_CONTRACT.md). Every
+/// operation names the documents it needs from the index before it changes
+/// anything and answers [`CrdtError::AtRest`] when one of them is at rest.
+///
+/// [`CrdtError::AtRest`]: crate::CrdtError::AtRest
 pub struct Tree {
     root: NodeId,
     docs: HashMap<NodeId, NodeDoc>,
@@ -231,6 +247,13 @@ struct TreeAnalysis {
     list_rewrites: Vec<(NodeId, Vec<usize>, Vec<NodeId>)>,
 }
 
+impl TreeAnalysis {
+    /// The documents the repair of this analysis writes.
+    fn rewritten(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.parent_rewrites.iter().map(|(id, _, _)| *id).chain(self.list_rewrites.iter().map(|(owner, _, _)| *owner))
+    }
+}
+
 impl Tree {
     /// A new store: a root folder named `name`.
     pub fn new(root: NodeId, name: &str, now: &str) -> Result<Self> {
@@ -249,6 +272,20 @@ impl Tree {
             index.build(id, doc);
         }
         Self { root, docs, index }
+    }
+
+    /// The entries of a store's documents with none of them resident: an
+    /// open that read each file, derived its entry and dropped it
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 7). A new epoch, as
+    /// [`Tree::from_docs`].
+    pub fn from_entries(root: NodeId, entries: impl IntoIterator<Item = (NodeId, Entry)>) -> Self {
+        let mut index = StructureIndex::opened();
+        let as_of = index.as_of();
+        for (id, mut entry) in entries {
+            entry.version = as_of;
+            index.adopt(id, entry);
+        }
+        Self { root, docs: HashMap::new(), index }
     }
 
     /// An empty tree rooted at `root` continuing `from`'s history: documents
@@ -273,45 +310,108 @@ impl Tree {
 
     // ── Documents ────────────────────────────────────────────────────────
 
-    pub fn doc(&self, id: NodeId) -> Option<&HeldDoc> {
+    /// `id`'s document when it is resident: `None` for one at rest as for one
+    /// not held. A reader that needs the document whatever its residency asks
+    /// the store, which can read it from its file.
+    pub fn resident(&self, id: NodeId) -> Option<&HeldDoc> {
         self.docs.get(&id).map(HeldDoc::of)
     }
 
-    /// A held document to write: its entry is refreshed when the guard drops.
-    pub fn doc_mut(&mut self, id: NodeId) -> Option<DocMut<'_>> {
+    /// A resident document to write: its entry is refreshed when the guard drops.
+    pub fn resident_mut(&mut self, id: NodeId) -> Option<DocMut<'_>> {
         let doc = self.docs.get_mut(&id)?;
         Some(DocMut::new(id, doc, &mut self.index))
     }
 
-    /// Hold a document (a peer's, the importer's). Replaces one already held.
+    /// Whether `id` is held and decoded.
+    pub fn is_resident(&self, id: NodeId) -> bool {
+        self.docs.contains_key(&id)
+    }
+
+    /// Whether `id` is held (an entry), resident or at rest.
+    pub fn is_held(&self, id: NodeId) -> bool {
+        self.index.get(id).is_some()
+    }
+
+    /// The resident documents' ids.
+    pub fn resident_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.docs.keys().copied()
+    }
+
+    /// Stop holding `id` decoded and keep its entry: the document is at rest,
+    /// its file being all of it. Only the store calls this, and only for a
+    /// document its file holds exactly (written since its last change).
+    /// `None` when `id` is not resident.
+    pub fn rest(&mut self, id: NodeId) -> Option<NodeDoc> {
+        self.docs.remove(&id)
+    }
+
+    /// Hold `doc`, read from its file, decoded for `id`, which is held at
+    /// rest. [`Woke::AsIndexed`] when the document derives exactly the entry
+    /// held; otherwise the file changed while the document rested (another
+    /// process wrote it): the entry is derived again and the one it replaced
+    /// is answered, for the caller to announce as a folder merge
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 5). An error for an id that is
+    /// resident or not held, leaving the tree as it was.
+    pub fn wake(&mut self, id: NodeId, doc: NodeDoc) -> Result<Woke> {
+        if self.docs.contains_key(&id) {
+            return Err(CrdtError::Serialization(format!("node {id} is already resident")));
+        }
+        let Some(held) = self.index.get(id) else {
+            return Err(CrdtError::KeyNotFound(format!("node {id}")));
+        };
+        let woke = if held.derives_the_same(&Entry::of(&doc, held.version)) {
+            Woke::AsIndexed
+        } else {
+            let before = held.clone();
+            self.index.refresh(id, &doc);
+            Woke::Changed { before }
+        };
+        self.docs.insert(id, doc);
+        Ok(woke)
+    }
+
+    /// Hold a document (a peer's, the importer's). Replaces one already held,
+    /// resident or at rest.
     pub fn insert_doc(&mut self, id: NodeId, doc: NodeDoc) {
         self.index.refresh(id, &doc);
         self.docs.insert(id, doc);
     }
 
-    /// Stop holding a document (a purge). Not a delete: see [`Tree::remove_node`].
+    /// Stop holding a document (a purge): its entry goes, and its document
+    /// when resident. Not a delete: see [`Tree::remove_node`]. Whether it was
+    /// held at all is [`Tree::is_held`] before.
     pub fn take_doc(&mut self, id: NodeId) -> Option<NodeDoc> {
         self.index.remove(id);
         self.docs.remove(&id)
     }
 
-    /// Stop holding a document, handing back its entry with it, so that a
-    /// tree of the same history ([`Tree::hold_taken`]) holds both without
-    /// deriving anything again. Every held document has an entry, so a
-    /// missing one is a broken index: debug builds stop there, and release
-    /// builds derive the entry rather than hand on a tree without it.
-    pub(crate) fn take_held(&mut self, id: NodeId) -> Option<(NodeDoc, Entry)> {
-        let doc = self.docs.remove(&id)?;
+    /// Stop holding a document, handing back its entry with it (and its
+    /// decoded document when resident), so that a tree of the same history
+    /// ([`Tree::hold_taken`]) holds both without deriving anything again.
+    /// Every resident document has an entry, so a missing one is a broken
+    /// index: debug builds stop there, and release builds derive the entry
+    /// rather than hand on a tree without it.
+    pub(crate) fn take_held(&mut self, id: NodeId) -> Option<(Option<NodeDoc>, Entry)> {
+        let doc = self.docs.remove(&id);
         let held = self.index.remove(id);
-        debug_assert!(held.is_some(), "document {id} is held without an index entry");
-        let entry = held.unwrap_or_else(|| Entry::of(&doc, self.index.as_of()));
-        Some((doc, entry))
+        match (doc, held) {
+            (doc, Some(entry)) => Some((doc, entry)),
+            (Some(doc), None) => {
+                debug_assert!(false, "document {id} is held without an index entry");
+                let entry = Entry::of(&doc, self.index.as_of());
+                Some((Some(doc), entry))
+            }
+            (None, None) => None,
+        }
     }
 
     /// Hold what [`Tree::take_held`] took from a tree of the same history.
-    pub(crate) fn hold_taken(&mut self, id: NodeId, doc: NodeDoc, entry: Entry) {
+    pub(crate) fn hold_taken(&mut self, id: NodeId, doc: Option<NodeDoc>, entry: Entry) {
         self.index.adopt(id, entry);
-        self.docs.insert(id, doc);
+        if let Some(doc) = doc {
+            self.docs.insert(id, doc);
+        }
     }
 
     /// Every held document, tombstones included, whose stored `parent_id` is
@@ -326,14 +426,16 @@ impl Tree {
         ids
     }
 
-    /// Every held document's id, tombstoned ones included.
+    /// Every held document's id, tombstoned ones included, resident or at rest.
     pub fn ids(&self) -> Vec<NodeId> {
-        self.docs.keys().copied().collect()
+        self.index.iter().map(|(&id, _)| id).collect()
     }
 
     /// Merge a peer's update into `id`'s document, creating it when unknown,
-    /// and refresh its entry from what the merge changed.
+    /// and refresh its entry from what the merge changed. `AtRest` when `id`
+    /// is held at rest.
     pub fn apply_update(&mut self, id: NodeId, update: &[u8]) -> Result<NodeUpdateEffect> {
+        self.need([id])?;
         let doc = self.docs.entry(id).or_default();
         let merged = doc.apply_update(update);
         match &merged {
@@ -365,21 +467,26 @@ impl Tree {
 
 
     /// Panic unless the index is exactly what building it again would give:
-    /// an entry for every held document and nothing else, each equal to
-    /// [`Entry::of`] its document (every field but `version`, which the
-    /// index stamps). What tests call after every path that changes a
-    /// document, so a path that forgets to refresh an entry fails there.
+    /// an entry for every resident document, each equal to [`Entry::of`] its
+    /// document (every field but `version`, which the index stamps). A
+    /// document at rest has only its entry, which its file is checked against
+    /// when it wakes ([`Tree::wake`]). What tests call after every path that
+    /// changes a document, so a path that forgets to refresh an entry fails
+    /// there.
     #[cfg(any(test, debug_assertions, feature = "index-check"))]
     pub fn check_index(&self) {
-        let held: HashSet<NodeId> = self.docs.keys().copied().collect();
-        let indexed: HashSet<NodeId> = self.index.iter().map(|(id, _)| *id).collect();
-        assert_eq!(held, indexed, "the index holds an entry for every held document and nothing else");
         for (&id, doc) in &self.docs {
-            let entry = self.index.get(id).expect("checked above");
+            let entry = self.index.get(id).unwrap_or_else(|| panic!("resident document {id} has no index entry"));
             let rebuilt = Entry::of(doc, entry.version);
             assert!(entry.derives_the_same(&rebuilt), "the entry of {id} is stale:\n  held:    {entry:?}\n  rebuilt: {rebuilt:?}");
         }
         assert!(self.index.attachments_agree(), "the attachments held by host are what the entries name");
+    }
+
+    /// Whether every held document is resident: what the differential
+    /// oracles over the documents need (`check_analysis`).
+    pub fn all_resident(&self) -> bool {
+        self.docs.len() == self.index.len()
     }
 
     // ── Reading ──────────────────────────────────────────────────────────

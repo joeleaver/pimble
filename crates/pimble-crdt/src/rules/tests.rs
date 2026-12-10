@@ -22,7 +22,7 @@ fn add(tree: &mut Tree, parent: NodeId, title: &str) -> NodeId {
 const T1: &str = "2026-11-02T00:00:01Z";
 
 fn replica_of(tree: &Tree) -> Tree {
-    let docs = tree.ids().into_iter().map(|id| (id, NodeDoc::load(&tree.doc(id).unwrap().save()).unwrap())).collect();
+    let docs = tree.ids().into_iter().map(|id| (id, NodeDoc::load(&tree.resident(id).unwrap().save()).unwrap())).collect();
     Tree::from_docs(tree.root(), docs)
 }
 
@@ -83,12 +83,12 @@ fn derive_changes_from_entries_names_each_kind() {
     // A tombstone arriving whole on a replica that never had the node.
     let mut fresh = Tree::from_docs(root, HashMap::new());
     tree.remove_node(x, T1).unwrap();
-    fresh.apply_update(x, &tree.doc(x).unwrap().save()).unwrap();
+    fresh.apply_update(x, &tree.resident(x).unwrap().save()).unwrap();
     let a = fresh.entry(x).cloned();
     assert_eq!(derive_changes(x, root, None, a.as_ref(), structural()), vec![NodeChange::NodeDeleted { node_id: x, parent_id: q }]);
 
     // The root arriving on an empty replica: no parent to name.
-    fresh.apply_update(root, &tree.doc(root).unwrap().save()).unwrap();
+    fresh.apply_update(root, &tree.resident(root).unwrap().save()).unwrap();
     let a = fresh.entry(root).cloned();
     assert_eq!(derive_changes(root, root, None, a.as_ref(), structural()), vec![NodeChange::TreeStructure { node_ids: vec![root] }]);
 
@@ -101,7 +101,7 @@ fn derive_changes_from_entries_names_each_kind() {
 /// change and types `#idea` in the text, and answer what `derive_changes`
 /// derives from it.
 fn one_update_with_a_hashtag(tree: &mut Tree, root: NodeId, id: NodeId, structural: impl FnOnce(&NodeDoc)) -> Vec<NodeChange> {
-    let mut copy = NodeDoc::load(&tree.doc(id).unwrap().save()).unwrap();
+    let mut copy = NodeDoc::load(&tree.resident(id).unwrap().save()).unwrap();
     let since = copy.state_vector();
     structural(&copy);
     copy.replace_plain_text("an #idea").unwrap();

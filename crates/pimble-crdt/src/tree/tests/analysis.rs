@@ -163,7 +163,7 @@ fn scope_groups_over_the_index_equal_those_over_the_documents() {
     // The member's replica: the share's documents, and a list naming one
     // more that has not arrived.
     let docs: HashMap<NodeId, NodeDoc> =
-        [share, folder, note].into_iter().map(|id| (id, NodeDoc::load(&whole.doc(id).unwrap().save()).unwrap())).collect();
+        [share, folder, note].into_iter().map(|id| (id, NodeDoc::load(&whole.resident(id).unwrap().save()).unwrap())).collect();
     let mut partial = Tree::from_docs(share, docs);
     let groups = partial.scope_groups(&[share]);
     assert_eq!(groups.len(), 1);
@@ -171,7 +171,7 @@ fn scope_groups_over_the_index_equal_those_over_the_documents() {
     assert!(partial.repair_held(&[share], T2).unwrap().is_none(), "nothing to repair");
 
     let on_its_way = id();
-    let folder_copy = partial.doc(folder).unwrap().to_doc().unwrap();
+    let folder_copy = partial.resident(folder).unwrap().to_doc().unwrap();
     let since = folder_copy.state_vector();
     push_raw_child(&folder_copy, &on_its_way.to_string());
     push_raw_child(&folder_copy, &note.to_string());

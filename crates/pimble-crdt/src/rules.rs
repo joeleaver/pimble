@@ -194,12 +194,22 @@ impl Tree {
     /// `Tree::attachment_count` (a deleted host hides them). An error
     /// for an id with no document, a tombstone, or a document whose `node`
     /// root has not arrived yet.
+    ///
+    /// `AtRest` when the document is at rest: [`Tree::node_without_content`]
+    /// and the document read from its file make the same node.
     pub fn node(&self, id: NodeId) -> Result<Node> {
+        let mut node = self.node_without_content(id)?;
+        self.need([id])?;
+        node.content = self.resident(id).map(HeldDoc::save).unwrap_or_default();
+        Ok(node)
+    }
+
+    /// [`Tree::node`] with its content left empty, from the index alone: the
+    /// caller fills it with the whole document, wherever it reads it from.
+    pub fn node_without_content(&self, id: NodeId) -> Result<Node> {
         let fields = self.live_fields(id)?;
         let children = self.get_children(id)?;
-        let content = self.doc(id).map(HeldDoc::save).unwrap_or_default();
         let mut node = fields.into_node(id);
-        node.content = content;
         node.children = children;
         Ok(node)
     }

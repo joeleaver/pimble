@@ -32,6 +32,22 @@ impl Tree {
         Ok(fields.clone())
     }
 
+    /// `Ok` when every one of `ids` that is held is resident; otherwise
+    /// [`CrdtError::AtRest`] naming the ones at rest, each once, in id order.
+    /// Every operation asks this of all the documents it will touch before
+    /// it touches any (docs/DOCS_AT_REST_CONTRACT.md section 3), so a refusal
+    /// changes nothing. An id not held is not named: the operation decides
+    /// what an unheld id means.
+    pub(crate) fn need(&self, ids: impl IntoIterator<Item = NodeId>) -> Result<()> {
+        let mut at_rest: Vec<NodeId> = ids.into_iter().filter(|id| self.index.get(*id).is_some() && !self.docs.contains_key(id)).collect();
+        if at_rest.is_empty() {
+            return Ok(());
+        }
+        at_rest.sort_by_key(|id| id.to_string());
+        at_rest.dedup();
+        Err(CrdtError::AtRest(at_rest))
+    }
+
     /// `start` and its ancestors by stored `parent_id`s: see [`Ancestry`].
     /// Each document once, so the walk is bounded by what is held.
     pub(super) fn ancestry(&self, start: NodeId) -> Ancestry {
@@ -96,7 +112,7 @@ impl Tree {
     /// it does for repair). Bounded, so an unrepaired cycle cannot loop.
     pub(super) fn is_under(&self, id: NodeId, ancestor: NodeId) -> bool {
         let mut cur = id;
-        for _ in 0..=self.docs.len() {
+        for _ in 0..=self.index.len() {
             if cur == ancestor {
                 return true;
             }
@@ -141,6 +157,7 @@ impl Tree {
     /// whatever the transaction answered: every structural write in the tree
     /// goes through here or [`Tree::list_edit`] / [`Tree::node_edit`].
     pub(super) fn doc_edit<T>(&mut self, id: NodeId, f: impl FnOnce(&NodeDoc, &mut yrs::TransactionMut) -> Result<T>) -> Result<(T, Option<Vec<u8>>)> {
+        self.need([id])?;
         let doc = self.docs.get(&id).ok_or_else(|| CrdtError::KeyNotFound(format!("node {id}")))?;
         let edited = doc.edit(f);
         self.index.refresh(id, doc);
@@ -159,6 +176,7 @@ impl Tree {
     /// A metadata edit on a node, in one transaction on its document.
     pub(super) fn node_edit(&mut self, id: NodeId, f: impl FnOnce(&NodeDoc, &mut yrs::TransactionMut) -> Result<()>) -> Result<TreeEdit> {
         self.require_node(id)?;
+        self.need([id])?;
         let doc = &self.docs[&id];
         let edited = doc.edit_node(f);
         self.index.refresh(id, doc);

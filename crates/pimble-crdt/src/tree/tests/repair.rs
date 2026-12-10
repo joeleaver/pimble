@@ -7,7 +7,7 @@ fn repair_fixes_a_self_referential_parent() {
     let (mut a, root) = tree();
     let child = id();
     a.add_node(child, Some(root), Place::Last, "document", "Doc", T1).unwrap();
-    a.doc_mut(child).unwrap().set_parent_id(Some(child), T1).unwrap();
+    a.resident_mut(child).unwrap().set_parent_id(Some(child), T1).unwrap();
 
     let issues = a.validate_tree();
     assert!(
@@ -34,7 +34,7 @@ fn a_node_under_a_document_not_held_is_left_where_it_says_it_is() {
     let (child, folder) = (id(), id());
     a.add_node(child, Some(root), Place::Last, "document", "Doc", T1).unwrap();
     // Someone moved it into a folder whose document is not here (yet).
-    a.doc_mut(child).unwrap().set_parent_id(Some(folder), T1).unwrap();
+    a.resident_mut(child).unwrap().set_parent_id(Some(folder), T1).unwrap();
     assert!(a.validate_tree().is_empty(), "{:?}", a.validate_tree());
     assert!(a.repair(T2).unwrap().is_none(), "nothing known is wrong");
     assert_eq!(a.get_node_info(child).unwrap().parent_id, Some(folder));
@@ -68,7 +68,7 @@ fn a_listed_child_whose_document_is_not_held_stays_listed() {
             lacks_note.apply_update(*doc_id, update).unwrap();
         }
     }
-    assert_eq!(lacks_note.doc(folder).unwrap().children(), vec![note]);
+    assert_eq!(lacks_note.resident(folder).unwrap().children(), vec![note]);
     assert!(lacks_note.validate_tree().is_empty(), "{:?}", lacks_note.validate_tree());
     assert!(lacks_note.repair(T3).unwrap().is_none(), "what is not held is not judged");
     assert!(lacks_note.get_children(folder).unwrap().is_empty(), "and is not shown either");
@@ -103,12 +103,12 @@ fn repair_fixes_a_duplicate_within_one_list() {
     let (mut a, root) = tree();
     let child = id();
     a.add_node(child, Some(root), Place::Last, "document", "Doc", T1).unwrap();
-    a.doc_mut(root).unwrap().insert_child(99, child).unwrap();
+    a.resident_mut(root).unwrap().insert_child(99, child).unwrap();
     assert!(a.validate_tree().iter().any(|i| matches!(i, TreeIssue::DuplicateInList { .. })));
     let repair = a.repair(T2).unwrap().expect("a duplicate entry needs a repair");
     assert_eq!(repair.node_ids(), vec![root]);
     assert!(a.validate_tree().is_empty());
-    assert_eq!(a.doc(root).unwrap().children(), vec![child]);
+    assert_eq!(a.resident(root).unwrap().children(), vec![child]);
 }
 
 #[test]
@@ -118,13 +118,13 @@ fn repair_fixes_a_child_in_the_wrong_list() {
     a.add_node(fa, Some(root), Place::Last, "folder", "A", T1).unwrap();
     a.add_node(fb, Some(root), Place::Last, "folder", "B", T1).unwrap();
     a.add_node(child, Some(fa), Place::Last, "document", "Doc", T1).unwrap();
-    a.doc_mut(fb).unwrap().insert_child(0, child).unwrap();
+    a.resident_mut(fb).unwrap().insert_child(0, child).unwrap();
     assert!(a.validate_tree().iter().any(|i| matches!(i, TreeIssue::WrongList { .. })));
     let repair = a.repair(T2).unwrap().expect("a wrong-list entry needs a repair");
     assert_eq!(repair.node_ids(), vec![fb]);
     assert!(a.validate_tree().is_empty());
     assert_eq!(a.get_children(fa).unwrap(), vec![child]);
-    assert!(a.doc(fb).unwrap().children().is_empty());
+    assert!(a.resident(fb).unwrap().children().is_empty());
 }
 
 #[test]
@@ -132,11 +132,11 @@ fn repair_fixes_the_root_appearing_in_a_list() {
     let (mut a, root) = tree();
     let folder = id();
     a.add_node(folder, Some(root), Place::Last, "folder", "Folder", T1).unwrap();
-    a.doc_mut(folder).unwrap().insert_child(0, root).unwrap();
+    a.resident_mut(folder).unwrap().insert_child(0, root).unwrap();
     assert!(a.validate_tree().iter().any(|i| matches!(i, TreeIssue::RootInList { .. })));
     a.repair(T2).unwrap().expect("root-in-list needs a repair");
     assert!(a.validate_tree().is_empty());
-    assert!(a.doc(folder).unwrap().children().is_empty());
+    assert!(a.resident(folder).unwrap().children().is_empty());
 }
 
 #[test]
@@ -145,8 +145,8 @@ fn repair_fixes_a_two_node_cycle() {
     let (fa, fb) = (id(), id());
     a.add_node(fa, Some(root), Place::Last, "folder", "A", T1).unwrap();
     a.add_node(fb, Some(root), Place::Last, "folder", "B", T1).unwrap();
-    a.doc_mut(fa).unwrap().set_parent_id(Some(fb), T1).unwrap();
-    a.doc_mut(fb).unwrap().set_parent_id(Some(fa), T1).unwrap();
+    a.resident_mut(fa).unwrap().set_parent_id(Some(fb), T1).unwrap();
+    a.resident_mut(fb).unwrap().set_parent_id(Some(fa), T1).unwrap();
     let issues = a.validate_tree();
     assert!(issues.iter().any(|i| matches!(i, TreeIssue::Cycle { .. })), "expected a Cycle issue, got {issues:?}");
 
@@ -172,15 +172,15 @@ fn repair_removes_entries_naming_tombstones_and_leaves_documents_that_are_not_no
     let (folder, dead, content_only) = (id(), id(), id());
     a.add_node(folder, Some(root), Place::Last, "folder", "F", T1).unwrap();
     a.add_node(dead, Some(folder), Place::Last, "document", "dead", T1).unwrap();
-    a.doc_mut(dead).unwrap().set_deleted(Some(T2)).unwrap(); // a tombstone still listed by its parent
+    a.resident_mut(dead).unwrap().set_deleted(Some(T2)).unwrap(); // a tombstone still listed by its parent
     a.apply_update(content_only, &NodeDoc::from_plain_text("c").unwrap().save()).unwrap();
-    a.doc_mut(folder).unwrap().insert_child(99, content_only).unwrap();
+    a.resident_mut(folder).unwrap().insert_child(99, content_only).unwrap();
     // A tombstone whose list names a live node: the list is left alone, the
     // node is an orphan (its parent is not a node) and goes under the root.
     let orphan = id();
     a.add_node(orphan, Some(folder), Place::Last, "document", "orphan", T1).unwrap();
-    a.doc_mut(orphan).unwrap().set_parent_id(Some(dead), T1).unwrap();
-    a.doc_mut(dead).unwrap().insert_child(0, orphan).unwrap();
+    a.resident_mut(orphan).unwrap().set_parent_id(Some(dead), T1).unwrap();
+    a.resident_mut(dead).unwrap().insert_child(0, orphan).unwrap();
 
     let issues = a.validate_tree();
     assert!(issues.iter().any(|i| matches!(i, TreeIssue::MissingChild { child_id, .. } if *child_id == dead)), "{issues:?}");
@@ -191,11 +191,11 @@ fn repair_removes_entries_naming_tombstones_and_leaves_documents_that_are_not_no
     assert_eq!(ids_of(&repair), HashSet::from([folder, orphan, root]));
     assert!(a.validate_tree().is_empty());
     assert!(a.repair(T3).unwrap().is_none());
-    assert_eq!(a.doc(folder).unwrap().children(), vec![content_only], "the tombstone left the list; the document that is no node yet stayed");
+    assert_eq!(a.resident(folder).unwrap().children(), vec![content_only], "the tombstone left the list; the document that is no node yet stayed");
     assert!(a.get_children(folder).unwrap().is_empty(), "and is not shown");
     assert_eq!(a.get_node_info(orphan).unwrap().parent_id, Some(root));
     assert_eq!(a.get_children(root).unwrap(), vec![folder, orphan]);
-    assert_eq!(a.doc(dead).unwrap().children(), vec![orphan], "a tombstone's list is not touched");
+    assert_eq!(a.resident(dead).unwrap().children(), vec![orphan], "a tombstone's list is not touched");
     assert!(!a.has_node(dead) && !a.has_node(content_only));
 }
 

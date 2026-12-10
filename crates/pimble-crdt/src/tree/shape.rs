@@ -35,11 +35,15 @@ impl Tree {
     /// exists (docs/NODE_DOCUMENT_CONTRACT.md section 2), so `now` is unused.
     pub fn repair(&mut self, _now: &str) -> Result<Option<TreeEdit>> {
         #[cfg(any(test, feature = "index-check"))]
-        self.check_analysis();
+        if self.all_resident() {
+            self.check_analysis();
+        }
         let analysis = self.analyze();
         if analysis.parent_rewrites.is_empty() && analysis.list_rewrites.is_empty() {
             return Ok(None);
         }
+        // The analysis read entries; the rewrite needs the documents it writes.
+        self.need(analysis.rewritten())?;
         // One transaction per document, whatever it needs: its `parent_id`,
         // its list, or both. Ordered by id so two replicas produce the same
         // edit in the same order.
@@ -73,6 +77,12 @@ impl Tree {
             edit.push(id, update);
         }
         Ok((!edit.is_empty()).then_some(edit))
+    }
+
+    /// The documents a repair would write now: what it needs resident
+    /// (docs/DOCS_AT_REST_CONTRACT.md section 3).
+    pub(super) fn repair_needs(&self) -> Vec<NodeId> {
+        self.analyze().rewritten().collect()
     }
 
     /// Read-only pass computing effective parents (after cycle resolution),

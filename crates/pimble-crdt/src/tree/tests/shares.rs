@@ -83,9 +83,9 @@ fn a_parent_not_held_ends_the_walk() {
     share(&mut full, r2);
 
     let held = [r1, in_r1, r2, sub, in_r2];
-    let docs = held.iter().map(|&n| (n, NodeDoc::load(&full.doc(n).unwrap().save()).unwrap())).collect();
+    let docs = held.iter().map(|&n| (n, NodeDoc::load(&full.resident(n).unwrap().save()).unwrap())).collect();
     let member = Tree::from_docs(r1, docs);
-    assert!(member.doc(root).is_none());
+    assert!(member.resident(root).is_none());
     assert_eq!(member.shares(in_r2), vec![r2], "the walk ends where the store's root would be");
     assert_eq!(member.shares(in_r1), vec![r1]);
     assert!(member.leaves_a_share(in_r1, sub), "from one share into the other");

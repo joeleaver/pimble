@@ -22,7 +22,7 @@ fn tree_with(markdown: &str) -> (Tree, NodeId) {
     let mut tree = Tree::new(root, "Store", T0).unwrap();
     let id = NodeId::new();
     tree.add_node(id, Some(root), Place::Last, "document", "Note", T0).unwrap();
-    tree.doc_mut(id).unwrap().replace_content_markdown(markdown).unwrap();
+    tree.resident_mut(id).unwrap().replace_content_markdown(markdown).unwrap();
     (tree, id)
 }
 
@@ -50,7 +50,7 @@ fn a_tag_condition_finds_a_hashtag_in_the_text() {
     let (mut tree, id) = tree_with("Still #waiting on the plumber.");
     assert!(tagged.matches(tree.entry(id).unwrap(), no_doc));
     assert!(!untagged.matches(tree.entry(id).unwrap(), no_doc));
-    tree.doc_mut(id).unwrap().replace_content_markdown("Done, `#waiting` no more.").unwrap();
+    tree.resident_mut(id).unwrap().replace_content_markdown("Done, `#waiting` no more.").unwrap();
     assert!(!tagged.matches(tree.entry(id).unwrap(), no_doc));
     assert!(untagged.matches(tree.entry(id).unwrap(), no_doc));
 
@@ -69,7 +69,7 @@ fn the_document_is_read_only_after_the_entry_passes() {
     let reads = Cell::new(0);
     let doc = || {
         reads.set(reads.get() + 1);
-        tree.doc(id)
+        tree.resident(id)
     };
 
     let text_and_tag = |tag: &str| Matcher::of(&query(vec![Condition::Text { text: "plumber".into() }, Condition::Tag { tag: tag.into() }]), today()).unwrap();
@@ -113,8 +113,8 @@ fn the_walk_finds_ranks_and_limits() {
     let skipped = add(root, "Skipped");
     let matcher = Matcher::of(&query(vec![Condition::Tag { tag: "x".into() }]), today()).unwrap();
 
-    let mut hits = find_in_tree(&tree, store, &[root, root], &matcher, &Order::Title, &|id| id != hidden, &|id| id == skipped);
-    hits.extend(find_in_tree(&tree, store, &[b], &matcher, &Order::Title, &|_| true, &|_| false));
+    let mut hits = find_in_tree(&tree, store, &[root, root], &matcher, &Order::Title, &|id| id != hidden, &|id| id == skipped, &mut Vec::new());
+    hits.extend(find_in_tree(&tree, store, &[b], &matcher, &Order::Title, &|_| true, &|_| false, &mut Vec::new()));
     rank(&mut hits, false, 50);
     assert_eq!(hits.iter().map(|h| h.node).collect::<Vec<_>>(), vec![a, b], "each once, by title; the hidden subtree and the skipped node left out");
     let _ = under_hidden;
