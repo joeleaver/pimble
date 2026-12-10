@@ -88,10 +88,11 @@ pub(super) fn plan_keep(held: &[Held], shown: &Shown, now: f64) -> Vec<Keep> {
     spares.sort_by(|a, b| b.used.total_cmp(&a.used));
     let mut total = 0usize;
     for h in spares {
-        total += h.bytes;
-        if total > SPARE_BUDGET && now - h.used >= PICTURE_IDLE_MS {
+        if total + h.bytes > SPARE_BUDGET && now - h.used >= PICTURE_IDLE_MS {
             out.retain(|k| !matches!(k, Keep::Reduce(src, _) if *src == h.src));
             out.push(Keep::Drop(h.src));
+        } else {
+            total += h.bytes;
         }
     }
     out
@@ -279,6 +280,11 @@ mod tests {
         let pics = [held("a", 1, big, 5_000.0, 5_000.0), held("b", 1, big * 8, 1_000.0, 1_000.0)];
         let mut s = shown(&[], &["a", "b"]);
         s.spares.insert("b".into(), 1);
+        assert_eq!(plan_keep(&pics, &s, 60_000.0), vec![Keep::Drop("b".into())]);
+
+        // What goes is not counted: a smaller one drawn longer ago still fits.
+        let pics = [held("a", 1, big / 2, 5_000.0, 5_000.0), held("b", 1, big, 3_000.0, 3_000.0), held("c", 1, 8, 1_000.0, 1_000.0)];
+        let s = shown(&[], &["a", "b", "c"]);
         assert_eq!(plan_keep(&pics, &s, 60_000.0), vec![Keep::Drop("b".into())]);
     }
 
