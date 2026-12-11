@@ -186,9 +186,9 @@ dependencies = [
 
 [[package]]
 name = "arc-swap"
-version = "1.8.0"
+version = "1.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51d03449bb8ca2cc2ef70869af31463d1ae5ccc8fa3e334b307203fbf815207e"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
 dependencies = [
  "rustversion",
 ]
@@ -1616,9 +1616,9 @@ dependencies = [
 
 [[package]]
 name = "dashmap"
-version = "6.1.0"
+version = "6.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5041cc499144891f3790297212f32a74fb938e5136a14943f338ef9e0ae276cf"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
 dependencies = [
  "cfg-if",
  "crossbeam-utils",
@@ -6889,7 +6889,7 @@ dependencies = [
 [[package]]
 name = "rinch"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -6949,7 +6949,7 @@ dependencies = [
 [[package]]
 name = "rinch-android"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "android-activity",
  "base64 0.22.1",
@@ -6962,7 +6962,7 @@ dependencies = [
 [[package]]
 name = "rinch-clipboard"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "arboard",
  "js-sys",
@@ -6975,7 +6975,7 @@ dependencies = [
 [[package]]
 name = "rinch-components"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-core",
  "rinch-macros",
@@ -6987,7 +6987,7 @@ dependencies = [
 [[package]]
 name = "rinch-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "ctor",
  "thiserror 1.0.69",
@@ -6998,7 +6998,7 @@ dependencies = [
 [[package]]
 name = "rinch-debug"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -7010,7 +7010,7 @@ dependencies = [
 [[package]]
 name = "rinch-dom"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "app_units",
  "atomic_refcell",
@@ -7056,7 +7056,7 @@ dependencies = [
 [[package]]
 name = "rinch-editable"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-words",
 ]
@@ -7064,7 +7064,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-collab"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-editor-core",
  "thiserror 1.0.69",
@@ -7074,7 +7074,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -7086,7 +7086,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-view"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-core",
  "rinch-editor-collab",
@@ -7097,7 +7097,7 @@ dependencies = [
 [[package]]
 name = "rinch-macros"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7107,7 +7107,7 @@ dependencies = [
 [[package]]
 name = "rinch-platform"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "peniko",
  "vello",
@@ -7117,7 +7117,7 @@ dependencies = [
 [[package]]
 name = "rinch-renderer"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-core",
  "thiserror 1.0.69",
@@ -7129,7 +7129,7 @@ dependencies = [
 [[package]]
 name = "rinch-spell"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "dispatch2",
  "icu_normalizer",
@@ -7145,7 +7145,7 @@ dependencies = [
 [[package]]
 name = "rinch-tabler-icons"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "heck 0.5.0",
  "rinch-core",
@@ -7157,12 +7157,12 @@ dependencies = [
 [[package]]
 name = "rinch-theme"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 
 [[package]]
 name = "rinch-web"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "js-sys",
  "rinch",
@@ -7178,7 +7178,7 @@ dependencies = [
 [[package]]
 name = "rinch-words"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "icu_segmenter",
  "regex",
@@ -9265,7 +9265,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vello"
 version = "0.11.0"
-source = "git+https://github.com/joeleaver/vello-fork?rev=0484a19a4ee17ff3ae248b93cce9a49cdfe54493#0484a19a4ee17ff3ae248b93cce9a49cdfe54493"
+source = "git+https://github.com/joeleaver/vello-fork?rev=632339dd12ef1500682e8a9aed613800bb4bd8da#632339dd12ef1500682e8a9aed613800bb4bd8da"
 dependencies = [
  "bytemuck",
  "futures-intrusive",
@@ -9285,7 +9285,7 @@ dependencies = [
 [[package]]
 name = "vello_encoding"
 version = "0.11.0"
-source = "git+https://github.com/joeleaver/vello-fork?rev=0484a19a4ee17ff3ae248b93cce9a49cdfe54493#0484a19a4ee17ff3ae248b93cce9a49cdfe54493"
+source = "git+https://github.com/joeleaver/vello-fork?rev=632339dd12ef1500682e8a9aed613800bb4bd8da#632339dd12ef1500682e8a9aed613800bb4bd8da"
 dependencies = [
  "bytemuck",
  "guillotiere",
@@ -9297,7 +9297,7 @@ dependencies = [
 [[package]]
 name = "vello_shaders"
 version = "0.11.0"
-source = "git+https://github.com/joeleaver/vello-fork?rev=0484a19a4ee17ff3ae248b93cce9a49cdfe54493#0484a19a4ee17ff3ae248b93cce9a49cdfe54493"
+source = "git+https://github.com/joeleaver/vello-fork?rev=632339dd12ef1500682e8a9aed613800bb4bd8da#632339dd12ef1500682e8a9aed613800bb4bd8da"
 dependencies = [
  "bytemuck",
  "log",
@@ -10661,7 +10661,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "cfg_aliases",
@@ -10687,7 +10687,7 @@ dependencies = [
 [[package]]
 name = "winit-android"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "android-activity",
  "bitflags 2.10.0",
@@ -10702,7 +10702,7 @@ dependencies = [
 [[package]]
 name = "winit-appkit"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "block2 0.6.2",
@@ -10724,7 +10724,7 @@ dependencies = [
 [[package]]
 name = "winit-common"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "block2 0.6.2",
  "dpi",
@@ -10742,7 +10742,7 @@ dependencies = [
 [[package]]
 name = "winit-core"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "cursor-icon",
@@ -10756,7 +10756,7 @@ dependencies = [
 [[package]]
 name = "winit-orbital"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "dpi",
@@ -10772,7 +10772,7 @@ dependencies = [
 [[package]]
 name = "winit-uikit"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "block2 0.6.2",
@@ -10792,7 +10792,7 @@ dependencies = [
 [[package]]
 name = "winit-wayland"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "calloop",
@@ -10819,7 +10819,7 @@ dependencies = [
 [[package]]
 name = "winit-web"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "atomic-waker",
  "bitflags 2.10.0",
@@ -10841,7 +10841,7 @@ dependencies = [
 [[package]]
 name = "winit-win32"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "cursor-icon",
@@ -10859,7 +10859,7 @@ dependencies = [
 [[package]]
 name = "winit-x11"
 version = "0.31.0-beta.4"
-source = "git+https://github.com/joeleaver/winit-fork?rev=debcf476b05eb00181f8dc23219fdf7d3c96ed53#debcf476b05eb00181f8dc23219fdf7d3c96ed53"
+source = "git+https://github.com/joeleaver/winit-fork?rev=f18ecc97926cd1b9280391b4dd74b8bca08cceb8#f18ecc97926cd1b9280391b4dd74b8bca08cceb8"
 dependencies = [
  "bitflags 2.10.0",
  "bytemuck",
@@ -11145,9 +11145,9 @@ dependencies = [
 
 [[package]]
 name = "yrs"
-version = "0.27.4"
+version = "0.28.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3987db9bdbe6f0f49c58ec3d0daf4750a70b40019c190f6c6708abfcdfe6bea0"
+checksum = "66d201de14c6b37b866118d07877abb471f07959c2c6a5cfb0f94235944804d3"
 dependencies = [
  "arc-swap",
  "async-lock",

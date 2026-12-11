@@ -44,7 +44,7 @@ use pimble_core::{NodeId, StoreId};
 use pimble_crdt::{order, NodeDoc};
 use yrs::types::{Event, PathSegment};
 use yrs::undo::UndoManager;
-use yrs::{Any, DeepObservable, Doc, Map, MapPrelim, MapRef, OffsetKind, Origin, Out, ReadTxn, StateVector, Transact, TransactionMut};
+use yrs::{Any, Doc, Map, MapPrelim, MapRef, OffsetKind, Origin, Out, ReadTxn, StateVector, Transact, TransactionMut};
 
 use crate::model::*;
 
@@ -293,7 +293,7 @@ impl Sheets {
     pub fn watch(&self) -> SheetsWatch {
         let changes = Arc::new(Mutex::new(Changes::default()));
         let sink = changes.clone();
-        let subscription = self.root.observe_deep(move |txn, events| {
+        let watch = pimble_crdt::RootWatch::observe(&self.doc, &self.root, move |txn, events| {
             let mut c = sink.lock().unwrap();
             for event in events.iter() {
                 let path = event.path();
@@ -315,7 +315,7 @@ impl Sheets {
                 }
             }
         });
-        SheetsWatch { changes, _subscription: subscription }
+        SheetsWatch { changes, _watch: watch }
     }
 
     /// A per-person undo manager over the tables: it tracks only transactions
@@ -369,7 +369,7 @@ impl Changes {
 /// ends the subscription.
 pub struct SheetsWatch {
     changes: Arc<Mutex<Changes>>,
-    _subscription: yrs::Subscription,
+    _watch: pimble_crdt::RootWatch,
 }
 
 impl SheetsWatch {
@@ -399,7 +399,7 @@ impl<'a, 'doc> SheetsTxn<'a, 'doc> {
         let keys = self.table_order_keys(None, &placement, 1)?;
         let id = new_id();
         let table: MapRef = self.location.root.insert(self.txn, table_key(&id), MapPrelim::default());
-        table.insert(self.txn, V, Any::BigInt(VERSION));
+        table.insert(self.txn, V, Any::from(VERSION));
         table.insert(self.txn, NAME, name);
         table.insert(self.txn, ORDER, keys[0].clone());
         table.insert(self.txn, COLUMNS, MapPrelim::default());
@@ -418,7 +418,7 @@ impl<'a, 'doc> SheetsTxn<'a, 'doc> {
         let name = self.check_table_name(&table.name, None)?;
         let keys = self.table_order_keys(None, &Placement::Last, 1)?;
         let t: MapRef = self.location.root.insert(self.txn, table_key(&table.id), MapPrelim::default());
-        t.insert(self.txn, V, Any::BigInt(VERSION));
+        t.insert(self.txn, V, Any::from(VERSION));
         t.insert(self.txn, NAME, name);
         t.insert(self.txn, ORDER, keys[0].clone());
         if let Some(source) = &table.source {
@@ -1044,7 +1044,7 @@ fn tagged(key: &str, value: Any) -> Any {
 
 fn stored_to_any(v: &Stored) -> Any {
     match v {
-        Stored::Number(n) => Any::Number(*n),
+        Stored::Number(n) => Any::from(*n),
         Stored::Text(s) => Any::String(s.as_str().into()),
         Stored::Date(d) => tagged(DATE, Any::String(d.as_str().into())),
         Stored::Row(id) => tagged(ROW, Any::String(id.as_str().into())),
@@ -1056,8 +1056,7 @@ fn stored_to_any(v: &Stored) -> Any {
 /// A cell, when it is shaped like one.
 fn any_to_stored(a: &Any) -> Option<Stored> {
     match a {
-        Any::Number(n) => Some(Stored::Number(*n)),
-        Any::BigInt(n) => Some(Stored::Number(*n as f64)),
+        Any::Number(n) => Some(Stored::Number(pimble_crdt::number_f64(*n))),
         Any::String(s) => Some(Stored::Text(s.to_string())),
         Any::Map(m) => {
             if let Some(Any::String(s)) = m.get(DATE) {
@@ -1100,11 +1099,7 @@ fn get_width<T: ReadTxn>(txn: &T, map: &MapRef, key: &str) -> Option<f64> {
 }
 
 fn width_of(v: &Out) -> Option<f64> {
-    let w = match v {
-        Out::Any(Any::Number(n)) => *n,
-        Out::Any(Any::BigInt(n)) => *n as f64,
-        _ => return None,
-    };
+    let w = pimble_crdt::out_f64(Some(v))?;
     (w.is_finite() && w > 0.0).then(|| clamp_width(w))
 }
 

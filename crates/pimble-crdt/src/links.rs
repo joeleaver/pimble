@@ -190,9 +190,13 @@ pub(crate) fn anchor_at(doc: &Doc, content: &ArrayRef, spot: Spot) -> Option<Anc
     let offset = spot.offset.min(string.chars().count());
     let index = utf16_of(&string, offset);
     // Stick to the character after the spot; at the end of the text, to the
-    // one before it (and to the text itself when it is empty).
+    // one before it (and to the text itself when it is empty). At the end,
+    // yrs 0.28 answers `After` with an index on the text itself (no id),
+    // where 0.27 answered none: that one would follow the text's end, not
+    // the spot, so it is passed over for the character before.
     let sticky = text
         .sticky_index(&txn, index, Assoc::After)
+        .filter(|s| s.id().is_some())
         .or_else(|| text.sticky_index(&txn, index, Assoc::Before))
         .map(|s| s.encode_v1());
     let after: String = string.chars().skip(offset).collect();

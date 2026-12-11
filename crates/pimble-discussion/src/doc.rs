@@ -163,7 +163,7 @@ pub fn new_content(anchor: Option<&Anchor>) -> Vec<u8> {
     let d = Discussion::standalone();
     let mut txn = d.doc.transact_mut();
     let map: MapRef = d.root.insert(&mut txn, ROOT_KEY, MapPrelim::default());
-    map.insert(&mut txn, V, Any::BigInt(VERSION));
+    map.insert(&mut txn, V, Any::from(VERSION));
     map.insert(&mut txn, MESSAGES, MapPrelim::default());
     if let Some(anchor) = anchor {
         write_anchor(&mut txn, &map, anchor);
@@ -196,11 +196,7 @@ fn string_of(out: Option<Out>) -> Option<String> {
 }
 
 fn number_of(out: Option<Out>) -> Option<f64> {
-    match out {
-        Some(Out::Any(Any::Number(n))) => Some(n),
-        Some(Out::Any(Any::BigInt(n))) => Some(n as f64),
-        _ => None,
-    }
+    pimble_crdt::out_f64(out.as_ref())
 }
 
 /// Where a node's discussion lives in a yrs document, and the origin its

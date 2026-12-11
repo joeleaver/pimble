@@ -2007,7 +2007,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "rinch"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "js-sys",
  "log",
@@ -2027,7 +2027,7 @@ dependencies = [
 [[package]]
 name = "rinch-components"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-core",
  "rinch-macros",
@@ -2039,7 +2039,7 @@ dependencies = [
 [[package]]
 name = "rinch-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "ctor",
  "thiserror 1.0.69",
@@ -2050,7 +2050,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-collab"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "rinch-editor-core",
  "thiserror 1.0.69",
@@ -2060,7 +2060,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -2072,7 +2072,7 @@ dependencies = [
 [[package]]
 name = "rinch-macros"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2082,7 +2082,7 @@ dependencies = [
 [[package]]
 name = "rinch-platform"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "web-time",
 ]
@@ -2090,7 +2090,7 @@ dependencies = [
 [[package]]
 name = "rinch-spell"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "dispatch2",
  "icu_normalizer",
@@ -2106,7 +2106,7 @@ dependencies = [
 [[package]]
 name = "rinch-tabler-icons"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "heck",
  "rinch-core",
@@ -2118,12 +2118,12 @@ dependencies = [
 [[package]]
 name = "rinch-theme"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 
 [[package]]
 name = "rinch-words"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#d6bf4fcc5787cf432baae68404e82d078ca77109"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
 dependencies = [
  "regex",
  "unicode-segmentation",
@@ -3424,9 +3424,9 @@ dependencies = [
 
 [[package]]
 name = "yrs"
-version = "0.27.4"
+version = "0.28.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3987db9bdbe6f0f49c58ec3d0daf4750a70b40019c190f6c6708abfcdfe6bea0"
+checksum = "66d201de14c6b37b866118d07877abb471f07959c2c6a5cfb0f94235944804d3"
 dependencies = [
  "arc-swap",
  "async-lock",

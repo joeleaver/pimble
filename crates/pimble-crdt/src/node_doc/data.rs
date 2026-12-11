@@ -3,7 +3,7 @@
 
 
 use pimble_core::IndexUnit;
-use yrs::{Any, Array, Doc, GetString, In, Map, MapRef, Out, ReadTxn, TextPrelim, Transact};
+use yrs::{Any, Array, Doc, GetString, In, Map, MapRef, Number, Out, ReadTxn, TextPrelim, Transact};
 
 use crate::error::{CrdtError, Result};
 
@@ -167,8 +167,8 @@ pub(super) fn json_to_in(value: &serde_json::Value) -> In {
         Value::Null => In::Any(Any::Null),
         Value::Bool(b) => In::Any(Any::Bool(*b)),
         Value::Number(n) => In::Any(match (n.as_i64(), n.as_f64()) {
-            (Some(i), _) => Any::BigInt(i),
-            (None, Some(f)) => Any::Number(f),
+            (Some(i), _) => Any::Number(Number::Int(i)),
+            (None, Some(f)) => Any::Number(Number::Float(f)),
             (None, None) => Any::Null,
         }),
         Value::String(s) => In::from(TextPrelim::new(s.clone())),
@@ -211,8 +211,8 @@ fn any_to_json(any: &Any) -> serde_json::Value {
     match any {
         Any::Null | Any::Undefined => Value::Null,
         Any::Bool(b) => Value::Bool(*b),
-        Any::Number(f) => number_to_json(*f),
-        Any::BigInt(i) => Value::from(*i),
+        Any::Number(Number::Int(i)) => Value::from(*i),
+        Any::Number(Number::Float(f)) => number_to_json(*f),
         Any::String(s) => Value::String(s.to_string()),
         Any::Buffer(bytes) => Value::Array(bytes.iter().map(|b| Value::from(*b)).collect()),
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
@@ -220,49 +220,49 @@ fn any_to_json(any: &Any) -> serde_json::Value {
     }
 }
 
-/// The largest integer a double holds exactly together with its neighbours
-/// (JavaScript's `Number.MAX_SAFE_INTEGER`, lib0's limit for its integer tag).
-const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+/// 2^63: the first double past `i64::MAX` (and `-2^63` is `i64::MIN`).
+const TWO_TO_THE_63: f64 = 9_223_372_036_854_775_808.0;
 
-/// A stored double as JSON: a whole number within ±[`MAX_SAFE_INTEGER`] is an
-/// integer, anything else a float (NaN and the infinities, which JSON cannot
-/// hold, are null).
+/// A stored double as JSON: a whole number an `i64` holds is that integer,
+/// anything else a float (NaN and the infinities, which JSON cannot hold,
+/// are null).
 ///
-/// yrs writes every whole double in that range with lib0's integer tag, and a
-/// peer on yrs 0.28 or later writes its integers with it too (`Number::Int`,
-/// where this version writes `BigInt`). yrs 0.27 decodes that tag as
-/// `Any::Number`, so without this a plugin's integer written on a newer
-/// device would read here as `3.0`, and the plugin's integer fields would
-/// refuse it.
+/// A whole double is never written for an integer by this version, but it
+/// is read back for one. yrs 0.28 writes a `Number::Int` past the 32-bit
+/// range as a double whenever a double holds it exactly (lib0's float tags),
+/// so `5_000_000_000` saved and loaded again is `Number::Float`; and a
+/// document written by yrs 0.27 holds every whole number as a double.
+/// Without this a plugin's integer would read back as `5000000000.0` once
+/// saved, or as `3.0` when an older device wrote it, and the plugin's
+/// integer fields would refuse it. A whole double is exactly one integer, so
+/// reading it as that integer takes nothing for something else.
 fn number_to_json(f: f64) -> serde_json::Value {
     use serde_json::Value;
-    if whole_and_safe(f) {
-        Value::from(f as i64)
-    } else {
-        serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+    match whole_integer(f) {
+        Some(i) => Value::from(i),
+        None => serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null),
     }
 }
 
-/// Whether `f` is a whole number within ±[`MAX_SAFE_INTEGER`].
-fn whole_and_safe(f: f64) -> bool {
-    f.fract() == 0.0 && f.abs() <= MAX_SAFE_INTEGER
+/// The integer `f` is, when it is a whole number an `i64` holds.
+fn whole_integer(f: f64) -> Option<i64> {
+    (f.fract() == 0.0 && (-TWO_TO_THE_63..TWO_TO_THE_63).contains(&f)).then_some(f as i64)
 }
 
 /// Whether `stored` (read back from the document) already says `wanted`.
-/// Numbers compare by value: a whole float is stored as a double and reads
-/// back as an integer ([`number_to_json`]), and `2.0` set over `2` writes
-/// nothing. Two integers compare exactly, so integers beyond what a double
-/// holds are never taken for each other.
+/// Numbers compare by value: a whole float reads back as an integer
+/// ([`number_to_json`]), and `2.0` set over `2` writes nothing. Two integers
+/// compare exactly, so integers beyond what a double holds are never taken
+/// for each other.
 fn same_json(stored: &serde_json::Value, wanted: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (stored, wanted) {
         (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
             (Some(x), Some(y)) if a.is_f64() && b.is_f64() => x == y,
             // A float and an integer: the same only when the float is a whole
-            // number a double holds exactly, which is what reads back as that
-            // integer. Past that every double stands for several integers.
-            (Some(f), _) if a.is_f64() => whole_and_safe(f) && b.as_i64() == Some(f as i64),
-            (_, Some(f)) if b.is_f64() => whole_and_safe(f) && a.as_i64() == Some(f as i64),
+            // number, exactly that integer (what it reads back as).
+            (Some(f), _) if a.is_f64() => whole_integer(f).is_some_and(|i| b.as_i64() == Some(i)),
+            (_, Some(f)) if b.is_f64() => whole_integer(f).is_some_and(|i| a.as_i64() == Some(i)),
             _ => a == b,
         },
         (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b)),

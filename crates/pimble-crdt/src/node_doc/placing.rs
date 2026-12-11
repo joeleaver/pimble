@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use yrs::block::{ItemContent, BLOCK_GC_REF_NUMBER, BLOCK_SKIP_REF_NUMBER, HAS_ORIGIN, HAS_PARENT_SUB, HAS_RIGHT_ORIGIN};
 use yrs::encoding::read::{Cursor, Read};
 use yrs::updates::decoder::{Decoder, DecoderV1};
-use yrs::{Assoc, BranchID, ClientID, OffsetKind, ReadTxn, StickyIndex, Transact, ID};
+use yrs::{Assoc, BranchID, ClientID, ReadTxn, StickyIndex, Transact, ID};
 
 use super::{NodeDoc, ROOT_CHILDREN, ROOT_NODE};
 use crate::error::{CrdtError, Result};
@@ -103,7 +103,7 @@ fn inserted_structs(update: &[u8]) -> Result<HashMap<ClientID, Vec<Inserted>>> {
                     } else {
                         Parent::Beside(origin, right)
                     };
-                    let len = ItemContent::decode(&mut decoder, info).map_err(yrs_error)?.len(OffsetKind::Utf16);
+                    let len = ItemContent::decode(&mut decoder, info).map_err(yrs_error)?.len_utf16();
                     if len > 0 {
                         list.push(Inserted { clock, len, parent });
                         clock += len;
