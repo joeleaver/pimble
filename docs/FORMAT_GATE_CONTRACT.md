@@ -1,14 +1,13 @@
 # Format gate contract: upgrading without breaking a shared store
 
-Status: **proposed 2026-12-10, not built.** Joe asked for it: "What's a non-destructive way
-to upgrade? For at least some of the time multiple people might be sharing the same store
-on different versions? It's ok if older versions reject and force an upgrade." The
-decisions this needs from him are listed at the end; nothing else here has been reviewed.
+Status: **decided 2026-12-11, being built.** Joe asked for it: "What's a non-destructive
+way to upgrade? For at least some of the time multiple people might be sharing the same
+store on different versions? It's ok if older versions reject and force an upgrade." His
+answers to its decisions are at the end.
 
 ## Why
 
-Pimble is moving to yrs 0.28 (joeleaver/rinch#3293, kept as a draft until this is
-settled). yrs 0.28 writes integers with lib0's integer tag; yrs 0.27 reads that tag as a
+Pimble is moving to yrs 0.28 (rinch moved in joeleaver/rinch#3293). yrs 0.28 writes integers with lib0's integer tag; yrs 0.27 reads that tag as a
 float. Measured across the two versions side by side (the note
 `yrs-0.28-mixed-versions.md` in the master session's notes folder, 2026-12-10):
 
@@ -58,7 +57,7 @@ Per connection:
 | App to its local server (`backend.rs`, `local.rs`) | yes | yes | Same build or a newer server that took over (`local.rs` already compares versions and hands over); a gate never fires here in practice, but the numbers are carried so the rule has no exceptions. |
 | Plain sync link (`sync_link/`) | yes | yes | Both ends are Pimble servers; either may be older. |
 | Vault link to the hosted server (`vault_link/connection.rs`) | yes | yes | The hosted server cannot read ciphertext, so it trusts the format the writer's connection announces (section 3). |
-| Relay: member to the owner's relay face, through `/api/v1/relay` | yes | yes | The accounts service pipes the member's connection to the owner's tunnel; it must pass the member's `pimble_format` on in the pipe's opening message so the face sees it (it stores nothing). To verify in `relay.rs` `member_connection` and `relay_tunnel.rs` when built. |
+| Relay: member to the owner's relay face, through `/api/v1/relay` | yes | yes | The accounts service today hands the owner's tunnel only the member's token (`relay.rs`, one `KIND_OPEN` frame whose payload is the JWT), so the face cannot see a header. A new tunnel adds `"formats": true` to its `{"serve": [...]}` hello; to such a tunnel the accounts service sends `KIND_OPEN_FORMAT` (payload: the member's `X-Pimble-Format` or `pimble_format` value, a newline, the token), and the tunnel puts the format on its loopback connection to the face as the header. An old tunnel still gets `KIND_OPEN`, whose payload it already reads. A member whose format is not passed on counts as 1/1, so a gap here refuses, never lets through. |
 | Browser: page to its worker (`web/hub.js`) | yes | yes | Same build always (the worker and the page come from one service-worker build). |
 | Browser worker to the hosted server | yes (query parameter) | yes | It is the vault link's code in wasm. |
 | MCP (`/mcp`, the stdio bridge) | no | no | The MCP tools run inside the server process and use its own build; the stdio bridge only pipes bytes. Nothing to gate. |
@@ -76,9 +75,9 @@ online**, the format is recorded with the store, not only judged between live pe
   manifest whose `version` is not 3 or 4 (`pimble-store/src/local/open.rs`,
   `StoreError::UnsupportedFormat`). So when a store's `format` first becomes 2, the manifest's
   `version` becomes **5** too; a build that reads format 2 reads manifest 4 and 5. Every
-  older app then refuses to open that store's folder, with its old sentence ("predates the
-  formats this version reads ... must be re-imported", which is wrong in this direction and
-  cannot be changed in old builds). This build's sentence for a manifest it does not read is
+  older app then refuses to open that store's folder: in 0.37.2 its row reads `could not
+  open`, and its tooltip carries the old sentence ("predates the formats this version reads
+  ... must be re-imported", wrong in this direction and not changeable in old builds). This build's sentence for a manifest it does not read is
   "This store was written by a newer Pimble. Update Pimble to open it."
 - **Hosted vault stores:** the hosted server keeps the same manifest for a vault store. It
   cannot see what the ciphertext holds, so it raises `format` to the `writes` of the
@@ -99,9 +98,12 @@ store's `format`:
 - **Server side:** every store-scoped RPC (the same place `authorize` is called) answers
   JSON-RPC **-32012 `update_required`** with data `{ store_id, format, reads }` and the
   message "This store has changes from a newer Pimble. Update Pimble to keep working on it."
-  The message is a whole sentence because apps older than this contract do not know
-  -32012: wherever they show a server's message as it is, it reads right; where they do
-  not, they show the link as offline and retry (not yet checked per old version).
+  The message is a whole sentence for logs and for apps that show a server's message as it
+  is. Apps older than this contract do not know -32012 and do not show it: checked in
+  0.37.2, a vault link (hosted store, a relayed store's member, an old browser tab's worker)
+  and a plain link treat it as a dropped connection, show the store row's `offline` or
+  `encrypted · offline` badge and retry with backoff (at most every 30 s); the sentence is
+  in their log only. Their way up is the self-updater (section 7).
 - **Client side (links):** a sync, vault or relay link whose store's `format` is above the
   remote's `reads` does not reconcile or send; the link's state is `UpdateRequired { by:
   Remote }` with "The other side runs an older Pimble that cannot read this store's
@@ -123,8 +125,9 @@ store's `format`:
     download page instead.
   The store's documents stay readable from disk only as far as this build reads them; it
   does not write to them.
-- **Web, `by: This`:** the same banner; Update asks the service worker to fetch the new
-  build (`registration.update()`), and when `pimble-update-ready` fires, it reloads.
+- **Web, `by: This`:** the same banner; the page asks the service worker for the new build
+  at once (`registration.update()`, not waiting for Update), and Update reloads once
+  `pimble-update-ready` fires.
 - **`by: Remote`:** no Update button; the sentence names whose Pimble is old when it is
   known (a folder computer's name, the store's owner for a relay).
 
@@ -145,31 +148,61 @@ not possible:
   folder. Please update Pimble on X." (`pimble-core/src/store.rs`). It gains `reads` and
   `writes`, and a newer app that sees a computer whose `reads` is below the store's
   `format` says so in the same sentence, before it writes the first format-2 document
-  when it can (it will not wait for the other computer: that could be for ever).
+  when it can. It writes anyway: nothing here waits for another computer.
 
-## 7. The rollout
+## 7. One release: the gate and the move together
 
-1. **Release N (the understanding).** Builds announce `reads = 2, writes = 1`, read manifest
-   4 and 5, record `format`, refuse and show `update_required`, and report versions
-   (below). It refuses nothing in practice: every store is format 1, and N reads format 2 for
-   real (0.37.1 and later already do; N adds the gate, not the reading).
-2. **Wait until the devices that share stores run N or later.** How we see it:
-   - **Hosted and relayed stores:** the accounts service records, per account and device,
-     the app version from `X-Pimble-Format` on each `/api/v1/token` request (every signed-in
-     device mints a token at least hourly; a member of a relayed store too). An operator
-     query lists, per hosted or relayed store with members, the devices seen in the last 30
-     days and their versions. This is account data, not store content (decision 1).
-   - **Folder stores:** the `computers/*.json` versions, shown in Properties.
-   - **Self-run servers on plain links:** not visible centrally; their owners are told in
-     the release notes.
-   - Stop waiting when no device seen in the last 30 days reports below N, or when Joe
-     decides the stragglers will be refused (decision 2).
-3. **Release N+1 (the move).** yrs 0.28; `writes = 2`. A store becomes format 2 (and
-   manifest 5) at the first document an N+1 build writes to it. From then on older peers are
-   refused as in section 4, and see a sentence even if they predate N.
+There is no waiting for devices to update (Joe, 2026-12-11: "we don't wait, ever"). The
+gate and yrs 0.28 ship in **one release**, which announces `reads = 2, writes = 2`. That
+works without a release before it because a peer that announces nothing already counts as
+`reads = 1` (section 1): every app built before this contract is an old reader the moment
+the new release is out, and it is refused wherever a store it would misread is involved.
 
-The hosted server and the web app deploy with each release (docs/DEPLOY.md), so the
-hosted server is never older than the newest desktop.
+- **A store becomes format 2** (and its manifest `version` 5) at the first document a new
+  build writes to it: an edit, an update a link brings in, a repair. A store only read by a
+  new build stays format 1, and old apps keep using it; nothing in it can be misread.
+- **Hosted and relayed stores:** the hosted server deploys with the release (docs/DEPLOY.md),
+  so it is never older than the newest desktop or the web app. From the first append by a
+  new build, an old member's every store-scoped call is refused (section 4).
+- **Self-run servers on plain links:** a new link to an old server refuses to send
+  (`UpdateRequired { by: Remote }`); an old link to a new server is refused by it.
+- **Folder stores:** an old app refuses to open a manifest-5 store at its next open
+  (section 6, with the one risk that remains).
+- **The web app** deploys with the hosted server, so its page and worker are never older
+  than the server. An open tab whose page predates the deploy is refused like any old
+  client, and its service worker offers the new build (section 5).
+
+### The way up for a refused app
+
+- **Desktop, installed with `pimble --install` (every download since the self-updater):**
+  the updater runs on its own thread whatever the stores and links are doing: 30 s after
+  start, then hourly, it reads the release feed, stages the new release and shows **Restart
+  to update to {version}** in the status bar; one click installs it and restarts (checked in
+  0.37.2, `update.rs`, `app/shell.rs`). So an old app that is refused is offered the release
+  that refused it within the hour, without being told why it went offline. This is the
+  upgrade path for pre-gate apps, and it needs no release before the move.
+- **Desktop, from this release on:** the refusal is shown and explained (section 5), and
+  Update goes through the same updater.
+- **Desktop, not installed by the updater** (a development build, a copy run from where it
+  was unpacked): it never updates itself and says so in Help > About. Its owner updates by
+  hand; pre-gate builds show only `offline` or `could not open`.
+- **Web:** never older than the server, except a tab left open across a deploy. Its worker
+  is refused like any old client; the new service worker posts `pimble-update-ready` and
+  the page says "A new version of Pimble is ready: reload the page to use it." A pre-gate
+  page asks for the new worker only when it starts, so a tab open for days may show only
+  `encrypted · offline` until the browser checks on its own or the tab is reloaded. From
+  this release on, the page asks again when it is refused (section 5).
+- **Not done: a point release before the move** that only teaches 0.37.x to explain the
+  refusal. It would reach the same apps the updater reaches, and those are offered the move
+  itself within the hour anyway.
+
+### Version reporting (diagnosis, not a gate)
+
+The accounts service records, per account and device, the app version and formats from
+`X-Pimble-Format` on each `/api/v1/token` request, kept 30 days and visible to the operator
+(Joe, 2026-12-11). It answers "who is still on an old version" when someone reports a
+refusal; nothing waits on it and nothing is refused because of it. It is account data about
+devices, never store content.
 
 ## What follows CLAUDE.md
 
@@ -177,17 +210,19 @@ hosted server is never older than the newest desktop.
   format is a property of the store, and a refusal only withholds access.
 - **Nothing hosted as a side effect:** the hosted manifest's `format` is kept for stores
   already hosted at the person's request; relayed and folder stores record it on their own
-  computers. The version report in step 2 is account data about devices, never store
-  content (decision 1).
+  computers. The version report (section 7) is account data about devices, never store
+  content.
 
-## Decisions for Joe
+## Decisions (Joe, 2026-12-11)
 
-1. **Version reporting on `/api/v1/token`** (the app version and formats per device, kept
-   by the accounts service, visible to the operator). Recommended: yes, kept 30 days; it is
-   the only way to know when step 2 is done for hosted and relayed stores.
-2. **When to stop waiting.** Recommended: no device of a sharing account seen in 30 days
-   below N; stragglers after that are refused with the sentence and update.
-3. **Gate per store, not per document.** Recommended: per store (one number in the
-   manifest), so a store never holds a mix an old reader half-reads.
-4. **Release N is the next minor release**, and N+1 the one after, at least the wait of
-   step 2 later.
+1. **Version reporting on `/api/v1/token`:** yes, kept 30 days ("your recommendation"); for
+   diagnosis only (section 7).
+2. **No waiting:** "we don't wait, ever, we can't have that model. we need an upgrade path,
+   or a new-version blocker, or _something_, but no waiting." The gate and the move ship in
+   one release (section 7).
+3. **Gate per store:** "whole store". One number in the manifest, so a store never holds a
+   mix an old reader half-reads.
+4. **The folder-store risk is accepted** (section 6): "we can accpet the dropbox risk for
+   now, let's continue". An old app that already has a folder store open when a new one
+   writes format 2 to it keeps writing until it restarts; only 0.37.0 and earlier misread
+   anything (integers in plugin data), and at its next open it is refused.
