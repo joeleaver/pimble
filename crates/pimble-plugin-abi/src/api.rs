@@ -245,9 +245,10 @@ pub struct AddrWire {
 }
 
 /// What went wrong (`pimble_api::ApiError`), variant for variant, so the
-/// plugin reads the same error the app would have.
+/// plugin reads the same error the app would have. Externally tagged, as
+/// [`ApiReply`] is, from ABI 9.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "error", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ErrorWire {
     ReadOnly,
     CommentOnly,
@@ -356,8 +357,15 @@ impl Capabilities {
 
 /// The host's answer to an [`ApiCall`], by the shape the `Backend` method
 /// answers.
+///
+/// Externally tagged (`{"node": {"node": ...}}`, `"done"`) from ABI 9: every
+/// plugin decodes these, and serde reads an internally tagged enum by
+/// buffering the whole message into its own `Content` tree first and reading
+/// each variant out of that, which cost each viewer about 530 functions
+/// (docs/EFFICIENCY_STUDY.md, "Plugin ABI 9, measured"). An external tag is
+/// read first and the variant straight from the bytes after it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "reply", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ApiReply {
     Done,
     /// The stores, and what each can do where the host reaches it (wave 3):
@@ -475,6 +483,25 @@ mod tests {
         // Bytes are base64 text, not a list of numbers.
         let text = String::from_utf8(encode_json(&ApiCall::Apply { store, node, update: Bytes(vec![1, 2, 3]) })).unwrap();
         assert!(text.contains("\"AQID\""), "{text}");
+    }
+
+    /// ABI 9's replies carry their variant as the outer key (or as the bare
+    /// name of one with no fields), and an error's kind the same way.
+    #[test]
+    fn replies_are_externally_tagged() {
+        let text = |reply: &ApiReply| String::from_utf8(encode_json(reply)).unwrap();
+        assert_eq!(text(&ApiReply::Done), r#""done""#);
+        assert_eq!(text(&ApiReply::error(ApiError::ReadOnly)), r#"{"error":{"error":"read_only"}}"#);
+        assert_eq!(
+            text(&ApiReply::error(ApiError::refused("No."))),
+            r#"{"error":{"error":{"refused":{"sentence":"No."}}}}"#
+        );
+        let (store, node) = ids();
+        assert_eq!(text(&ApiReply::Id { node }), format!(r#"{{"id":{{"node":"{node}"}}}}"#));
+        assert!(matches!(decode_json::<ApiReply>(br#""subscribed""#), Ok(ApiReply::Subscribed)));
+        // ABI 8's internal tag is not read as a reply.
+        assert!(decode_json::<ApiReply>(br#"{"reply":"done"}"#).is_err());
+        let _ = store;
     }
 
     #[test]

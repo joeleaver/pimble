@@ -2446,6 +2446,7 @@ dependencies = [
  "pimble-api",
  "pimble-core",
  "pimble-plugin-abi",
+ "pimble-ui",
  "rinch-core",
  "semver",
  "serde",

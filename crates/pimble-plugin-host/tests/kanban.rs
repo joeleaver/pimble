@@ -71,6 +71,15 @@ fn the_kanban_shows_moves_renames_adds_deletes_and_shows_who_is_there() {
     assert!(text.find("Alpha").unwrap() < text.find("Bravo").unwrap(), "{text}");
     assert!(!text.contains("Step one"), "a subtask is a count on its card, not a card: {text}");
     assert!(r.find(&|d, n| has_class(d, n, "kanban__subtasks") && d.text_content(n).unwrap_or_default().trim() == "1").is_some(), "{text}");
+    // Icons come from the host (ABI 9): the viewer carries no icon table, and
+    // a card's grip is drawn with the app's own paths for it, stroked.
+    let grip = pimble_ui::appearance::icon("grip-vertical").unwrap();
+    let drawn = |d: &rinch_core::dom::mock::MockDomDocument, n: DomId| {
+        let svg = d.tag_name(n).as_deref() == Some("svg") && d.get_attribute(n, "stroke").as_deref() == Some("currentColor");
+        let paths: Vec<String> = d.get_children(n).into_iter().filter_map(|c| d.get_attribute(c, "d")).collect();
+        svg && paths.iter().map(String::as_str).eq(grip.paths.iter().map(|p| p.as_ref()))
+    };
+    assert!(r.find(&|d, n| has_class(d, n, "kanban__grip") && d.get_children(n).into_iter().any(|svg| drawn(d, svg))).is_some(), "no grip icon drawn");
 
     // A click on a card tells the host the person is on it, and opens it
     // beside the board.
