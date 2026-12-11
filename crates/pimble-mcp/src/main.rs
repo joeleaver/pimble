@@ -21,6 +21,9 @@ fn main() {
     // Before the runtime's threads exist: glibc ignores an arena limit set
     // after a second thread has allocated (`pimble_server::memory`).
     pimble_server::memory::tune_allocator();
+    // Plugins with tools are compiled by a child process of this program
+    // (it ends inside this call), not in this one.
+    pimble_plugin_host::wasmtime_engine::compile_out_of_process();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("start the tokio runtime");
     runtime.block_on(run());
 }

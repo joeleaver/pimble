@@ -74,3 +74,10 @@ serde_json = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"
 wat = "1"
+
+# Plugins compiled by a child process of the program (`wasmtime_engine::compiled`):
+# this test is its own compiler, so it has its own `main`.
+[[test]]
+name = "compile_process"
+harness = false
+required-features = ["wasm-host"]

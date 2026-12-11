@@ -177,7 +177,13 @@ The causes, each fixed:
   asked for again while its answer is on its way (`AppStore::children_pending`).
 - **Compiled plugins are kept** (`pimble-plugin-host` `wasmtime_engine::compiled`): in
   `<cache dir>/pimble/plugins/<sha256 of the module>-<engine compatibility hash>.cwasm`,
-  written atomically, compiled again when unreadable. `PIMBLE_PLUGIN_CACHE` moves it.
+  written atomically, compiled again when unreadable. `PIMBLE_PLUGIN_CACHE` moves it. A
+  module not kept yet is compiled by a child process, the program started again as
+  `<program> --compile-plugin <out>` with the module on its standard input
+  (`compile_out_of_process`, served first thing in `main` of `pimble` and `pimble-mcp`), and
+  the parent maps what it wrote: wasmtime's parallel compile leaves about 80 MB in the process
+  for good (docs/EFFICIENCY_STUDY.md, "Startup, measured"). A module the compiler refuses is
+  refused with its reason; a child that cannot run or dies falls back to compiling here.
 - **The timeline in the log** (`pimble-app/src/startup.rs`): `startup: window built`,
   `connected`, `account answered`, `plugins loaded`, `store <name> open`, `every saved store
   open`, `restored rows loaded`, `ready`, each `at +N ms`.

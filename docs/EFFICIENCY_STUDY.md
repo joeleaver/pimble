@@ -618,3 +618,111 @@ the app), memory after `malloc_trim`, Joe's third store (Apex), notes opened and
 panes rather than edited through the MCP, the vault link's reconnect and reconcile (both
 runs were plain links), and the reconcile's peak split between the merge and the search
 backfill.
+
+# Startup, measured (2026-12-10)
+
+Joe's installed 0.37.1 reached 808 MB resident (`VmHWM`) in its first minute and settled at
+450 to 470 MB (`RssAnon` 270 MB, file pages 180 MB), against the 192 to 211 MB of "Step 2,
+measured". This section finds where that came from.
+
+**How.** Each run was a test instance of a release build: its own port (`127.0.0.1:7473`),
+scratch data, config, state and cache directories, fresh copies of all three of Joe's stores
+(Personal 55 MB, Family Management 13 MB, Apex 184 KB) with `sync.json` left out (no links, no
+relay face, signed out), their search indexes copied in (nothing rebuilt), a pane restored on a
+Personal note, and the bundled plugins (kanban, timeline and todo viewers, about 8 MB of
+WebAssembly each). `VmRSS`, `RssAnon`, `VmSwap` and `VmHWM` were sampled every 150 ms from
+launch and lined up with the log. Footprint is `RssAnon` plus `VmSwap` (the machine swaps
+under load, so `RssAnon` alone undercounts); "settled" is the average of the last 30 samples.
+"cache" means the compiled-plugin cache (`.cwasm`, `docs/STARTUP_CONTRACT.md`) held Joe's
+compiled modules; "no cache" means it was empty, so each plugin was compiled at start.
+
+## What drove the peak: compiling plugins in the app
+
+wasmtime compiles a module with Cranelift on several threads at once. Measured with
+`cargo run --release -p pimble-plugin-host --features wasm-host --example compile_memory`
+on the three viewers:
+
+| | footprint |
+|---|---|
+| peak while compiling the three in the process | 257 MB |
+| the three held, after `malloc_trim` | 140 MB |
+| the three dropped, after `malloc_trim` | 81.5 MB (never returned) |
+| the same, `parallel_compilation(false)` (3.2 s a module, not 0.6 s) | 5.1 MB |
+| each loaded from the cache (`Module::deserialize_file`, mapped) | about 0.5 MB anonymous, 9 MB of file pages |
+
+So a compile costs about 125 MB while it runs and leaves about 80 MB behind for good: memory
+the parallel compile's threads freed into arenas glibc cannot give back. The app compiles a
+plugin whenever the cache misses: on a first start, after a plugin update from the library
+(a new module), and after a Pimble update (a new engine compatibility hash). Joe's peak was a
+library update: three viewers updated at once, three compiles in parallel.
+
+**The fix** (`wasmtime_engine::compiled`): a missing module is compiled by a child process,
+the program itself started again as `pimble --compile-plugin <out>` with the module on its
+standard input (`Engine::precompile_module`, written atomically), and the parent maps what
+the child wrote, as it does any cached module. The compiler's memory lives and dies with the
+child. A module wasmtime refuses is refused with the same sentence as before; if the child
+cannot run or dies, the parent compiles in its own process as before and says so in the log.
+`pimble` and `pimble-mcp` both serve the flag first thing in `main`.
+
+| | before (`7e7fe70`) | after |
+|---|---|---|
+| library update of the three viewers, peak resident (`VmHWM`) | 803 MB | 417 MB |
+| the same, peak footprint | 637 MB (at 29.6 s, during the update) | 254 MB (at 2 s, store open; the update adds nothing) |
+| the same, settled after 60 s | 223 MB | 129 MB |
+| a compile, wall time | 1.5 to 2.1 s (three in parallel) | 0.8 to 1.1 s each, in a process of its own |
+| start with an empty plugin cache, peak resident | 587 MB | 417 MB (the update run above starts with it empty) |
+| start with an empty plugin cache, peak footprint / settled | 416 to 420 / 263 to 265 MB | 254 / 129 MB |
+
+The library-update repro installs ABI-7 builds of the three viewers first, so the library
+offers each an update at start, as Joe's 0.37.1 saw.
+
+**The "four reloads"** in Joe's log were not four compiles. Every rescan of the plugin folder
+(the update's own rescan, then the file watcher's) handed each plugin to the registry, and
+`Registry::take` logged "loaded from" each time, though the folder scan keeps a loaded
+plugin by length and modification time and compiles nothing again. Loading is now logged where
+it happens (`registry::log_load`), once per load.
+
+## The rest of the start (after the fix, cache present)
+
+| run | `VmHWM` | peak footprint | settled |
+|---|---|---|---|
+| all three stores | 406 to 417 MB | 248 to 254 MB | 129 to 132 MB |
+| all three, `--cpu` | 373 MB | 240 MB | 132 MB |
+| all three, no plugins | 417 MB | 262 MB | 130 MB |
+| Personal only | 427 MB | 261 MB | 127 MB |
+| Family Management only | 282 MB | 124 MB | 115 MB |
+| Apex only | 266 MB | 113 MB | 109 MB |
+
+(`--cpu` and no plugins were run on 0.37.1 with the cache present, where the plugins compile
+nothing; the after build matches it there.)
+
+- **The GPU** costs file pages, not anonymous memory: `--cpu` has the same footprint and about
+  60 MB fewer file pages (mesa and the driver's libraries).
+- **The rest of the peak is Personal opening**: its documents' entries streamed in (footprint
+  112 to 191 MB over 1.6 s), then the embedding model, its HNSW graph (4,945 vectors) and the
+  restored pane (to 261 MB). It plateaus until about 10.7 s after launch and falls to 127 MB
+  at once: the app's 10 s `malloc_trim` (`spawn_memory_trimmer`) handing back what the open
+  freed. It is a burst of freed memory, not data kept.
+- **Settled** at about 130 MB with three stores, in line with Step 2's 192 to 211 MB, which
+  also held one agent's MCP session and rebuilt both indexes.
+
+## Joe's 808 / 470 MB, accounted for
+
+- **808 MB peak**: the library update compiling three viewers at once (637 MB footprint in the
+  repro, 803 MB `VmHWM`).
+- **270 MB `RssAnon` settled, against about 130**: about 80 MB is the compiles' residue, plus
+  the modules' code when compiled in the process (about 20 MB each before the next start maps
+  them); the rest is what this method leaves out: his relay face and vault links (signed out
+  here), MCP sessions, and the notes he opened. His relay twins hold 65 MB (Personal) and
+  18 MB (Family Management); the relay face keeps their snapshots (6.6 MB and 15 KB) and reads
+  the logs document by document.
+- **180 MB of file pages** are the binary, the GPU stack, the mapped `.cwasm` modules and the
+  stores' indexes; the kernel drops them under pressure, and `RssAnon` plus `VmSwap` is the
+  number to compare.
+- **Step 2's 192 to 211 MB** is comparable with the cached start here: its harness used the
+  compiled-plugin cache in Joe's home, so it never compiled a plugin, which is what drove his
+  peak.
+
+**Not measured here:** the relay face and vault links (they need the signed-in account), the
+cache directory's growth (a `.cwasm` per module and engine, never pruned; 250 MB on Joe's
+disk), and the second mapping of each module that the MCP's plugin tools make.

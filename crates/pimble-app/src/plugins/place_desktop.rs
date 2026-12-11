@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use super::library_client::{forget_library, install_failed, installed_from_library};
 use super::window::say;
 use super::*;
-use pimble_plugin_host::registry::id_from_file;
+use pimble_plugin_host::registry::{id_from_file, log_load};
 use pimble_plugin_host::wasmtime_engine::{load_bytes, load_file, NotLoaded, DEFAULT_BUDGET};
 
 pub const CAN_ADD: bool = true;
@@ -68,6 +68,7 @@ fn scan(dir: &Path) -> (Registry, Vec<String>) {
                 note(id_of(path, old));
             }
             let loaded = load_file(path, DEFAULT_BUDGET);
+            log_load(path, &loaded);
             note(id_of(path, &loaded));
             cache.insert(path.clone(), (now.unwrap_or((0, None)), loaded));
         }

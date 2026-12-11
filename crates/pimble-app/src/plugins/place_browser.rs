@@ -140,8 +140,10 @@ pub fn load() {
                     let entry = js_sys::Array::from(&entry);
                     let id = entry.get(0).as_string().unwrap_or_default();
                     let bytes = js_sys::Uint8Array::new(&entry.get(1)).to_vec();
+                    let file = std::path::PathBuf::from(format!("{id}.wasm"));
                     let loaded = load_bytes(&format!("{id}.wasm"), &bytes, DEFAULT_BUDGET).await;
-                    registry.take(format!("{id}.wasm").into(), loaded);
+                    pimble_plugin_host::registry::log_load(&file, &loaded);
+                    registry.take(file, loaded);
                 }
             }
             Err(e) => tracing::warn!("plugins: this browser's plugins could not be read: {e:?}"),
@@ -236,7 +238,9 @@ async fn put(name: &str, bytes: &[u8], entry: Option<&Entry>) -> Result<(String,
     registry.plugins.retain(|p| p.manifest.id != id);
     registry.refused.retain(|r| r.id() != id);
     let line = format!("Added the {} plugin {}.", plugin.manifest.name, plugin.manifest.version);
-    registry.take(format!("{id}.wasm").into(), Ok(plugin));
+    let loaded = Ok(plugin);
+    pimble_plugin_host::registry::log_load(std::path::Path::new(&format!("{id}.wasm")), &loaded);
+    registry.take(format!("{id}.wasm").into(), loaded);
     swapped(registry, std::slice::from_ref(&id));
     Ok((id, line))
 }

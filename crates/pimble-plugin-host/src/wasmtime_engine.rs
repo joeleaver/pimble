@@ -15,6 +15,12 @@ use wasmtime_wasi::WasiCtxBuilder;
 use crate::applier::Refusal;
 use crate::instance::{host_calls, Answered, Call, Failure, GuestEngine, HostKey};
 
+mod compiled;
+use compiled::compiled;
+pub use compiled::{compile_out_of_process, compiled_in_this_process, COMPILE_ARG};
+#[doc(hidden)]
+pub use compiled::set_compiler;
+
 /// How often the epoch advances. A turn's budget is counted in these.
 const TICK: Duration = Duration::from_millis(10);
 
@@ -369,51 +375,6 @@ impl GuestEngine for WasmGuest {
     }
 }
 
-/// Where compiled plugins are kept between runs: `<cache dir>/pimble/plugins/`.
-fn compiled_cache_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PIMBLE_PLUGIN_CACHE") {
-        return Some(PathBuf::from(dir));
-    }
-    dirs::cache_dir().map(|d| d.join("pimble").join("plugins"))
-}
-
-/// `bytes` compiled for the one engine, from the cache when this exact module
-/// was compiled by this exact wasmtime before (docs/STARTUP_CONTRACT.md:
-/// compiling the three bundled viewers took about 8 s of a start on a busy
-/// machine, 2026-11-20). The cache is keyed by the module's SHA-256 and the
-/// engine's compatibility hash, written atomically, and lives in this user's
-/// own cache directory; anything unreadable there is compiled again.
-fn compiled(bytes: &[u8]) -> wasmtime::Result<Module> {
-    use sha2::{Digest, Sha256};
-    use std::hash::{Hash, Hasher};
-    let Some(dir) = compiled_cache_dir() else { return Module::new(engine(), bytes) };
-    let digest = Sha256::digest(bytes);
-    let mut compat = std::collections::hash_map::DefaultHasher::new();
-    engine().precompile_compatibility_hash().hash(&mut compat);
-    let name: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
-    let path = dir.join(format!("{name}-{:016x}.cwasm", compat.finish()));
-    if path.exists() {
-        // SAFETY: the file is one this function wrote with `Module::serialize`
-        // for an engine of the same compatibility hash, in the user's own
-        // cache directory; wasmtime checks its header and version.
-        match unsafe { Module::deserialize_file(engine(), &path) } {
-            Ok(module) => return Ok(module),
-            Err(e) => tracing::info!("plugins: the compiled copy {} was not usable ({e}); compiling again", path.display()),
-        }
-    }
-    let started = std::time::Instant::now();
-    let module = Module::new(engine(), bytes)?;
-    tracing::info!("plugins: compiled a module in {:.1}s", started.elapsed().as_secs_f64());
-    if let Ok(serialized) = module.serialize() {
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&tmp, serialized).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(module)
-}
-
 /// How long one guest turn may run before the plugin is stopped.
 pub const DEFAULT_BUDGET: Duration = Duration::from_secs(2);
 
@@ -476,6 +437,7 @@ pub fn load_dir(dir: &Path, budget: Duration) -> Registry {
     paths.sort();
     for path in paths {
         let loaded = load_file(&path, budget);
+        crate::registry::log_load(&path, &loaded);
         registry.take(path, loaded);
     }
     registry
