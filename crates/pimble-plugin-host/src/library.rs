@@ -117,9 +117,14 @@ pub enum Offer {
     /// Installed from a file at the library's version or a later one (a
     /// development build): left alone; the person may take the library's.
     FromFile,
-    /// The library's version is built for another plugin ABI than this Pimble
+    /// The library's version is built for a later plugin ABI than this Pimble
     /// runs, and nothing here runs in its place.
     NeedsNewer,
+    /// The library's version is built for an earlier plugin ABI than this
+    /// Pimble runs (a Pimble ahead of the library, until the release that
+    /// brings the ABI ships the plugins built for it), and nothing here runs
+    /// in its place.
+    NotYetBuilt,
 }
 
 /// What `entry` offers, given what is installed here (if anything).
@@ -129,7 +134,8 @@ pub fn offer(entry: &Entry, have: Option<Have<'_>>) -> Offer {
         return match have {
             Some(h) if h.runs == Runs::Yes && h.from_library => Offer::Installed,
             Some(h) if h.runs == Runs::Yes => Offer::FromFile,
-            _ => Offer::NeedsNewer,
+            _ if entry.abi > ABI_VERSION => Offer::NeedsNewer,
+            _ => Offer::NotYetBuilt,
         };
     }
     let Some(h) = have else { return Offer::Install };
@@ -350,6 +356,15 @@ mod tests {
         assert_eq!(offer(&later, have("0.1.0", true, true)), Offer::Installed);
         assert_eq!(offer(&later, have("0.1.0", false, true)), Offer::FromFile);
         assert_eq!(offer(&later, have("0.1.0", true, false)), Offer::NeedsNewer);
+
+        // A library behind this Pimble (an entry built for an earlier ABI)
+        // offers nothing to install or update, and says it is the library's
+        // plugin that is behind; one installed and running stays.
+        let mut earlier = entry.clone();
+        earlier.abi = ABI_VERSION - 1;
+        assert_eq!(offer(&earlier, None), Offer::NotYetBuilt);
+        assert_eq!(offer(&earlier, refused("0.2.0", Runs::BuiltFor(ABI_VERSION - 1))), Offer::NotYetBuilt);
+        assert_eq!(offer(&earlier, have("0.3.0", true, true)), Offer::Installed);
     }
 
     #[test]
