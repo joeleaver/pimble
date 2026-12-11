@@ -48,7 +48,7 @@ impl Kanban {
         // The tops that are kanbans are lanes: a kanban itself, or a
         // mount of one (read from its source).
         let tops: Vec<(Addr, pimble_plugin_sdk::pimble_core::NodeEntry)> = forest.tops().map(|t| (t.addr, t.node.clone())).collect();
-        let mut lanes: Vec<(Addr, Forest)> = Vec::new();
+        let mut lanes: Vec<(Addr, pimble_plugin_sdk::pimble_core::NodeEntry, Forest)> = Vec::new();
         for (top, node) in tops {
             let source = if is_kanban(&node.metadata) {
                 Some(top)
@@ -60,13 +60,13 @@ impl Kanban {
             };
             let Some(source) = source else { continue };
             match self.api.metanode_source(source).await {
-                Ok(lane) => lanes.push((top, lane)),
+                Ok(lane) => lanes.push((top, node, lane)),
                 Err(e) => self.status.set(e.sentence()),
             }
         }
         let board = board_of(&forest, &lanes, entry_label);
         let mut forests = vec![forest];
-        forests.extend(lanes.into_iter().map(|(_, lane)| lane));
+        forests.extend(lanes.into_iter().map(|(_, _, lane)| lane));
         Ok((board, forests))
     }
 
