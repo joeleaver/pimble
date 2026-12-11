@@ -1,9 +1,10 @@
 //! The format gate (docs/FORMAT_GATE_CONTRACT.md sections 2-4) between real
 //! servers over real WebSockets: a server running a build that writes
-//! format 2 stands in for the next release, one that reads 2 and writes 1
-//! for a build of the gate before the move, one that reads and writes 1 for
-//! a release from before the gate, and a client that announces nothing for
-//! an app from before it.
+//! format 2 stands in for this build (the move to yrs 0.28), one that reads
+//! 2 and writes 1 for a build of the gate before the move, one that reads
+//! and writes 1 for a release from before the gate, and a client that
+//! announces nothing for an app from before it. Each server's own client is
+//! of its build, so a test names the build of every writer.
 
 mod isolated;
 
@@ -19,7 +20,8 @@ use pimble_core::{AuthMethod, NodeId, RemoteEndpoint, StoreId, StoreManifest, Sy
 use pimble_rpc::StoreChangedNotification;
 use pimble_server::ServerConfig;
 
-/// A build that reads and writes format 2: the release after the gate's.
+/// A build that reads and writes format 2: this build, the release that
+/// moved to yrs 0.28.
 const NEXT: Formats = Formats { reads: 2, writes: 2 };
 /// A build that reads format 2 and writes 1: the gate before the move.
 const GATE: Formats = Formats { reads: 2, writes: 1 };
@@ -45,12 +47,13 @@ where
     }
 }
 
-/// A server whose build reads and writes `formats`, and a client of this
-/// build connected to it.
+/// A server whose build reads and writes `formats`, and a client of the
+/// same build connected to it (an app and the server it embeds).
 async fn start_server(formats: Formats) -> (TempServer, PimbleClient) {
     let mut server = TempServer::with_config(|dir| ServerConfig { formats, ..ServerConfig::in_dir(dir) });
     server.start().await.expect("server starts");
-    let client = PimbleClient::connect(format!("http://{}", server.addr())).await.expect("client connects");
+    let same_build = PeerFormat::of(formats);
+    let client = PimbleClient::connect_announcing(format!("http://{}", server.addr()), &AuthMethod::None, Some(&same_build)).await.expect("client connects");
     (server, client)
 }
 
@@ -59,7 +62,7 @@ async fn old_client(server: &TempServer) -> PimbleClient {
     PimbleClient::connect_announcing(format!("http://{}", server.addr()), &AuthMethod::None, None).await.expect("an old client connects")
 }
 
-/// A client of the release after the gate: it writes format 2.
+/// A client of this build, the release after the gate's: it writes format 2.
 async fn newer_client(server: &TempServer) -> PimbleClient {
     let writes_two = PeerFormat { formats: NEXT, app: Some("0.39.0".into()) };
     PimbleClient::connect_announcing(format!("http://{}", server.addr()), &AuthMethod::None, Some(&writes_two)).await.expect("a newer client connects")
@@ -319,7 +322,7 @@ async fn a_running_link_stops_before_sending_a_newer_writers_edit() {
     let node = client.create_node(store_id, Some(root), "document", "Written in 1").await.unwrap();
     assert!(
         wait_until(Duration::from_secs(5), || async { old_side.get_node(store_id, node).await.is_ok() }).await,
-        "what this build writes in 1 reaches the older server"
+        "what the gate build writes in 1 reaches the older server"
     );
 
     // The link stays on while a newer writer's edit lands here.
@@ -416,6 +419,11 @@ async fn server_info_says_the_servers_formats() {
     assert_eq!(client.server_info().await.unwrap().formats(), NEXT);
     let (_server, client) = start_server(Formats::THIS_BUILD).await;
     assert_eq!(client.server_info().await.unwrap().formats(), Formats::THIS_BUILD);
+    assert_eq!(Formats::THIS_BUILD, NEXT, "this build reads and writes format 2");
+    let mut server = TempServer::with_config(ServerConfig::in_dir);
+    server.start().await.expect("server starts");
+    let this_build = PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap();
+    assert_eq!(this_build.server_info().await.unwrap().formats(), NEXT, "a server is of this build unless a test says otherwise");
 }
 
 /// A server from before the gate, as far as a link sees one: it says

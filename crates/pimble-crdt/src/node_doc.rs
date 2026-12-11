@@ -558,4 +558,6 @@ mod tests;
 mod split_tests;
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod number_tests;
 

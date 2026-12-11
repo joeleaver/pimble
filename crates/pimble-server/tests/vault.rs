@@ -199,8 +199,14 @@ async fn a_snapshot_that_does_not_vouch_for_its_prefix_is_acknowledged_and_ignor
     client.vault_append(store_id, VaultDocId::Tree, b64(b"a")).await.unwrap();
     client.vault_append(store_id, VaultDocId::Tree, b64(b"b")).await.unwrap();
 
-    // The request as an old client sends it: no `covers_prefix` field at all.
+    // The request as a client from before the flag sends it: no
+    // `covers_prefix` field at all. The connection announces this build's
+    // formats, so it is the request's shape that is judged here, not the
+    // format gate (the store is of format 2 once this build appended).
+    let mut headers = jsonrpsee::ws_client::HeaderMap::new();
+    headers.insert(pimble_core::format::HEADER, pimble_core::format::PeerFormat::this_build().to_string().parse().unwrap());
     let raw = jsonrpsee::ws_client::WsClientBuilder::default()
+        .set_headers(headers)
         .build(format!("ws://{}", server.addr()))
         .await
         .expect("raw client connects");

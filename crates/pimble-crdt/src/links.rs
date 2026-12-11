@@ -190,9 +190,13 @@ pub(crate) fn anchor_at(doc: &Doc, content: &ArrayRef, spot: Spot) -> Option<Anc
     let offset = spot.offset.min(string.chars().count());
     let index = utf16_of(&string, offset);
     // Stick to the character after the spot; at the end of the text, to the
-    // one before it (and to the text itself when it is empty).
+    // one before it (and to the text itself when it is empty). At the end,
+    // yrs 0.28 answers `After` with an index on the text itself (no id),
+    // where 0.27 answered none: that one would follow the text's end, not
+    // the spot, so it is passed over for the character before.
     let sticky = text
         .sticky_index(&txn, index, Assoc::After)
+        .filter(|s| s.id().is_some())
         .or_else(|| text.sticky_index(&txn, index, Assoc::Before))
         .map(|s| s.encode_v1());
     let after: String = string.chars().skip(offset).collect();
@@ -453,6 +457,19 @@ mod tests {
             assert_eq!(doc.resolve_anchor(&anchor), Some(Resolved::Sticky(spot)), "{spot:?}");
         }
         assert_eq!(doc.anchor_at(Spot { textblock: 2, offset: 0 }), None, "no such textblock");
+    }
+
+    /// An anchor at the end of a text sticks to the character before it:
+    /// text typed after it later leaves it where it was. yrs 0.28's `After`
+    /// index at the end names the text itself and would follow its end.
+    #[test]
+    fn an_anchor_at_the_end_of_a_text_stays_put_when_text_is_added_after_it() {
+        let mut doc = NodeDoc::from_blocks(&[Block::plain("the end")]).unwrap();
+        let spot = Spot { textblock: 0, offset: 7 };
+        let anchor = doc.anchor_at(spot).unwrap();
+        assert_eq!(anchor.quote, "");
+        doc.replace_plain_text("the end, and more").unwrap();
+        assert_eq!(doc.resolve_anchor(&anchor), Some(Resolved::Sticky(spot)));
     }
 
     #[test]

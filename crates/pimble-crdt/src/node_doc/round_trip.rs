@@ -16,7 +16,7 @@
 //! it would disagree with its own disk and with every peer that loads it.
 
 use yrs::types::ToJson;
-use yrs::{Any, Transact};
+use yrs::{Any, Number, Transact};
 
 use super::NodeDoc;
 use crate::error::{CrdtError, Result};
@@ -60,9 +60,13 @@ impl NodeDoc {
 /// read twice is the same value, and `Any`'s own equality says otherwise).
 fn same(a: &Any, b: &Any) -> bool {
     match (a, b) {
-        (Any::Number(x), Any::Number(y)) => x == y || (x.is_nan() && y.is_nan()),
+        (Any::Number(x), Any::Number(y)) => x == y || (is_nan(x) && is_nan(y)),
         (Any::Array(x), Any::Array(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(x, y)| same(x, y)),
         (Any::Map(x), Any::Map(y)) => x.len() == y.len() && x.iter().all(|(key, x)| y.get(key).is_some_and(|y| same(x, y))),
         (a, b) => a == b,
     }
+}
+
+fn is_nan(n: &Number) -> bool {
+    matches!(n, Number::Float(f) if f.is_nan())
 }

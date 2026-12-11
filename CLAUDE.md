@@ -165,8 +165,8 @@ Tests run at a zero budget (`pimble-store` feature `test-budget`;
 ### Format gate (built 2026-12-11)
 
 Contract: `docs/FORMAT_GATE_CONTRACT.md`. A build reads and writes document formats
-(`pimble_core::format`: `READS = 2`, `WRITES = 1` until the yrs 0.28 move). Every
-connection announces its own in `X-Pimble-Format` (`reads=2; writes=1; app=<version>`) or
+(`pimble_core::format`: `READS = 2`, `WRITES = 2` since the move to yrs 0.28). Every
+connection announces its own in `X-Pimble-Format` (`reads=2; writes=2; app=<version>`) or
 the `pimble_format` query parameter (the browser); none is 1/1. `serverInfo` answers
 `formats`. A store's manifest holds `format` (absent = 1), raised when this server writes a
 document file, and before announcing a merged update or a vault append or snapshot from a
@@ -807,7 +807,7 @@ the discovery file's per-session token is required).
 
 - `rinch` (git main), declared in `crates/pimble-app/Cargo.toml`: default features off, `native` adds `desktop, gpu, file-dialogs, clipboard, debug, collaboration`, `web` adds `rinch-web` with `collaboration`. The desktop renders on the GPU (vello over wgpu): the CPU renderer repaints the whole window after every layout change, about 100 ms a frame at 4K. rinch carries its own wgpu and winit (rinch `main` 57bc511d+, #1960/#1965), so Pimble has no `[patch.crates-io]` block; name wgpu or vello types through `rinch::wgpu` / `rinch::vello`, never as Pimble's own dependencies. The software renderer is in the same binary: `pimble --cpu` (or `--renderer cpu`, or `RINCH_RENDERER=cpu`) presents with it, and when the GPU will not start the window falls back to it with a warning in the log (rinch `App::renderer`, `Renderer::Auto`; `--renderer gpu` panics instead).
 - `rinch-editor-core` (git main)
-- `yrs` 0.27 for both CRDT documents; `rinch-editor-collab` (git main) wraps it for node
+- `yrs` 0.28 for both CRDT documents; `rinch-editor-collab` (git main) wraps it for node
   content's rich-text schema, the store document uses `yrs` directly (Maps and Arrays)
 - `jsonrpsee` 0.24
 - `rhypedb-engine`/`-schema`/`-query`/`-embed` (git master) for `pimble-search`; `semantic` turns on the code paths, `onnx-download` or `onnx-dynamic` picks the ONNX link mode

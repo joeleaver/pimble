@@ -84,7 +84,7 @@ rinch-editor-view = { git = "https://github.com/joeleaver/rinch.git", branch = "
 rinch-editor-collab = { git = "https://github.com/joeleaver/rinch.git", branch = "main" }
 
 # CRDT for node content: the same engine rinch's editor collaboration uses.
-yrs = "0.27"
+yrs = "0.28"
 
 # Error handling
 thiserror = "2.0"

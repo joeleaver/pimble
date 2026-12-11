@@ -1,6 +1,7 @@
 # Format gate contract: upgrading without breaking a shared store
 
-Status: **decided 2026-12-11; built (server side) 2026-12-11**, see "Built" at the end;
+Status: **decided 2026-12-11; built (server side) 2026-12-11; writes 2 with the move to yrs
+0.28 (joeleaver/pimble#55)**, see "Built" at the end;
 the app's banner and Update button (section 5) and the accounts service's version report
 (section 7) are still to build. Joe asked for it: "What's a non-destructive
 way to upgrade? For at least some of the time multiple people might be sharing the same
@@ -289,8 +290,9 @@ devices, never store content.
 
 ## Built (server side, 2026-12-11)
 
-- `pimble_core::format`: `READS = 2`, `WRITES = 1` (this build reads 2, writes 1 until the
-  yrs 0.28 move raises it), `Formats`, `PeerFormat` (`reads=2; writes=1; app=0.38.0`;
+- `pimble_core::format`: `READS = 2`, `WRITES = 2` (the gate's own build wrote 1; the move to
+  yrs 0.28, #55, raised it in the same release, section 7), `Formats`, `PeerFormat`
+  (`reads=2; writes=2; app=0.38.0`;
   absent or unparsable is 1/1). A server's formats are `ServerConfig::formats`
   (`StoreManager::with_formats`), so tests run a build that writes 2 beside one that reads 1.
 - Every connection announces: `PimbleClient` (header on the desktop, `pimble_format` query

@@ -69,7 +69,7 @@ use yrs::types::text::TextRef;
 use yrs::types::{Event, PathSegment};
 use yrs::undo::UndoManager;
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, GetString, Map, MapPrelim, MapRef, OffsetKind, Origin, Out, ReadTxn,
+    Any, Array, ArrayPrelim, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, OffsetKind, Origin, Out, ReadTxn,
     StateVector, Text, TextPrelim, Transact, TransactionMut,
 };
 
@@ -252,7 +252,9 @@ pub struct Board {
 
 impl Board {
     /// The board at `root[path[0]][path[1]]...` of `doc`. Intermediate maps
-    /// are made by [`BoardTxn::create`].
+    /// are made by [`BoardTxn::create`]. `root` must be a root-level map of
+    /// `doc` (as `NodeDoc::data_root` is): [`Board::watch`] observes it
+    /// with a `pimble_crdt::RootWatch`, which panics on a nested map.
     pub fn new(doc: Doc, root: MapRef, path: &[&str]) -> Self {
         assert!(!path.is_empty(), "a board lives under a key");
         Self { doc, root, path: path.iter().map(|k| Arc::from(*k)).collect(), origin: None }
@@ -408,16 +410,27 @@ impl Board {
     /// brought up to date by re-reading only what changed
     /// ([`crate::BoardSnapshot::update`]). `None` until the board exists.
     pub fn watch(&self) -> Option<BoardWatch> {
-        let board = {
+        {
             let txn = self.doc.transact();
-            self.board_map(&txn)?
-        };
+            self.board_map(&txn)?;
+        }
         let changes = Arc::new(Mutex::new(Changes::default()));
         let sink = changes.clone();
-        let subscription = board.observe_deep(move |txn, events| {
+        // The board is nested under `root`, so the watch observes `root`
+        // (pimble_crdt::RootWatch says why) and reads only the events under
+        // the board's path, as paths relative to the board.
+        let prefix = self.path.clone();
+        let watch = pimble_crdt::RootWatch::observe(&self.doc, &self.root, move |txn, events| {
             let mut c = sink.lock().unwrap();
             for event in events.iter() {
-                let path = event.path();
+                let Some(path) = within(event.path(), &prefix) else {
+                    // Above the board: the board itself created, replaced or
+                    // removed under one of the maps that hold it.
+                    if names_board(txn, event, &prefix) {
+                        c.all = true;
+                    }
+                    continue;
+                };
                 match path.front() {
                     // The board map itself: its values, or a whole subtree replaced.
                     None => {
@@ -456,7 +469,7 @@ impl Board {
                 }
             }
         });
-        Some(BoardWatch { changes, _subscription: subscription })
+        Some(BoardWatch { changes, _watch: watch })
     }
 
     /// A per-person undo manager over this board (contract section 4): it
@@ -522,11 +535,37 @@ impl Changes {
     }
 }
 
+/// `path` (an event's, relative to the board's root) with the board's own
+/// `prefix` taken off: the event's path relative to the board. `None` when
+/// the event is not on the board or inside it.
+fn within(mut path: yrs::types::Path, prefix: &[Arc<str>]) -> Option<yrs::types::Path> {
+    for key in prefix {
+        match path.pop_front() {
+            Some(PathSegment::Key(k)) if k == *key => {}
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+/// Whether `event`, on a map above the board, changed the key that holds
+/// the board (or a map on the way to it).
+fn names_board(txn: &TransactionMut, event: &Event, prefix: &[Arc<str>]) -> bool {
+    let path = event.path();
+    if path.len() >= prefix.len() || !path.iter().zip(prefix).all(|(seg, key)| matches!(seg, PathSegment::Key(k) if k == key)) {
+        return false;
+    }
+    match event {
+        Event::Map(e) => e.keys(txn).contains_key(&prefix[path.len()]),
+        _ => false,
+    }
+}
+
 /// A subscription to a board's changes (see [`Board::watch`]); dropping it
 /// ends the subscription.
 pub struct BoardWatch {
     changes: Arc<Mutex<Changes>>,
-    _subscription: yrs::Subscription,
+    _watch: pimble_crdt::RootWatch,
 }
 
 impl BoardWatch {
@@ -664,7 +703,7 @@ impl<'a, 'doc> BoardTxn<'a, 'doc> {
             };
         }
         let board = map;
-        board.insert(self.txn, V, Any::BigInt(VERSION));
+        board.insert(self.txn, V, Any::from(VERSION));
         board.insert(self.txn, MARKUP_VISIBLE, true);
         let layers: MapRef = board.insert(self.txn, LAYERS, MapPrelim::default());
         board.insert(self.txn, ELEMENTS, MapPrelim::default());
@@ -699,7 +738,7 @@ impl<'a, 'doc> BoardTxn<'a, 'doc> {
             };
         }
         let board = map;
-        board.insert(self.txn, V, Any::BigInt(VERSION));
+        board.insert(self.txn, V, Any::from(VERSION));
         board.insert(self.txn, MARKUP_VISIBLE, raw.markup_visible);
         let layers: MapRef = board.insert(self.txn, LAYERS, MapPrelim::default());
         let elements: MapRef = board.insert(self.txn, ELEMENTS, MapPrelim::default());
@@ -3697,8 +3736,8 @@ fn write_brush(txn: &mut TransactionMut, map: &MapRef, preset: &str, settings: &
     let mut brush = HashMap::new();
     for (k, v) in settings_fields(settings) {
         let any = match v {
-            SettingValue::N(n) => Any::Number(n as f64),
-            SettingValue::Curve(c) => Any::Array(vec![Any::Number(c.at0 as f64), Any::Number(c.at1 as f64), Any::Number(c.gamma as f64)].into()),
+            SettingValue::N(n) => Any::from(n as f64),
+            SettingValue::Curve(c) => Any::Array(vec![Any::from(c.at0 as f64), Any::from(c.at1 as f64), Any::from(c.gamma as f64)].into()),
         };
         brush.insert(k.to_string(), any);
     }
@@ -3720,7 +3759,7 @@ fn selection_any(s: &crate::paint_ops::Selection) -> Any {
         }
         Selection::Lasso(points) => {
             m.insert("kind".to_string(), Any::String("lasso".into()));
-            let n: Vec<Any> = points.iter().flat_map(|p| [Any::Number(p.x as f64), Any::Number(p.y as f64)]).collect();
+            let n: Vec<Any> = points.iter().flat_map(|p| [Any::from(p.x as f64), Any::from(p.y as f64)]).collect();
             m.insert("points".to_string(), Any::Array(n.into()));
         }
     }
@@ -3728,7 +3767,7 @@ fn selection_any(s: &crate::paint_ops::Selection) -> Any {
 }
 
 fn pixel_transform_any(t: &crate::paint_ops::PixelTransform) -> Any {
-    Any::Array(t.to_array().iter().map(|v| Any::Number(*v as f64)).collect::<Vec<_>>().into())
+    Any::Array(t.to_array().iter().map(|v| Any::from(*v as f64)).collect::<Vec<_>>().into())
 }
 
 /// Write a paint operation's own keys into its (new) map.
@@ -3758,14 +3797,14 @@ fn write_paint_op(txn: &mut TransactionMut, map: &MapRef, op: &crate::paint_ops:
             point_fields(&mut seed, "x", "y", f.seed);
             map.insert(txn, paint_keys::SEED, Any::Map(Arc::new(seed)));
             map.insert(txn, paint_keys::COLOR, f.color.to_hex());
-            map.insert(txn, paint_keys::TOLERANCE, Any::Number(f.tolerance as f64));
+            map.insert(txn, paint_keys::TOLERANCE, Any::from(f.tolerance as f64));
             map.insert(txn, paint_keys::CLIP, Any::Map(Arc::new(rect_fields(&f.clip.normalized()))));
             if !f.contiguous {
                 map.insert(txn, paint_keys::CONTIGUOUS, false);
             }
         }
         PaintBody::Retouch(r) => {
-            map.insert(txn, paint_keys::STRENGTH, Any::Number(r.strength as f64));
+            map.insert(txn, paint_keys::STRENGTH, Any::from(r.strength as f64));
             write_brush(txn, map, &r.preset, &r.settings, &r.points);
         }
         PaintBody::Move(m) => {
@@ -3816,7 +3855,6 @@ fn read_fields<T: ReadTxn>(txn: &T, map: &MapRef) -> Vec<(String, String)> {
             let value = match value {
                 Out::Any(Any::String(s)) => s.to_string(),
                 Out::Any(Any::Number(n)) => n.to_string(),
-                Out::Any(Any::BigInt(n)) => n.to_string(),
                 Out::Any(Any::Bool(b)) => b.to_string(),
                 _ => return None,
             };
@@ -3920,12 +3958,12 @@ fn scale_of(m: &HashMap<String, Any>) -> Option<crate::measure::Scale> {
 fn scale_any(s: &crate::measure::Scale) -> Any {
     let mut m: HashMap<String, Any> = HashMap::new();
     m.insert("unit".into(), Any::from(s.unit.as_str()));
-    m.insert("per_unit".into(), Any::Number(s.per_unit));
+    m.insert("per_unit".into(), Any::from(s.per_unit));
     if let Some(l) = &s.label {
         m.insert("label".into(), Any::from(l.as_str()));
     }
     if let Some(p) = s.precision {
-        m.insert("precision".into(), Any::Number(p as f64));
+        m.insert("precision".into(), Any::from(p as f64));
     }
     if s.off {
         m.insert("off".into(), Any::Bool(true));
@@ -3964,14 +4002,14 @@ fn gradient_any(g: &Gradient) -> Any {
     let mut m: HashMap<String, Any> = HashMap::new();
     m.insert("type".into(), Any::from(g.kind.as_str()));
     for (k, v) in [("x1", g.from.x), ("y1", g.from.y), ("x2", g.to.x), ("y2", g.to.y)] {
-        m.insert(k.into(), Any::Number(v as f64));
+        m.insert(k.into(), Any::from(v as f64));
     }
     let stops: Vec<Any> = g
         .stops
         .iter()
         .map(|s| {
             let mut sm: HashMap<String, Any> = HashMap::new();
-            sm.insert("offset".into(), Any::Number(s.offset as f64));
+            sm.insert("offset".into(), Any::from(s.offset as f64));
             sm.insert("color".into(), Any::from(s.color.to_hex()));
             Any::from(sm)
         })
@@ -4266,7 +4304,7 @@ fn author_of(out: Option<Out>) -> Option<Author> {
 fn transform_any(t: &Transform) -> Any {
     let mut m = HashMap::new();
     for (k, v) in [("tx", t.tx), ("ty", t.ty), ("rot", t.rot), ("sx", t.sx), ("sy", t.sy)] {
-        m.insert(k.to_string(), Any::Number(v as f64));
+        m.insert(k.to_string(), Any::from(v as f64));
     }
     Any::Map(Arc::new(m))
 }
@@ -4274,14 +4312,14 @@ fn transform_any(t: &Transform) -> Any {
 fn rect_fields(r: &Rect) -> HashMap<String, Any> {
     let mut m = HashMap::new();
     for (k, v) in [("x", r.x), ("y", r.y), ("w", r.w), ("h", r.h)] {
-        m.insert(k.to_string(), Any::Number(v as f64));
+        m.insert(k.to_string(), Any::from(v as f64));
     }
     m
 }
 
 fn point_fields(m: &mut HashMap<String, Any>, kx: &str, ky: &str, p: Point) {
-    m.insert(kx.to_string(), Any::Number(p.x as f64));
-    m.insert(ky.to_string(), Any::Number(p.y as f64));
+    m.insert(kx.to_string(), Any::from(p.x as f64));
+    m.insert(ky.to_string(), Any::from(p.y as f64));
 }
 
 fn end_any(end: &End) -> Any {
@@ -4315,8 +4353,8 @@ fn geom_any(geom: &Geom) -> Any {
         Geom::Picture(p) => {
             let mut m = rect_fields(&p.rect);
             m.insert("src".into(), Any::String(p.src.as_str().into()));
-            m.insert("px_w".into(), Any::BigInt(p.px_w as i64));
-            m.insert("px_h".into(), Any::BigInt(p.px_h as i64));
+            m.insert("px_w".into(), Any::from(p.px_w as i64));
+            m.insert("px_h".into(), Any::from(p.px_h as i64));
             if let Some(crop) = &p.crop {
                 m.insert("crop".into(), Any::Map(Arc::new(rect_fields(crop))));
             }
@@ -4363,9 +4401,9 @@ fn path_fields(p: &crate::path::PathGeom) -> HashMap<String, Any> {
             let mut nums = Vec::with_capacity(sp.anchors.len() * 7);
             for a in &sp.anchors {
                 for v in [a.p.x, a.p.y, a.h_in.x, a.h_in.y, a.h_out.x, a.h_out.y] {
-                    nums.push(Any::Number(v as f64));
+                    nums.push(Any::from(v as f64));
                 }
-                nums.push(Any::Number(a.mode.code() as f64));
+                nums.push(Any::from(a.mode.code() as f64));
             }
             let mut m = HashMap::new();
             m.insert("closed".to_string(), Any::Bool(sp.closed));
@@ -4449,11 +4487,7 @@ fn field(m: &HashMap<String, Any>, key: &str) -> Option<f32> {
 }
 
 fn number(any: &Any) -> Option<f64> {
-    match any {
-        Any::Number(n) => Some(*n),
-        Any::BigInt(i) => Some(*i as f64),
-        _ => None,
-    }
+    pimble_crdt::any_f64(any)
 }
 
 fn any_str(any: &Any) -> Option<&str> {

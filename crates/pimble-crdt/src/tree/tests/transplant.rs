@@ -160,7 +160,7 @@ fn transplant_keeps_the_shapes_of_data() {
         let mut txn = doc.ydoc().transact_mut();
         let board: MapRef = data.insert(&mut txn, "board:b1", MapPrelim::default());
         let mut geom = std::collections::HashMap::new();
-        geom.insert("x".to_string(), Any::Number(1.5));
+        geom.insert("x".to_string(), Any::Number(yrs::Number::Float(1.5)));
         board.insert(&mut txn, "geom", Any::Map(geom.into()));
         let points: ArrayRef = board.insert(&mut txn, "points", ArrayPrelim::default());
         points.push_back(&mut txn, Any::Buffer(vec![1u8, 2, 3].into()));

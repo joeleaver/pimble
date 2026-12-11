@@ -36,6 +36,10 @@ svgtypes = "0.16"
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 uuid = { workspace = true, features = ["js"] }
 
+[dev-dependencies]
+# Plugin data beside a board, written as a plugin writes it (`NodeDoc::set_data`).
+serde_json = { workspace = true }
+
 # The pyramid test bounds a render by the thread's CPU clock
 # (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`), which a loaded machine does not
 # stretch the way it stretches a wall clock.

@@ -215,7 +215,9 @@ mod tests {
 
         let store = LocalStore::open(&store_path).await.unwrap();
         assert_eq!(store.id, store_id);
-        assert_eq!(store.manifest().version, StoreManifest::CURRENT_VERSION);
+        // Every document is written by this build, so the migrated store is
+        // of the format it writes (docs/FORMAT_GATE_CONTRACT.md section 3).
+        assert_eq!((store.format(), store.manifest().version), (pimble_core::format::WRITES, StoreManifest::GATED_VERSION));
         assert_migrated(&store, root_id, &nodes, "Old Store").await;
         assert!(!tfs::exists(&store_path.join("store.yrs")), "the tree document is retired");
         assert!(tfs::exists(&store_path.join("store.yrs.migrated")));
@@ -239,7 +241,8 @@ mod tests {
         assert_eq!(snapshot(&store_path), files_before, "no document was rewritten");
         assert_eq!(tfs::read(store_path.join("manifest.json")).unwrap(), manifest_before);
         let manifest_json = tfs::read_to_string(store_path.join("manifest.json")).unwrap();
-        assert!(manifest_json.contains("\"version\": 4"), "{manifest_json}");
+        assert!(manifest_json.contains(&format!("\"version\": {}", StoreManifest::GATED_VERSION)), "{manifest_json}");
+        assert!(manifest_json.contains(&format!("\"format\": {}", pimble_core::format::WRITES)), "{manifest_json}");
     }
 
     /// A crash between writing the migrated documents and retiring
