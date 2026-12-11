@@ -98,15 +98,17 @@ online**, the format is recorded with the store, not only judged between live pe
   older app then refuses to open that store's folder: in 0.37.2 its row reads `could not
   open`, and its tooltip carries the old sentence ("predates the formats this version reads
   ... must be re-imported", which sends people to the wrong action and cannot be changed
-  in old builds). It also leaves the store out of its saved open-store list
-  (`state/stores.rs`), so after updating the person opens it again once with File > Open
-  Store. This build's sentence for a manifest it does not read is
+  in old builds). It does not drop the store from `state.json`'s `open_stores` (0.37.2
+  rewrites that list only when a store opens or closes), so after updating the store
+  opens again on its own (observed 2026-12-11 on the local stack). This build's sentence for a manifest it does not read is
   "This store was written by a newer Pimble. Update Pimble to open it."
 - **Hosted vault stores:** the hosted server keeps the same manifest for a vault store. It
   cannot see what the ciphertext holds, so it raises `format` to what the connection that
   appends (`vaultAppend`) or stores a snapshot (`vaultSnapshot`) states, never below its
   `writes`, and it trusts that number: a client lying about its format only locks out
-  older members, which it could also do by writing garbage.
+  older members, which it could also do by writing garbage. A new build that joins a
+  hosted store (`cloud-add-hosted`, "Add Hosted Store...") raises it to format 2 at once,
+  before the person writes anything (observed 2026-12-11 on the local stack).
 - **Relayed stores:** the owner's relay twin is a local store with its own manifest, so the
   rule above applies to it; when the owner is offline a member is already plainly offline.
 - **The accounts service** records nothing new about stores (`HostedStore` stays as it is):
@@ -171,7 +173,15 @@ append raises it.
   does not write to them.
 - **Web, `by: This`:** the same banner; the page asks the service worker for the new build
   at once (`registration.update()`, not waiting for Update), and Update reloads once
-  `pimble-update-ready` fires.
+  `pimble-update-ready` fires. Update asks again and waits for the answer (at most 20 s,
+  `PimbleHub.checkForUpdate`): a new build that took over is reloaded into; with no
+  service worker (a private window, a refused registration), nothing newer in it, a
+  failure or no answer, the page reloads for the newest page the network has, noting its
+  own build in `sessionStorage`. When that reload brings the same build back, the banner
+  says "No newer Pimble is available here yet." beside Update, which works again; only a
+  click reloads, so there is no loop.
+- **Desktop, a check that finds nothing:** the sentence beside Update says so ("No newer
+  Pimble is available yet.", or why the check failed), and Update works again.
 - **`by: Remote`:** no Update button; the sentence names whose Pimble is old when it is
   known (a folder computer's name, the store's owner for a relay).
 
@@ -355,3 +365,52 @@ devices, never store content.
   vault blob is taken to be of the format the hosted store held when it was sent, an
   upper bound (the hosted server does not keep each append's own format).
 
+
+## Built (app side and version reporting, 2026-12-11)
+
+- **A refused call names its store.** `pimble_client::ClientError::UpdateRequired { data,
+  message }` (a -32012 whose data parses as `UpdateRequiredData`), `ApiError::UpdateRequired
+  { store }`; `pimble_api::rpc::Connector::update_required` is told the store of every
+  refused call (`RpcBackend::err`), and the desktop's and the browser's connectors send
+  `BackendEvent::UpdateRequired { store_id }`. The app keeps those stores in
+  `AppStore::update_refused` until it is updated. A plugin reads the refusal as before, a
+  `Server` error of code -32012 (the ABI did not change).
+- **Which stores, and the words:** `crates/pimble-app/src/update_required.rs`. A store needs
+  `This` updated when a call about it was refused, else whatever its link's state says.
+  `by: Remote` names the owner for a store reached through the relay ("ann@...'s computer
+  runs an older Pimble ...") and the server's host for a plain link; a hosted store's other
+  side is Pimble Cloud, never the old one, so it gets the plain sentence. A folder store's
+  old computer is the sentence in the store's warnings (section 6), not a link state.
+- **Banner and status bar:** each pane whose document's store needs an update shows the
+  sentence above its content (`pane_view/pane.rs`, `pimble-pane__update-required`), and the
+  status bar shows it for the first such store, `This` before `Remote`. With `by: This`
+  both offer **Update** (`update_required::action`): desktop "Restart to update to
+  {version}" when a release is staged, "Looking for the update..." while a check runs, the
+  download page (`https://pimble.app/download.html`) when the updater does not manage this
+  copy, else "Update", which runs `update::check_now`; browser "Update" asks the service
+  worker again and reloads when the new build is ready, "Reload to update" once it is. The
+  status bar's own "Restart to update" hides while the update-required line offers it.
+  Editors are not locked: what this device writes stays here and on every peer that reads
+  it.
+- **The browser asks at once:** the first refusal (or a link in `UpdateRequired { by:
+  This }`) calls `PimbleHub.checkForUpdate()` (`web/hub.js`: the service worker
+  registration's `update()`), once per page; `pimble-update-ready` reaches the app as
+  `BackendEvent::WebUpdateReady { build }`, which sets `update_ready`, says so in the status
+  bar and reloads if Update was clicked.
+- **A store a newer Pimble wrote:** `openStore` answers -32012 with the store's id and
+  `StoreManifest::TOO_NEW`; `StoreOpenFailed` carries `update_required`, the saved store's
+  row reads `update required` (tooltip: the sentence) with the same Update beside it, and
+  the store stays in the saved open-store list so it opens after the update.
+- **Version reporting:** `pimble-server`'s `cloud::mint_token` sends `X-Pimble-Format`
+  (`HttpRequest::headers`, sent by the desktop's reqwest and the worker's fetch alike). The
+  accounts service records it on every `/api/v1/token` (`crates/pimble-cloud/src/devices.rs`,
+  type `DeviceVersion` in `schema.rhype`): one row per device (a session), `app` "" and
+  1/1 for a build that says nothing, forgotten hourly once unseen for 30 days. A failure to
+  record is logged and the token is minted all the same. The operator reads it with
+  `pimble-cloud --device-versions` against the database `RHYPEDB_ADDR` names
+  (docs/DEPLOY.md).
+- **Tests:** `pimble-client`/`pimble-api` error tests, `format_gate.rs`
+  `opening_a_store_a_newer_pimble_wrote_is_an_update_required_naming_it`, `pimble-server`
+  `cloud::sessions` `a_token_request_says_this_builds_formats`, `pimble-app`
+  `update_required` and `state::stores` tests, `pimble-cloud` `devices` unit tests and the
+  integration test `devices::a_token_request_records_the_pimble_its_device_runs`.

@@ -14,12 +14,15 @@ use super::rows::{REVEAL_ROW, TREE_ROWS};
 /// The row of a saved store still opening, or one that did not open
 /// (docs/STARTUP_CONTRACT.md "Each saved store has its row at once"): the
 /// store row's look, a spinner while it opens, and why not once it did not.
-fn opening_row_view(__scope: &mut RenderScope, opening: &crate::state::OpeningStore) -> NodeHandle {
+fn opening_row_view(__scope: &mut RenderScope, store: AppStore, opening: &crate::state::OpeningStore) -> NodeHandle {
     let icon_el = render_tabler_icon(__scope, if opening.error.is_some() { TablerIcon::DatabaseX } else { TablerIcon::Database }, TablerIconStyle::Outline);
     let failed = opening.error.is_some();
     let words = opening.row_words();
     let tooltip = opening.row_tooltip();
     let name = opening.name.clone();
+    // A store a newer Pimble wrote offers the update that opens it
+    // (docs/FORMAT_GATE_CONTRACT.md section 5).
+    let update_required = opening.update_required;
     rsx! {
         span {
             class: "rinch-tree__label",
@@ -39,6 +42,12 @@ fn opening_row_view(__scope: &mut RenderScope, opening: &crate::state::OpeningSt
                 class: if failed { "pimble-tree__opening pimble-tree__opening--failed" } else { "pimble-tree__opening" },
                 {words}
             }
+            span {
+                class: "pimble-tree__update-action",
+                style: {move || if update_required && crate::update_required::action(store).enabled() { "" } else { "display: none;" }},
+                onclick: move || crate::update_required::act(store),
+                {move || crate::update_required::action(store).label()}
+            }
         }
     }
 }
@@ -51,7 +60,7 @@ pub(super) fn render_tree_row(__scope: &mut RenderScope, store: AppStore, tree_s
     // name from the saved list, a spinner and "opening...", or why
     // it did not open. A snapshot: its data carries the error.
     if let Some(opening) = store.opening_row(&node_value) {
-        return opening_row_view(__scope, &opening);
+        return opening_row_view(__scope, store, &opening);
     }
     // A grouping row over shown internal nodes ("Themes"): no node.
     if let Some(group) = crate::state::internal_group(&node_value) {

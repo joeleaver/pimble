@@ -104,7 +104,7 @@ impl AppStore {
             list.iter()
                 .map(|o| {
                     let rank = crate::persistence::store_rank(&o.path);
-                    (rank, TreeNodeData::new(format!("{OPENING_ROW}{}", o.path), format!("{}|{}", o.name, o.error.clone().unwrap_or_default())))
+                    (rank, TreeNodeData::new(format!("{OPENING_ROW}{}", o.path), format!("{}|{}|{}", o.name, o.error.clone().unwrap_or_default(), o.update_required)))
                 })
                 .collect()
         });

@@ -13,6 +13,7 @@ pub mod checkpoints;
 pub mod claims;
 pub mod config;
 pub mod db;
+pub mod devices;
 pub mod error;
 pub mod jwt;
 pub mod kdf_decoy;
@@ -94,5 +95,6 @@ pub async fn build_router(config: Config) -> anyhow::Result<Router> {
     // clock of their own.
     notify::spawn(state.clone());
     watches::spawn(state.clone());
+    devices::spawn(state.clone());
     Ok(router_from_state(state))
 }

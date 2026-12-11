@@ -220,6 +220,19 @@ jkbase logs -f --service pimble    # tail the hosted Pimble server
 jkbase deployments                 # history; jkbase rollback --version N to revert
 ```
 
+**Which Pimble each device runs** (docs/FORMAT_GATE_CONTRACT.md section 7): every
+`/api/v1/token` records the version and formats its request announced, per device (a
+session), for 30 days. Before raising a format, or when someone reports a refusal, read it
+through the database's reach plane:
+
+```bash
+jkbase db proxy --project pimble &                          # 127.0.0.1:4200 (key: jkbase db key create)
+RHYPEDB_ADDR=127.0.0.1:4200 cargo run -p pimble-cloud --release -- --device-versions
+```
+
+It prints one line per device (last seen, version, reads, writes, account, session), then
+how many devices run each version; `unknown` with reads 1 is a build from before the gate.
+
 ## Alpha diagnostics (pimble-diagnostics)
 
 A jkbase project of its own: `diagnostics/` (its README has the first deploy and the

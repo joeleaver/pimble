@@ -162,7 +162,7 @@ what its entry said is "regressed", and the server asks the store's link for it 
 Tests run at a zero budget (`pimble-store` feature `test-budget`;
 `PIMBLE_TEST_DOC_BUDGET=unlimited` keeps everything).
 
-### Format gate (server side built 2026-12-11)
+### Format gate (built 2026-12-11)
 
 Contract: `docs/FORMAT_GATE_CONTRACT.md`. A build reads and writes document formats
 (`pimble_core::format`: `READS = 2`, `WRITES = 1` until the yrs 0.28 move). Every
@@ -180,6 +180,17 @@ longer reads it is ended before it is sent anything; a link whose remote reads l
 the gate format, or that is refused with -32012, stops (`SyncState::UpdateRequired { by:
 Remote | This }`, badge "update required") until its link is started again. The relay's tunnel says
 `"formats": true` in `serve` and then gets members opened with kind 4 (`format\ntoken`).
+`openStore` on a manifest this build does not read is -32012 too, naming the store.
+
+The app (`crates/pimble-app/src/update_required.rs`): `Connector::update_required` turns
+every refused call into `BackendEvent::UpdateRequired`, kept in `AppStore::update_refused`;
+that or the link's state puts a banner over the store's panes and a line in the status bar,
+with **Update** (the desktop's updater, or the download page for a copy it does not manage;
+in the browser `PimbleHub.checkForUpdate()` at once and a reload once
+`pimble-update-ready` fires). A saved store a newer Pimble wrote reads `update required`
+with the same Update and stays saved. Every `/api/v1/token` carries `X-Pimble-Format`, and
+the accounts service keeps the last one per device for 30 days (`DeviceVersion`,
+`pimble-cloud --device-versions`, docs/DEPLOY.md). Diagnosis only.
 
 ### Mounts (local, done 2026-09-14)
 

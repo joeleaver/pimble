@@ -13,19 +13,23 @@ pub struct OpeningStore {
     pub name: String,
     /// Why it did not open, once it did not.
     pub error: Option<String>,
+    /// It did not open because a newer Pimble wrote it
+    /// (docs/FORMAT_GATE_CONTRACT.md section 5): its row offers the update.
+    pub update_required: bool,
 }
 
 impl OpeningStore {
     pub fn new(path: &str) -> Self {
         let file = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let name = file.strip_suffix(".pimble").map(str::to_string).unwrap_or(file);
-        Self { path: path.to_string(), name, error: None }
+        Self { path: path.to_string(), name, error: None, update_required: false }
     }
 
     /// What its row says beside the name: "opening..." or why not.
     pub fn row_words(&self) -> String {
         match &self.error {
             None => "opening...".to_string(),
+            Some(_) if self.update_required => "update required".to_string(),
             Some(_) => "could not open".to_string(),
         }
     }
@@ -169,8 +173,9 @@ impl AppStore {
         }
     }
 
-    /// The store from `path` did not open: its row says why.
-    pub fn opening_failed(&self, path: &str, why: &str) {
+    /// The store from `path` did not open: its row says why, and offers the
+    /// update when a newer Pimble wrote it (`update_required`).
+    pub fn opening_failed(&self, path: &str, why: &str, update_required: bool) {
         let known = untracked(|| self.opening_stores.with(|list| list.iter().any(|o| o.path == path)));
         if !known {
             self.opening_stores.update(|list| list.push(OpeningStore::new(path)));
@@ -178,6 +183,7 @@ impl AppStore {
         self.opening_stores.update(|list| {
             if let Some(o) = list.iter_mut().find(|o| o.path == path) {
                 o.error = Some(why.to_string());
+                o.update_required = update_required;
             }
         });
         self.bump_tree_structure();
@@ -238,10 +244,12 @@ impl AppStore {
     /// the stores opening side by side, saving only the open ones as each
     /// opened would forget the rest if Pimble closed mid-start. A store that
     /// could not open is left out, as before (decided in
-    /// docs/STARTUP_CONTRACT.md "Built").
+    /// docs/STARTUP_CONTRACT.md "Built"), except one a newer Pimble wrote:
+    /// it opens once this one is updated (docs/FORMAT_GATE_CONTRACT.md
+    /// section 5), so it stays in the list.
     pub fn store_paths_to_save(&self) -> Vec<String> {
         let mut paths = self.all_store_local_paths();
-        let opening: Vec<String> = untracked(|| self.opening_stores.with(|list| list.iter().filter(|o| o.error.is_none()).map(|o| o.path.clone()).collect()));
+        let opening: Vec<String> = untracked(|| self.opening_stores.with(|list| list.iter().filter(|o| o.error.is_none() || o.update_required).map(|o| o.path.clone()).collect()));
         for path in opening {
             if paths.contains(&path) {
                 continue;
@@ -356,7 +364,7 @@ mod tests {
         assert!(parse_tree_value(&rows[1].value).is_none(), "no store or node acts on it");
         assert!(app.store_paths_to_save().contains(&"/home/me/Dropbox/Personal.pimble".to_string()), "a store still opening stays in the saved list");
 
-        app.opening_failed("/home/me/Dropbox/Personal.pimble", "The folder is not there.");
+        app.opening_failed("/home/me/Dropbox/Personal.pimble", "The folder is not there.", false);
         let failed = untracked(|| app.build_tree_data_structural());
         assert_ne!(rows[1].label, failed[1].label, "the row is drawn again with why");
         let opening = app.opening_row(&failed[1].value).unwrap();
@@ -369,6 +377,24 @@ mod tests {
         assert_eq!(app.opening_row(&failed[1].value).unwrap().error, None);
         app.finish_opening("/home/me/Dropbox/Personal.pimble");
         assert_eq!(untracked(|| app.build_tree_data_structural()).len(), 1);
+    }
+
+    /// docs/FORMAT_GATE_CONTRACT.md section 5: a store a newer Pimble wrote
+    /// says `update required` on its row, not `could not open`, and stays in
+    /// the saved list so it opens once this Pimble is updated.
+    #[test]
+    fn a_store_a_newer_pimble_wrote_says_update_required_and_stays_saved() {
+        let (app, _, _) = store_with_a_child();
+        let path = "/home/me/Dropbox/Newer.pimble";
+        app.begin_opening(path);
+        let before = untracked(|| app.build_tree_data_structural());
+        app.opening_failed(path, pimble_core::StoreManifest::TOO_NEW, true);
+        let after = untracked(|| app.build_tree_data_structural());
+        assert_ne!(before[1].label, after[1].label, "the row is drawn again");
+        let opening = app.opening_row(&after[1].value).unwrap();
+        assert_eq!(opening.row_words(), "update required");
+        assert!(opening.row_tooltip().ends_with(pimble_core::StoreManifest::TOO_NEW), "{}", opening.row_tooltip());
+        assert!(app.store_paths_to_save().contains(&path.to_string()), "it opens after the update");
     }
 
     /// A store's index state rides its own signal (the row's words follow it

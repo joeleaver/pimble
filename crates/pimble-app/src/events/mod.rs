@@ -104,10 +104,12 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
 
             BackendEvent::Disconnected => connection::disconnected(store),
 
-            BackendEvent::StoreOpenFailed { path, message } => {
+            BackendEvent::StoreOpenFailed { path, message, update_required } => {
                 tracing::warn!("Store {} could not be opened: {}", path, message);
-                store.opening_failed(path, message);
+                store.opening_failed(path, message, *update_required);
             }
+            BackendEvent::UpdateRequired { store_id } => crate::update_required::refused(store, *store_id),
+            BackendEvent::WebUpdateReady { build } => crate::update_required::web_update_ready(store, build),
 
             BackendEvent::IndexStateChanged { store_id, state } => {
                 store.set_index_state(*store_id, state.clone());

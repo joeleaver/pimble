@@ -11,7 +11,7 @@ use crate::rinch_editor::Editor;
 use crate::state::AppStore;
 
 use super::actions::{close_pane, focus_pane, split_pane};
-use super::document::{editor_read_only, pane_access, pane_icon, pane_out_of_step, pane_people, pane_title};
+use super::document::{editor_read_only, pane_access, pane_icon, pane_out_of_step, pane_people, pane_title, pane_update_required};
 use super::{press_in_view, EDITOR_KEEPS_ITS_PRESSES, PRESS_HEARD, PRESS_IN_VIEW, RELEASE_IN_VIEW};
 
 /// One pane slot: its title strip, the read-only sentence when it applies,
@@ -323,6 +323,28 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
                 class: "pimble-pane__out-of-step",
                 style: {move || if pane_out_of_step(store, pane).is_some() { "" } else { "display: none;" }},
                 {move || pane_out_of_step(store, pane).map(|entry| crate::out_of_step::notice(&entry)).unwrap_or_default()}
+            }
+            // The store holds changes from a newer Pimble, or its other side
+            // is too old (docs/FORMAT_GATE_CONTRACT.md section 5): the
+            // sentence, and Update when it is this Pimble that must be.
+            div {
+                class: "pimble-pane__update-required",
+                style: {move || if pane_update_required(store, pane).is_some() { "" } else { "display: none;" }},
+                span {
+                    {move || pane_update_required(store, pane).map(|(id, by)| crate::update_required::sentence(store, id, by)).unwrap_or_default()}
+                }
+                span {
+                    class: {move || if crate::update_required::action(store).enabled() { "pimble-pane__update-required-action" } else { "pimble-pane__update-required-action pimble-pane__update-required-action--busy" }},
+                    style: {move || if matches!(pane_update_required(store, pane), Some((_, pimble_core::UpdateBy::This))) { "" } else { "display: none;" }},
+                    onclick: move || crate::update_required::act(store),
+                    {move || crate::update_required::action(store).label()}
+                }
+                // What the last Update found when it found nothing.
+                span {
+                    class: "pimble-pane__update-required-found",
+                    style: {move || if matches!(pane_update_required(store, pane), Some((_, pimble_core::UpdateBy::This))) && store.update_found_nothing.with(Option::is_some) { "" } else { "display: none;" }},
+                    {move || store.update_found_nothing.get().unwrap_or_default()}
+                }
             }
             // The same sentence a refused write comes back with, so a
             // reader meets one wording everywhere.

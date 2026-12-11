@@ -35,7 +35,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             };
             match c.open_store(&path).await {
                 Ok(store) => Some(BackendEvent::StoreOpened { store }),
-                Err(e) => Some(BackendEvent::StoreOpenFailed { path, message: error_message_client(&e) }),
+                Err(e) => Some(BackendEvent::StoreOpenFailed { path, update_required: e.is_update_required(), message: error_message_client(&e) }),
             }
         }
 

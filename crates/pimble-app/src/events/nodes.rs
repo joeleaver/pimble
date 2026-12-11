@@ -250,6 +250,7 @@ pub(super) fn store_changed(
             // Carries only the state — keep whatever remote endpoint
             // is already known (decision 6, docs/SYNC_CONTRACT.md).
             store.update_sync_state(*store_id, state.clone());
+            crate::update_required::link_state(store, state);
             // A link reads how the account holds the store each
             // time it connects, and connects again when the grant
             // changes (a role the owner changed, a share stopped):

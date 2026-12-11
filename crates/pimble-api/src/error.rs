@@ -43,6 +43,11 @@ pub enum ApiError {
     /// (docs/RELAY_CONTRACT.md): it is read from what this client holds and
     /// takes no change until that computer is back.
     OwnerOffline { sentence: String },
+    /// The store holds changes from a newer Pimble than this client reads
+    /// (`-32012 update_required`, docs/FORMAT_GATE_CONTRACT.md section 4):
+    /// nothing was changed, and this client must be updated to go on. The
+    /// store the server named, when it named one.
+    UpdateRequired { store: Option<pimble_core::StoreId> },
     /// Any other error the server answered with, by its code.
     Server { code: i32, message: String },
     /// Something that should not happen did (a document that does not load).
@@ -66,6 +71,7 @@ impl ApiError {
             | ApiError::Offline { sentence }
             | ApiError::OwnerOffline { sentence }
             | ApiError::Failed { sentence } => sentence.clone(),
+            ApiError::UpdateRequired { .. } => pimble_rpc::UPDATE_REQUIRED_MESSAGE.to_string(),
             ApiError::Server { message, .. } => message.clone(),
         }
     }
@@ -181,6 +187,8 @@ impl From<ClientError> for ApiError {
             },
             ClientError::Server { code: -32005, message } => ApiError::EncryptedStore { sentence: message },
             ClientError::Server { code: -32010, message } => ApiError::NotAvailable { sentence: message },
+            ClientError::UpdateRequired { data, .. } => ApiError::UpdateRequired { store: Some(data.store_id) },
+            ClientError::Server { code: pimble_rpc::UPDATE_REQUIRED_CODE, .. } => ApiError::UpdateRequired { store: None },
             ClientError::Server { code, message } => ApiError::Server { code, message },
             ClientError::Connection(m) => ApiError::Offline { sentence: format!("Pimble's server could not be reached: {m}") },
             ClientError::NotConnected | ClientError::Timeout => {
@@ -245,6 +253,12 @@ mod tests {
         let other = ApiError::from(ClientError::Server { code: -32000, message: "Node not found".into() });
         assert_eq!(other.sentence(), "Node not found");
         assert!(matches!(ApiError::from(ClientError::NotConnected), ApiError::Offline { .. }));
+        // A format refusal names its store when the server said which.
+        let store_id = pimble_core::StoreId::new();
+        let named = ClientError::UpdateRequired { data: pimble_rpc::UpdateRequiredData { store_id, format: 2, reads: 1 }, message: "x".into() };
+        assert_eq!(ApiError::from(named), ApiError::UpdateRequired { store: Some(store_id) });
+        let bare = ClientError::Server { code: pimble_rpc::UPDATE_REQUIRED_CODE, message: "x".into() };
+        assert_eq!(ApiError::from(bare), ApiError::UpdateRequired { store: None });
     }
 
     #[test]
