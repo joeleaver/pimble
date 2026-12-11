@@ -206,6 +206,7 @@ async fn apply_edit_with_a_peers_new_node_reaches_get_children() {
                 node_id: *node_id,
                 client_id: "peer".into(),
                 operation: EditOperation::IncrementalChanges { changes: b64(update) },
+                format: None,
             })
             .await
             .unwrap();

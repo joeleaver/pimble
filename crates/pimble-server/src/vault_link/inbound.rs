@@ -78,7 +78,12 @@ pub(super) async fn handle_remote_notification(
         Some((mark, parts)) => (*mark, Unit::Parts { mark: *mark, parts: parts.iter().map(|(p, b)| (*p, b.as_str())).collect() }),
         None => (protocol::Mark::One(*seq), Unit::Whole { mark: protocol::Mark::One(*seq), blob: blob.as_str() }),
     };
-    match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, link_id, Repair::Debounced).await? {
+    // The blob is of the format the remote stated as it sent it (its
+    // store's, risen to the append's before announcing it); a group's last
+    // part was announced last, so its notification's covers the group
+    // (docs/FORMAT_GATE_CONTRACT.md section 3).
+    let from = Writer { client_id: Some(link_id), format: progress.remote.format_of(notif.format) };
+    match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, from, Repair::Debounced).await? {
         Applying::Applied(update) => {
             progress.advance(doc_id, &update);
             mark.apply(progress.cursor(doc_id));

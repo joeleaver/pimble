@@ -80,6 +80,7 @@ impl RpcHandler {
     ) -> Result<CreateNodeResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!(
             "Creating {} node '{}' in store {}",
@@ -140,6 +141,7 @@ impl RpcHandler {
     ) -> Result<CreateNodeResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Comment)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!("Creating {} attachment of node {} in store {}", request.node_type, request.host_id, request.store_id);
 
@@ -191,6 +193,7 @@ impl RpcHandler {
     ) -> Result<EmptyResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!(
             "Deleting node {} from store {}",
@@ -255,6 +258,7 @@ impl RpcHandler {
     ) -> Result<EmptyResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!("Undeleting node {} in store {}", request.node_id, request.store_id);
         let (store_id, node_id) = (request.store_id, request.node_id);

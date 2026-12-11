@@ -86,6 +86,7 @@ impl RpcHandler {
     pub(super) async fn handle_list_entries(&self, ext: &Extensions, request: ListEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!("Listing the entries under node {} in store {}", request.node_id, request.store_id);
 
@@ -108,6 +109,7 @@ impl RpcHandler {
     pub(super) async fn handle_get_entries(&self, ext: &Extensions, request: GetEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!("Getting {} entries from store {}", request.node_ids.len(), request.store_id);
         if request.node_ids.len() > MAX_GET_ENTRIES {
@@ -131,6 +133,7 @@ impl RpcHandler {
     pub(super) async fn handle_all_entries(&self, ext: &Extensions, request: AllEntriesRequest) -> Result<EntriesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!("Getting every entry of store {}", request.store_id);
 

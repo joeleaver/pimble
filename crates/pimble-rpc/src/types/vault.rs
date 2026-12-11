@@ -141,6 +141,13 @@ pub struct VaultAppendRequest {
     /// an older one would store a part as a whole blob.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<VaultPart>,
+    /// The format of the store the blob's plaintext came from, as the
+    /// sender's gate format when it sealed it (docs/FORMAT_GATE_CONTRACT.md
+    /// section 3): the store rises to it (and never below the connection's
+    /// `writes`) before the blob is stored. Absent from a sender from before
+    /// the format travelled with the bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +234,13 @@ pub struct VaultFetchResponse {
     /// 20 MiB edit held part of it and waited for the rest for ever).
     #[serde(default, skip_serializing_if = "is_zero_seq")]
     pub snapshot_seq: u64,
+    /// The store's format as this answer was made, after its entries were
+    /// read (docs/FORMAT_GATE_CONTRACT.md section 3): every blob in it is of
+    /// at most that format, and a reader merging them rises to it first.
+    /// Absent from a server from before the format travelled with the bytes
+    /// (its store holds format 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
 }
 
 fn is_zero_seq(n: &u64) -> bool {
@@ -261,6 +275,7 @@ impl VaultFetchResponse {
             self.keys = page.keys;
         }
         self.more = page.more;
+        self.format = self.format.max(page.format);
     }
 }
 
@@ -286,6 +301,13 @@ pub struct VaultSnapshotRequest {
     /// one. Every part names the same `upto_seq`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<VaultPart>,
+    /// The format of the store the blob's plaintext came from, as the
+    /// sender's gate format when it sealed it (docs/FORMAT_GATE_CONTRACT.md
+    /// section 3): the store rises to it (and never below the connection's
+    /// `writes`) before the blob is stored. Absent from a sender from before
+    /// the format travelled with the bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

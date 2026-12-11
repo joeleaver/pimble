@@ -36,16 +36,20 @@ impl RpcHandler {
 
         // Every store under one read lock: the hits, their judgements and
         // each store's `as_of` are of one state.
+        let reads = self.peer_reads(ext);
         let manager = self.store_manager.read().await;
         let mut judges: HashMap<StoreId, Judge> = HashMap::new();
         let mut scanned: Vec<ScannedStore> = Vec::new();
         let mut hits: Vec<Hit> = Vec::new();
         for place in &request.stores {
             let store = place.store_id;
-            // A store the caller may not read, one not open here and an
-            // encrypted one (no structure on this server) are not looked
-            // in, as a client that cannot hold a store does not look in it.
-            if authorize(&principal, store, Access::Read).is_err() || manager.store_kind(store) == Some(StoreKind::Vault) {
+            // A store the caller may not read, one not open here, an
+            // encrypted one (no structure on this server) and one whose
+            // format the caller's build does not read
+            // (docs/FORMAT_GATE_CONTRACT.md section 4) are not looked in,
+            // as a client that cannot hold a store does not look in it.
+            let unreadable = manager.gate_format(store).is_some_and(|format| format > reads);
+            if authorize(&principal, store, Access::Read).is_err() || manager.store_kind(store) == Some(StoreKind::Vault) || unreadable {
                 continue;
             }
             if !judges.contains_key(&store) {

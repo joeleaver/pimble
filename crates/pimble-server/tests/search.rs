@@ -57,7 +57,7 @@ async fn set_text(
     let doc = NodeDoc::from_plain_text(text).unwrap();
     let content_b64 = base64::engine::general_purpose::STANDARD.encode(doc.save());
     handler
-        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id, client_id: "seed".into(), operation: EditOperation::IncrementalChanges { changes: content_b64 } })
+        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id, client_id: "seed".into(), operation: EditOperation::IncrementalChanges { changes: content_b64 }, format: None })
         .await
         .unwrap();
 }

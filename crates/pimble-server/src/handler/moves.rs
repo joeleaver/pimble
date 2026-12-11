@@ -121,6 +121,7 @@ impl RpcHandler {
     ) -> Result<MoveNodeResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!(
             "Moving node {} to parent {} in store {}",
@@ -217,6 +218,7 @@ impl RpcHandler {
     ) -> Result<MoveNodesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         // Each node once, and the order to move them in (`move_order`, the
         // browser's vault client's too): every node goes to the same place,
@@ -264,7 +266,9 @@ impl RpcHandler {
     ) -> Result<TransplantNodeResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.from_store_id, Access::Write)?;
+        self.require_readable(ext, request.from_store_id).await?;
         authorize(&principal, request.to_store_id, Access::Write)?;
+        self.require_readable(ext, request.to_store_id).await?;
         self.reject_if_vault(request.from_store_id).await?;
         self.reject_if_vault(request.to_store_id).await?;
         info!(

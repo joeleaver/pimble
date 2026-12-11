@@ -23,6 +23,7 @@ pub use devices::InheritedDevice;
 pub mod error;
 pub mod faults;
 mod folder_watch;
+mod format_link;
 #[cfg(not(target_arch = "wasm32"))]
 mod fs_util;
 mod grant;

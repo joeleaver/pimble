@@ -93,6 +93,7 @@ impl PimbleClient {
                 keys,
                 discussion: false,
                 part: None,
+                format: None,
             })
             .await
             .map_err(rpc_error)?;
@@ -122,6 +123,7 @@ impl PimbleClient {
                 keys,
                 discussion: true,
                 part: None,
+                format: None,
             })
             .await
             .map_err(rpc_error)?;
@@ -377,6 +379,7 @@ impl PimbleClient {
                 blob,
                 covers_prefix: true,
                 part: None,
+                format: None,
             })
             .await
             .map_err(rpc_error)?;

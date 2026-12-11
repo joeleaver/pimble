@@ -10,13 +10,20 @@ pub enum StoreError {
     #[error("Store not found: {0}")]
     StoreNotFound(StoreId),
 
-    /// A manifest version this crate neither reads nor migrates
+    /// A manifest version older than this crate migrates
     /// (docs/NODE_DOCUMENT_CONTRACT.md section 3: version 3 is migrated at
-    /// open, version 4 is current).
+    /// open, versions 4 and 5 are current).
     #[error(
-        "Store at {path:?} predates the formats this version reads (found manifest version {version}, expected 3 or 4) and must be re-imported"
+        "Store at {path:?} predates the formats this version reads (found manifest version {version}, expected 3, 4 or 5) and must be re-imported"
     )]
     UnsupportedFormat { path: PathBuf, version: u32 },
+
+    /// A manifest written by a newer Pimble than this build reads
+    /// (docs/FORMAT_GATE_CONTRACT.md section 3): its version, or its
+    /// documents' format, is above what this build reads. Nothing was
+    /// touched.
+    #[error("This store was written by a newer Pimble. Update Pimble to open it.")]
+    WrittenByNewer { path: PathBuf, version: u32, format: u32 },
 
     #[error("Node not found: {0}")]
     NodeNotFound(NodeId),

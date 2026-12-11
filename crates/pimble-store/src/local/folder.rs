@@ -127,7 +127,9 @@ pub(crate) fn merge_manifests(base: &StoreManifest, ours: &StoreManifest, theirs
     let mut merged = ours.clone();
     merged.name = pick(&base.name, &ours.name, &theirs.name);
     merged.root_node_id = pick(&base.root_node_id, &ours.root_node_id, &theirs.root_node_id);
-    merged.version = ours.version.max(theirs.version);
+    // Neither the version nor the documents' format is ever lowered
+    // (docs/FORMAT_GATE_CONTRACT.md section 3).
+    merged.keep_highest_format(theirs);
     merged.created_at = ours.created_at.min(theirs.created_at);
     merged.modified_at = ours.modified_at.max(theirs.modified_at);
     // Scope roots only grow. When theirs holds one ours lacks, the union
@@ -311,6 +313,11 @@ impl LocalStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        if self.tree.resident(node_id).is_none() {
+            return Ok(());
+        }
+        // The manifest says the newer format before any file holds it.
+        self.raise_to_written_format().await?;
         let Some(doc) = self.tree.resident(node_id) else { return Ok(()) };
         let bytes = doc.save();
         atomic_write(&self.disk, &path, &bytes).await?;

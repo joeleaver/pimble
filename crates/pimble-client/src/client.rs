@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+use pimble_core::format::PeerFormat;
 use pimble_core::AuthMethod;
 use tracing::debug;
 use url::Url;
@@ -79,6 +80,28 @@ pub fn url_with_access_token(url: &Url, token: &str) -> Url {
     out
 }
 
+/// `url` with `pimble_format=<value>` added to its query (replacing any
+/// there), how a browser's `WebSocket` announces the document formats its
+/// build reads and writes (docs/FORMAT_GATE_CONTRACT.md section 2), as it
+/// carries its credential.
+pub fn url_with_format(url: &Url, format: &PeerFormat) -> Url {
+    let mut out = url.clone();
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != pimble_core::format::QUERY_PARAMETER)
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    {
+        let mut query = out.query_pairs_mut();
+        query.clear();
+        for (k, v) in &kept {
+            query.append_pair(k, v);
+        }
+        query.append_pair(pimble_core::format::QUERY_PARAMETER, &format.to_string());
+    }
+    out
+}
+
 /// Turn a failed [`PimbleClient::connect_with_auth`] at `url` into the
 /// decision-5 wording (docs/history/HARDENING_CONTRACT.md): a rejected WebSocket
 /// handshake carries the HTTP status jsonrpsee's transport reported
@@ -141,7 +164,20 @@ impl PimbleClient {
     ///
     /// Accepts HTTP URLs (http://, https://) and automatically converts them
     /// to WebSocket URLs (ws://, wss://).
+    ///
+    /// The handshake announces this build's document formats
+    /// (docs/FORMAT_GATE_CONTRACT.md section 2); see
+    /// [`PimbleClient::connect_announcing`] for a server's own link, which
+    /// announces the server's.
     pub async fn connect_with_auth(url: impl AsRef<str>, auth: &AuthMethod) -> Result<Self> {
+        Self::connect_announcing(url, auth, Some(&PeerFormat::this_build())).await
+    }
+
+    /// [`PimbleClient::connect_with_auth`], announcing `format` as the
+    /// connection's (`X-Pimble-Format` natively, the `pimble_format` query
+    /// parameter in a browser), or nothing at all with `None`, as a build
+    /// before the gate does (a test's old peer).
+    pub async fn connect_announcing(url: impl AsRef<str>, auth: &AuthMethod, format: Option<&PeerFormat>) -> Result<Self> {
         let base_url: Url = url
             .as_ref()
             .parse()
@@ -163,7 +199,7 @@ impl PimbleClient {
             other => return Err(ClientError::Connection(format!("Unsupported scheme: {}", other))),
         };
 
-        let client = Self::open_socket(&ws_url, auth, base_url.clone()).await?;
+        let client = Self::open_socket(&ws_url, auth, format, base_url.clone()).await?;
 
         // `ws_url` may carry the credential on wasm32, so only the base URL is
         // ever logged.
@@ -197,8 +233,12 @@ impl PimbleClient {
     /// Open the WebSocket to `ws_url`, carrying `auth` in a request header
     /// (`crate::websocket`).
     #[cfg(not(target_arch = "wasm32"))]
-    async fn open_socket(ws_url: &Url, auth: &AuthMethod, base_url: Url) -> Result<Self> {
+    async fn open_socket(ws_url: &Url, auth: &AuthMethod, format: Option<&PeerFormat>, base_url: Url) -> Result<Self> {
         let mut headers: Vec<(HeaderName, HeaderValue)> = Vec::new();
+        if let Some(format) = format {
+            let value = HeaderValue::from_str(&format.to_string()).map_err(|e| ClientError::Connection(format!("Invalid format header: {}", e)))?;
+            headers.push((HeaderName::from_static(pimble_core::format::HEADER), value));
+        }
         match auth {
             AuthMethod::None => {}
             AuthMethod::Bearer { token } => {
@@ -243,7 +283,12 @@ impl PimbleClient {
     /// `Bearer` and `ApiKey` both put their secret there and the server tries
     /// each of its verifiers against it.
     #[cfg(target_arch = "wasm32")]
-    async fn open_socket(ws_url: &Url, auth: &AuthMethod, base_url: Url) -> Result<Self> {
+    async fn open_socket(ws_url: &Url, auth: &AuthMethod, format: Option<&PeerFormat>, base_url: Url) -> Result<Self> {
+        let ws_url = match format {
+            Some(format) => url_with_format(ws_url, format),
+            None => ws_url.clone(),
+        };
+        let ws_url = &ws_url;
         let ws_url = match auth {
             AuthMethod::None => ws_url.clone(),
             AuthMethod::Bearer { token } => url_with_access_token(ws_url, token),
@@ -297,7 +342,13 @@ impl PimbleClient {
     /// the error a client eventually sees always explains which of the two
     /// happened.
     pub async fn connect_with_auth_describing_errors(url: &Url, auth: &AuthMethod) -> Result<Self> {
-        Self::connect_with_auth(url.as_str(), auth)
+        Self::connect_announcing_describing_errors(url, auth, &PeerFormat::this_build()).await
+    }
+
+    /// [`PimbleClient::connect_with_auth_describing_errors`], announcing
+    /// `format` (a server connecting to a remote announces its own).
+    pub async fn connect_announcing_describing_errors(url: &Url, auth: &AuthMethod, format: &PeerFormat) -> Result<Self> {
+        Self::connect_announcing(url.as_str(), auth, Some(format))
             .await
             .map_err(|e| ClientError::Connection(describe_connect_error(url, &e)))
     }
@@ -329,6 +380,16 @@ mod tests {
                 ("access_token".to_string(), "fresh".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn the_format_goes_in_the_query_beside_the_token() {
+        let url: Url = "wss://pimble.example/rpc?pimble_format=stale".parse().unwrap();
+        let format = PeerFormat { formats: pimble_core::format::Formats { reads: 2, writes: 1 }, app: Some("0.38.0".into()) };
+        let out = url_with_access_token(&url_with_format(&url, &format), "abc");
+        let pairs: Vec<(String, String)> = out.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        assert_eq!(pairs, vec![("pimble_format".into(), "reads=2; writes=1; app=0.38.0".into()), ("access_token".into(), "abc".into())]);
+        assert_eq!(PeerFormat::parse(Some(&pairs[0].1)), format);
     }
 
     #[test]

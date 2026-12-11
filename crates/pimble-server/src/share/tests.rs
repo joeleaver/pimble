@@ -63,7 +63,7 @@ fn a_shares_state_is_the_links_then_the_scopes_then_the_keys() {
 }
 
 fn change(store_id: StoreId, kind: StoreChangeKind) -> LocalChange {
-    LocalChange::Store(StoreChangedNotification { store_id, change_kind: kind, source_client_id: Some("vault-link:x".into()), update: None, entry: None, at: None })
+    LocalChange::Store(StoreChangedNotification { store_id, change_kind: kind, source_client_id: Some("vault-link:x".into()), update: None, entry: None, at: None, format: None })
 }
 
 #[tokio::test]

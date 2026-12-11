@@ -26,6 +26,14 @@
 //! `crate::principal`'s module doc comment for how that reaches a handler
 //! method.
 //!
+//! **The `PeerFormat`.** Beside the principal, every request gets the
+//! document formats its connection announced (docs/FORMAT_GATE_CONTRACT.md
+//! section 2): the `X-Pimble-Format` header, else the `pimble_format` query
+//! parameter, else `1/1` (a build before the gate, or anything unparsable).
+//! A call that did not come through this edge (in-process, a worker's port)
+//! carries none, and is judged as this server's own build
+//! (`RpcHandler::require_readable`).
+//!
 //! Also home to the server token file (decision 3): 32 random bytes,
 //! base64url without padding, used by `pimble-cli server`/`token` and by
 //! [`crate::server::PimbleServer`] callers that want one.
@@ -125,6 +133,8 @@ where
             return Box::pin(async move { Ok(text_response(http::StatusCode::FORBIDDEN, "Origin header is not allowed\n")) });
         }
 
+        let peer_format = extract_format(&request);
+        request.extensions_mut().insert(peer_format);
         let credential = extract_credential(&request);
         let token = self.token.clone();
         let jwt = self.jwt.clone();
@@ -202,6 +212,21 @@ pub fn extract_credential<B>(request: &HttpRequest<B>) -> Option<String> {
         }
     }
     None
+}
+
+/// The document formats `request`'s connection announced: the
+/// `X-Pimble-Format` header, then the `pimble_format` query parameter (a
+/// browser's WebSocket cannot set headers); absent or unparsable is `1/1`.
+pub fn extract_format<B>(request: &HttpRequest<B>) -> pimble_core::format::PeerFormat {
+    use pimble_core::format::{PeerFormat, HEADER, QUERY_PARAMETER};
+    if let Some(value) = request.headers().get(HEADER).and_then(|v| v.to_str().ok()) {
+        return PeerFormat::parse(Some(value));
+    }
+    let from_query = request
+        .uri()
+        .query()
+        .and_then(|query| url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == QUERY_PARAMETER).map(|(_, v)| v.into_owned()));
+    PeerFormat::parse(from_query.as_deref())
 }
 
 /// The [`Principal`] for `credential`, given the configured static `token`
@@ -395,5 +420,18 @@ mod tests {
         let whitespace_path = dir.path().join("whitespace-token");
         std::fs::write(&whitespace_path, "  \n").unwrap();
         load_or_create_token(&whitespace_path).expect_err("a whitespace-only token file must be an error too");
+    }
+
+    /// docs/FORMAT_GATE_CONTRACT.md section 2: the header first, then the
+    /// query parameter, and `1/1` without either.
+    #[test]
+    fn the_peer_format_comes_from_the_header_or_the_query() {
+        use pimble_core::format::Formats;
+        let both = request_with(&[("x-pimble-format", "reads=2; writes=2; app=0.38.0")], "/rpc?pimble_format=reads%3D3%3B+writes%3D3");
+        assert_eq!(extract_format(&both).formats, Formats { reads: 2, writes: 2 });
+        let query = request_with(&[], "/rpc?access_token=t&pimble_format=reads%3D2%3B+writes%3D1");
+        assert_eq!(extract_format(&query).formats, Formats { reads: 2, writes: 1 });
+        assert_eq!(extract_format(&request_with(&[], "/rpc")).formats, Formats::UNANNOUNCED);
+        assert_eq!(extract_format(&request_with(&[("x-pimble-format", "nonsense")], "/rpc")).formats, Formats::UNANNOUNCED);
     }
 }

@@ -68,6 +68,17 @@ struct ComputerFile {
     name: String,
     last_seen: DateTime<Utc>,
     version: String,
+    /// The formats its Pimble reads and writes (docs/FORMAT_GATE_CONTRACT.md
+    /// section 6); absent in a file of a Pimble before the gate, which reads
+    /// and writes 1.
+    #[serde(default = "unannounced")]
+    reads: u32,
+    #[serde(default = "unannounced")]
+    writes: u32,
+}
+
+fn unannounced() -> u32 {
+    pimble_core::format::UNANNOUNCED
 }
 
 /// A running folder task; dropping it stops the task (and the watch it holds).
@@ -246,7 +257,15 @@ impl RpcHandler {
     /// Write this computer's `computers/<presence id>.json` into the folder.
     async fn write_presence(&self, store_id: StoreId, path: &Path) {
         let device = presence_id(&self.device_entry(store_id).await.device);
-        let file = ComputerFile { device: device.clone(), name: computer_name(), last_seen: Utc::now(), version: self.version().to_string() };
+        let formats = self.formats();
+        let file = ComputerFile {
+            device: device.clone(),
+            name: computer_name(),
+            last_seen: Utc::now(),
+            version: self.version().to_string(),
+            reads: formats.reads,
+            writes: formats.writes,
+        };
         let dir = path.join(pimble_store::LocalStore::COMPUTERS_DIR);
         let disk = self.disk();
         let written = async {
@@ -265,6 +284,9 @@ impl RpcHandler {
         let own = presence_id(&self.device_entry(store_id).await.device);
         let mut others = Vec::new();
         let disk = self.disk();
+        // What the store holds, or will once this computer writes to it:
+        // the warning comes before the first document of a newer format.
+        let format = self.store_format(store_id).await.unwrap_or(pimble_core::format::UNANNOUNCED).max(self.formats().writes);
         if let Ok(entries) = disk.list(path.join(pimble_store::LocalStore::COMPUTERS_DIR)).await {
             for entry in entries {
                 let file = entry.path;
@@ -277,7 +299,8 @@ impl RpcHandler {
                     continue;
                 }
                 let older = pimble_core::version_older(&computer.version, self.version());
-                others.push(OtherComputer { name: computer.name, last_seen: computer.last_seen, version: computer.version, older });
+                let cannot_read = computer.reads < format;
+                others.push(OtherComputer { name: computer.name, last_seen: computer.last_seen, version: computer.version, older, cannot_read });
             }
         }
         others.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));

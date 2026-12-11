@@ -16,6 +16,7 @@ pub fn share_state_text(state: &SyncState) -> &'static str {
         SyncState::Syncing => "Handing the key and the scope over...",
         SyncState::Offline => "Offline. The rest goes up when this device reconnects.",
         SyncState::Conflict { .. } => "This share could not be set up.",
+        SyncState::UpdateRequired { by } => by.sentence(),
     }
 }
 

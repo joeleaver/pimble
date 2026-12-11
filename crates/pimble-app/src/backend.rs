@@ -119,9 +119,13 @@ impl Local {
             Ok(client) => Arc::new(client),
             Err(e) => {
                 tracing::error!("Connecting to the server failed: {e}");
+                // An older server on the port that will not hand over
+                // (`ConnectError::update_required`) says so in its sentence;
+                // the banner for it is the app's update UI
+                // (docs/FORMAT_GATE_CONTRACT.md section 5).
                 let message = if inner.ever { format!("Reconnection failed: {e}") } else { format!("Failed to connect: {e}") };
                 self.emit(BackendEvent::Error { message });
-                return Err(e);
+                return Err(e.sentence);
             }
         };
         inner.ever = true;

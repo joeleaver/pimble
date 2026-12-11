@@ -50,6 +50,13 @@ impl ClientError {
         self.code() == Some(-32011)
     }
 
+    /// Whether the server refused the call because the store holds changes
+    /// from a newer Pimble than this connection said it reads (`-32012`,
+    /// docs/FORMAT_GATE_CONTRACT.md section 4).
+    pub fn is_update_required(&self) -> bool {
+        self.code() == Some(pimble_rpc::UPDATE_REQUIRED_CODE)
+    }
+
     /// Whether the server does not know the method (`-32601`): a server from
     /// before it, which a caller treats as "not here" and carries on.
     pub fn is_method_not_found(&self) -> bool {

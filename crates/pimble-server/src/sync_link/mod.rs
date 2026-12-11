@@ -29,6 +29,7 @@ use std::time::Duration;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use pimble_client::PimbleClient;
+use pimble_core::format::Formats;
 use pimble_core::{AuthMethod, NodeId, RemoteEndpoint, StoreId, SyncState};
 use pimble_rpc::{StoreChangeKind, StoreChangedNotification};
 use pimble_store::SyncConfig;
@@ -37,7 +38,7 @@ use pimble_host::{Runtime, Task};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::handler::{LocalChange, Placement, Repair, RpcHandler};
+use crate::handler::{LocalChange, Placement, Repair, RpcHandler, Writer};
 
 mod account;
 mod reconcile;
@@ -159,19 +160,6 @@ struct LinkState {
     last_sync: Arc<Mutex<Option<DateTime<Utc>>>>,
 }
 
-/// Coarse state category, ignoring `Synced`'s embedded timestamp, so
-/// [`set_state`] can tell a real transition (worth an `info!` log and a
-/// local `SyncStateChanged` notification) from `last_sync` simply advancing
-/// after another applied change.
-fn state_kind(state: &SyncState) -> u8 {
-    match state {
-        SyncState::Offline => 0,
-        SyncState::Syncing => 1,
-        SyncState::Synced { .. } => 2,
-        SyncState::Conflict { .. } => 3,
-    }
-}
-
 /// Update the link's watch channel and, on an actual transition between
 /// state categories, log it and notify the store's local subscribers
 /// (decision 6). Called after every applied change too (to keep `last_sync`
@@ -185,7 +173,7 @@ fn state_kind(state: &SyncState) -> u8 {
 /// keystroke.
 async fn set_state(handler: &RpcHandler, link: &LinkState, state: SyncState) {
     let previous = link.state_tx.borrow().clone();
-    let transitioned = state_kind(&previous) != state_kind(&state);
+    let transitioned = !previous.same_kind(&state);
     let crossed_synced =
         matches!(previous, SyncState::Synced { .. }) || matches!(state, SyncState::Synced { .. });
 
@@ -269,6 +257,18 @@ async fn run_loop(handler: RpcHandler, remote: RemoteEndpoint, link_id: String, 
                 // once, which reads it and mints a token from it. The cycle
                 // was synced, so the waits started over above.
             }
+            Err(e) if crate::format_link::update_required_in(&e).is_some() => {
+                // Retrying would be refused again until somebody updates:
+                // the link stays stopped, its state saying whose Pimble,
+                // until it is started again (`crate::format_link`).
+                let by = crate::format_link::update_required_in(&e).expect("matched above");
+                warn!("Sync link for store {} to {} stopped: {}", store_id, remote.url, e);
+                set_state(&handler, &link, SyncState::UpdateRequired { by }).await;
+                // Documents asked to be reconciled again wait for the next
+                // link's full reconcile.
+                while again_rx.recv().await.is_some() {}
+                return;
+            }
             Err(e) if crate::grant::waits_for_sign_in(&e) => {
                 // An expired session is said once, by `crate::grant::mint`;
                 // no account at all is this link's to say. Until someone
@@ -335,7 +335,7 @@ async fn connect_and_sync(
         (connection.client, Some(connection.connected_as))
     } else {
         let auth = handler.credentials().resolve(&remote.url, &remote.auth).await;
-        let client = PimbleClient::connect_with_auth(remote.url.as_str(), &auth)
+        let client = PimbleClient::connect_announcing(remote.url.as_str(), &auth, Some(&handler.announced_format()))
             .await
             .map_err(|e| anyhow::anyhow!("{}", pimble_client::describe_connect_error(&remote.url, &e)))?;
         (client, None)
@@ -353,13 +353,17 @@ async fn connect_and_sync(
     // neither, and two replicas each holding a repair the other never got
     // do not converge (each would delete the other's duplicate and put its
     // own back, for ever).
+    // Nothing is reconciled or sent to a remote that cannot read the
+    // store, and a remote that refuses this side ends the link
+    // (docs/FORMAT_GATE_CONTRACT.md section 4, `crate::format_link`).
+    let remote_formats = crate::format_link::check_remote(handler, &client, store_id).await?;
     let remote_sub = client
         .subscribe_store_changes(store_id)
         .await
-        .map_err(|e| anyhow::anyhow!("subscribe to {} storeChanged failed: {}", remote.url, e))?;
+        .map_err(|e| crate::format_link::refused(e, format_args!("subscribe to {} storeChanged failed", remote.url)))?;
     let local_rx = handler.subscribe_local_changes().await;
     let (reconcile_tx, mut reconcile_rx) = mpsc::unbounded_channel::<NodeId>();
-    let mut channels = Channels { remote_sub, local_rx, debouncer: Arc::new(ReconcileDebouncer::new(handler.runtime().clone())), reconcile_tx };
+    let mut channels = Channels { remote_sub, local_rx, debouncer: Arc::new(ReconcileDebouncer::new(handler.runtime().clone())), reconcile_tx, remote_formats };
 
     // What was asked to be reconciled again before this connect is part of
     // the full reconcile below.
@@ -382,7 +386,7 @@ async fn connect_and_sync(
             item = channels.remote_sub.next() => {
                 match item {
                     Some(Ok(notif)) => {
-                        handle_remote_notification(handler, store_id, link_id, notif, &channels.debouncer, &channels.reconcile_tx, Repair::Debounced).await?;
+                        handle_remote_notification(handler, store_id, link_id, channels.remote_formats, notif, &channels.debouncer, &channels.reconcile_tx, Repair::Debounced).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     Some(Err(e)) => return Err(anyhow::anyhow!("remote notification decode error: {}", e)),
@@ -392,7 +396,7 @@ async fn connect_and_sync(
             change = channels.local_rx.recv() => {
                 match change {
                     Ok(local_change) => {
-                        forward_local_change(handler, &client, store_id, link_id, local_change, &channels.debouncer, &channels.reconcile_tx).await?;
+                        forward_local_change(handler, &client, store_id, link_id, channels.remote_formats, local_change, &channels.debouncer, &channels.reconcile_tx).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -425,13 +429,13 @@ async fn connect_and_sync(
             // A document whose file was written over with an older copy
             // (`SyncLinkHandle::reconcile_again`).
             Some(node_id) = again_rx.recv() => {
-                reconcile::reconcile_node(handler, &client, store_id, node_id, link_id).await?;
+                reconcile::reconcile_node(handler, &client, store_id, node_id, link_id, channels.remote_formats).await?;
                 set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
             }
             trigger = reconcile_rx.recv() => {
                 match trigger {
                     Some(node_id) => {
-                        reconcile::reconcile_node(handler, &client, store_id, node_id, link_id).await?;
+                        reconcile::reconcile_node(handler, &client, store_id, node_id, link_id, channels.remote_formats).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     None => return Err(anyhow::anyhow!("internal reconcile channel closed")),
@@ -455,6 +459,10 @@ pub(super) struct Channels {
     local_rx: broadcast::Receiver<LocalChange>,
     debouncer: Arc<ReconcileDebouncer>,
     reconcile_tx: mpsc::UnboundedSender<NodeId>,
+    /// What the remote reads and writes: a store that rises above what it
+    /// reads sends it nothing more, and what it sends is never taken to be
+    /// below what it writes (`crate::format_link`).
+    pub(super) remote_formats: Formats,
 }
 
 impl Channels {
@@ -465,7 +473,7 @@ impl Channels {
     pub(super) async fn drain(&mut self, handler: &RpcHandler, client: &PimbleClient, store_id: StoreId, link_id: &str) -> anyhow::Result<()> {
         loop {
             match self.local_rx.try_recv() {
-                Ok(change) => forward_local_change(handler, client, store_id, link_id, change, &self.debouncer, &self.reconcile_tx).await?,
+                Ok(change) => forward_local_change(handler, client, store_id, link_id, self.remote_formats, change, &self.debouncer, &self.reconcile_tx).await?,
                 Err(broadcast::error::TryRecvError::Empty) => break,
                 Err(broadcast::error::TryRecvError::Lagged(n)) => {
                     return Err(anyhow::anyhow!("missed {} local notifications (broadcast lag); reconnecting to reconcile", n));
@@ -478,7 +486,7 @@ impl Channels {
             // is pending, which is the non-blocking read it has no method for.
             match handler.runtime().timeout(Duration::ZERO, self.remote_sub.next()).await {
                 Ok(Some(Ok(notif))) => {
-                    handle_remote_notification(handler, store_id, link_id, notif, &self.debouncer, &self.reconcile_tx, Repair::Later).await?;
+                    handle_remote_notification(handler, store_id, link_id, self.remote_formats, notif, &self.debouncer, &self.reconcile_tx, Repair::Later).await?;
                 }
                 Ok(Some(Err(e))) => return Err(anyhow::anyhow!("remote notification decode error: {}", e)),
                 Ok(None) => return Err(anyhow::anyhow!("remote subscription closed")),
@@ -519,11 +527,16 @@ fn document_of(kind: &StoreChangeKind) -> Option<NodeId> {
 /// Apply one notification received from the remote's `storeChanged`
 /// subscription (decision 2, first bullet): its bytes are merged into the
 /// document it names. A document notification with no bytes (an older peer)
-/// reconciles that one document instead, after a debounce.
+/// reconciles that one document instead, after a debounce. `link_id` is
+/// this link's id, which the remote's echo of this side's own changes
+/// carries; the bytes are of the format the notification states, never
+/// below what the remote writes (`crate::format_link`).
+#[allow(clippy::too_many_arguments)]
 async fn handle_remote_notification(
     handler: &RpcHandler,
     store_id: StoreId,
     link_id: &str,
+    remote: Formats,
     notif: StoreChangedNotification,
     debouncer: &Arc<ReconcileDebouncer>,
     reconcile_tx: &mpsc::UnboundedSender<NodeId>,
@@ -540,7 +553,8 @@ async fn handle_remote_notification(
     match &notif.update {
         Some(update_b64) => {
             let bytes = base64::engine::general_purpose::STANDARD.decode(update_b64)?;
-            apply_update_locally(handler, store_id, node_id, link_id, &bytes, repair).await?;
+            let from = Writer { client_id: Some(link_id), format: remote.format_of(notif.format) };
+            apply_update_locally(handler, store_id, node_id, from, &bytes, repair).await?;
             debug!("Sync link for store {} applied a remote update to node {}", store_id, node_id);
         }
         None => schedule_node_reconcile(debouncer, reconcile_tx, node_id),
@@ -555,11 +569,13 @@ async fn handle_remote_notification(
 /// notifications carry nothing a store subscriber doesn't already get (the
 /// same bytes ride the store notification), so only `LocalChange::Store` is
 /// acted on here.
+#[allow(clippy::too_many_arguments)]
 async fn forward_local_change(
     handler: &RpcHandler,
     client: &PimbleClient,
     store_id: StoreId,
     link_id: &str,
+    remote: Formats,
     change: LocalChange,
     debouncer: &Arc<ReconcileDebouncer>,
     reconcile_tx: &mpsc::UnboundedSender<NodeId>,
@@ -586,7 +602,7 @@ async fn forward_local_change(
     };
     match notif.update {
         Some(changes) => {
-            if reconcile::send_edit(handler, client, store_id, node_id, link_id, changes).await? {
+            if reconcile::send_edit(handler, client, store_id, node_id, link_id, remote, changes).await? {
                 debug!("Sync link for store {} forwarded a local update to node {}", store_id, node_id);
             }
         }
@@ -606,8 +622,12 @@ async fn forward_local_change(
 /// and is skipped with a warning naming it: that document's trouble, never
 /// the link's (docs/DOCS_AT_REST_CONTRACT.md section 5). The remote sends it
 /// again at a later reconcile, once the file is back.
-pub(super) async fn apply_update_locally(handler: &RpcHandler, store_id: StoreId, node_id: NodeId, link_id: &str, update: &[u8], repair: Repair) -> anyhow::Result<()> {
-    match handler.apply_node_update_from(store_id, node_id, update, Some(link_id), repair, Placement::Relayed).await {
+///
+/// `from` is this link and the format of the bytes, as the remote stated
+/// it: the store rises to it before announcing them
+/// (docs/FORMAT_GATE_CONTRACT.md section 3).
+pub(super) async fn apply_update_locally(handler: &RpcHandler, store_id: StoreId, node_id: NodeId, from: Writer<'_>, update: &[u8], repair: Repair) -> anyhow::Result<()> {
+    match handler.apply_node_update_from(store_id, node_id, update, from, repair, Placement::Relayed).await {
         Ok(_) => Ok(()),
         Err(e) if pimble_store::StoreError::is_unreadable_message(e.message()) => {
             warn!("Sync link for store {}: node {} not merged: {}", store_id, node_id, e.message());

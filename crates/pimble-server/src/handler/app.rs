@@ -78,7 +78,12 @@ impl RpcHandler {
     }
 
     pub(super) async fn handle_server_info(&self) -> Result<pimble_rpc::types::ServerInfoResponse, ErrorObjectOwned> {
-        Ok(pimble_rpc::types::ServerInfoResponse { version: self.version.to_string(), hands_over: self.hands_over, host: crate::local::host_kind().to_string() })
+        Ok(pimble_rpc::types::ServerInfoResponse {
+            version: self.version.to_string(),
+            hands_over: self.hands_over,
+            host: crate::local::host_kind().to_string(),
+            announced_formats: Some(self.formats),
+        })
     }
 
     pub(super) async fn handle_hand_over(&self, ext: &Extensions) -> Result<EmptyResponse, ErrorObjectOwned> {

@@ -26,6 +26,7 @@ impl RpcHandler {
             authorize_service_only(&principal, "whoCanOpen")?;
         }
         authorize(&principal, store_id, Access::Read)?;
+        self.require_readable(ext, store_id).await?;
         self.reject_if_vault(store_id).await?;
         {
             let manager = self.store_manager.read().await;

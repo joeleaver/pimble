@@ -104,6 +104,7 @@ mod tests {
             kind: pimble_core::StoreKind::Plain,
             scope_roots: Vec::new(),
             ended_roots: Vec::new(),
+            format: 1,
         };
         tfs::write(store_path.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
 

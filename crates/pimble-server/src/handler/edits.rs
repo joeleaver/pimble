@@ -23,7 +23,7 @@ use super::entries::announced_entry;
 use super::indexer::index_events_for;
 use super::reach::{Reach, require_doc_write, require_in_scope};
 use super::repair::{Placement, Repair};
-use super::{is_link_client, RpcHandler, writes_here};
+use super::{is_link_client, RpcHandler, Writer, writes_here};
 
 /// The parent a node document's update names, for admitting a scoped
 /// member's `applyEdit` of a document the store does not have yet: the
@@ -112,6 +112,7 @@ impl RpcHandler {
             update: None,
             entry: None,
             at,
+            format: None,
         };
         self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
     }
@@ -132,6 +133,10 @@ impl RpcHandler {
             update: update_b64.clone(),
             at: entry.as_ref().map(|entry| entry.version),
             entry,
+            // The gate format as it is sent, read after the store rose to
+            // the update's (docs/FORMAT_GATE_CONTRACT.md section 3): a
+            // replica merging the bytes rises to it first.
+            format: delivery.format,
         };
         // Acquire lock once for both notification types
         let mut registry = self.subscriptions.write().await;
@@ -199,15 +204,21 @@ impl RpcHandler {
     /// Nothing at all happens for an update the document already reflected
     /// (docs/history/HARDENING_CONTRACT.md decision 8: no flush, no
     /// broadcast, no re-index, no repair). Authorisation is the caller's.
+    ///
+    /// `writer` says who sent it and in which format it is written: the
+    /// store's format rises to that before anything is announced, so a
+    /// subscriber or a link that does not read it is never sent these bytes
+    /// (docs/FORMAT_GATE_CONTRACT.md sections 3 and 4).
     pub(crate) async fn apply_node_update_from(
         &self,
         store_id: StoreId,
         node_id: NodeId,
         update: &[u8],
-        source: Option<&str>,
+        writer: Writer<'_>,
         repair: Repair,
         placement: Placement,
     ) -> Result<NodeUpdateEffect, ErrorObjectOwned> {
+        let source = writer.client_id;
         let (effect, kinds, released, entry) = {
             let mut manager = self.store_manager.write().await;
             if placement == Placement::Judged {
@@ -223,6 +234,12 @@ impl RpcHandler {
             // this merge, and where the document stood.
             let waited = before.as_ref().and_then(|e| e.parked.clone().map(|missing| (missing, e.state_vector.clone())));
             let effect = manager.apply_node_update(store_id, node_id, update).await.map_err(to_rpc_error)?;
+            // The store now holds bytes of the writer's format: it says so
+            // before they are announced to anyone (and a no-op merge, which
+            // holds nothing new, raises nothing).
+            if effect.changed || effect.stored {
+                manager.raise_format(store_id, writer.format).await.map_err(to_rpc_error)?;
+            }
             let tree = manager.tree(store_id).map_err(to_rpc_error)?;
             let missing = tree.entry(node_id).and_then(|e| e.parked.clone());
             if missing.is_some() && missing != waited.as_ref().map(|(m, _)| m.clone()) {
@@ -289,6 +306,7 @@ impl RpcHandler {
     pub(super) async fn handle_sync_nodes(&self, ext: &Extensions, request: SyncNodesRequest) -> Result<SyncNodesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!(
             "Sync {} node document(s) in store {} (list unknown: {})",
@@ -389,7 +407,13 @@ impl RpcHandler {
             Vec::new()
         };
 
-        Ok(SyncNodesResponse { nodes, unknown_ids, deferred })
+        drop(manager);
+        // Judged and stated after the diffs were read: they are of at most
+        // the store's format now (docs/FORMAT_GATE_CONTRACT.md section 4), so
+        // a store risen since the top of the call refuses the answer instead
+        // of sending it.
+        let format = self.stamp(ext, request.store_id).await?;
+        Ok(SyncNodesResponse { nodes, unknown_ids, deferred, format })
     }
 
     pub(super) async fn handle_apply_edit(
@@ -400,6 +424,7 @@ impl RpcHandler {
         let principal = principal_of(ext);
         // A commenter's edit of a discussion is judged per document below.
         authorize(&principal, request.store_id, Access::Comment)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
 
         let EditOperation::IncrementalChanges { ref changes } = request.operation;
@@ -462,7 +487,14 @@ impl RpcHandler {
         // bytes (never re-encoded or reinterpreted), indexed, repaired: all
         // in one place, shared with the links.
         let effect = self
-            .apply_node_update_from(request.store_id, request.node_id, &bytes, Some(&request.client_id), Repair::Debounced, placement)
+            .apply_node_update_from(
+                request.store_id,
+                request.node_id,
+                &bytes,
+                Writer { client_id: Some(&request.client_id), format: self.sent_format(ext, request.format) },
+                Repair::Debounced,
+                placement,
+            )
             .await?;
 
         // A person's content edit stamps the node's `modified_at`: as a tree

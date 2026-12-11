@@ -76,7 +76,7 @@ async fn resending_an_applied_content_edit_produces_no_notification_or_modified_
     let base = NodeDoc::from_plain_text("Hello").unwrap();
     let content_b64 = base64::engine::general_purpose::STANDARD.encode(base.save());
     handler
-        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id, client_id: "seed".into(), operation: EditOperation::IncrementalChanges { changes: content_b64 } })
+        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id, client_id: "seed".into(), operation: EditOperation::IncrementalChanges { changes: content_b64 }, format: None })
         .await
         .unwrap();
 
@@ -96,6 +96,7 @@ async fn resending_an_applied_content_edit_produces_no_notification_or_modified_
         node_id,
         client_id: "peer".into(),
         operation: EditOperation::IncrementalChanges { changes: changes_b64 },
+        format: None,
     };
 
     // The real application: must notify.
@@ -174,6 +175,7 @@ async fn resending_an_applied_structure_update_produces_no_notification_or_modif
             node_id: *node_id,
             client_id: "peer".into(),
             operation: EditOperation::IncrementalChanges { changes: base64::engine::general_purpose::STANDARD.encode(update) },
+            format: None,
         })
         .collect();
 

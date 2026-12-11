@@ -18,6 +18,7 @@ use crate::error::Result;
 
 mod cache;
 mod folder;
+mod format;
 pub use cache::Peeked;
 pub use folder::{classify_node_file, conflict_copy_name, ConflictStyle, FolderMerge, NodeFile};
 mod documents;
@@ -119,6 +120,11 @@ pub struct LocalStore {
     /// Store manifest
     manifest: StoreManifest,
 
+    /// The document format this build writes (`Formats::writes`): every
+    /// document file written raises the manifest's `format` to it first
+    /// (docs/FORMAT_GATE_CONTRACT.md section 3, `local/format.rs`).
+    writes: u32,
+
     /// Every node document of the store, tombstones included: an entry each
     /// in the tree's index, read from its file at open, and decoded only
     /// while something needs it (docs/DOCS_AT_REST_CONTRACT.md). A document
@@ -199,8 +205,6 @@ impl LocalStore {
     /// has (docs/NODE_DOCUMENT_CONTRACT.md section 3).
     const STORE_DOC_FILE: &'static str = "store.yrs";
     const MIGRATED_STORE_DOC_FILE: &'static str = "store.yrs.migrated";
-    /// The manifest version of the previous layout, the one `open` migrates.
-    const PREVIOUS_MANIFEST_VERSION: u32 = 3;
 
     /// Keep this computer's own state for the store under `state_root`
     /// (`<state root>/<store id>/`, docs/STORE_FOLDERS_CONTRACT.md rule 1).

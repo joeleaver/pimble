@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use pimble_core::{NodeId, StoreId, StoreManifest};
+use pimble_core::format::Formats;
+use pimble_core::{NodeId, Readable, StoreId, StoreManifest};
 use pimble_crdt::{Entry, NodeDoc, StoreDocument, Tree};
 use pimble_host::{Disk, Runtime};
 use tracing::{info, warn};
@@ -63,7 +64,7 @@ const READS_AT_ONCE: usize = 16;
 impl LocalStore {
     /// Create a new local store at the given path, with a freshly generated id.
     pub async fn create(path: impl AsRef<Path>, name: impl Into<String>) -> Result<Self> {
-        Self::create_on(&Disk::default(), &Runtime::default(), path, name, None, None).await
+        Self::create_on(&Disk::default(), &Runtime::default(), path, name, None, None, Formats::THIS_BUILD.writes).await
     }
 
     /// Like [`LocalStore::create`], but under a chosen `id` rather than a
@@ -72,13 +73,16 @@ impl LocalStore {
     /// local store under the local store's own id). Refusing an id already
     /// open is the caller's job (`StoreManager`), same as for a fresh id.
     pub async fn create_with_id(path: impl AsRef<Path>, name: impl Into<String>, id: StoreId) -> Result<Self> {
-        Self::create_on(&Disk::default(), &Runtime::default(), path, name, Some(id), None).await
+        Self::create_on(&Disk::default(), &Runtime::default(), path, name, Some(id), None, Formats::THIS_BUILD.writes).await
     }
 
     /// [`LocalStore::create`] (or, with `id`, [`LocalStore::create_with_id`])
     /// on `disk`, timed by `runtime`, keeping this computer's own state under
     /// `state_root` (as [`LocalStore::open_in`]) from the first write on: the
-    /// root's first write leaves its private copy too.
+    /// root's first write leaves its private copy too. The store is written
+    /// by a build that writes format `writes` (`Formats::writes`): the root's
+    /// file is its first document, so a build writing 2 creates a store of
+    /// format 2 (docs/FORMAT_GATE_CONTRACT.md section 3).
     pub async fn create_on(
         disk: &Disk,
         runtime: &Runtime,
@@ -86,6 +90,7 @@ impl LocalStore {
         name: impl Into<String>,
         id: Option<StoreId>,
         state_root: Option<&Path>,
+        writes: u32,
     ) -> Result<Self> {
         let disk = disk.clone();
         let path = path.as_ref().to_path_buf();
@@ -126,6 +131,7 @@ impl LocalStore {
             manifest_base: manifest.clone(),
             manifest_hash: Some(content_hash(manifest_json.as_bytes())),
             manifest,
+            writes,
             tree,
             dirty: HashSet::from([root_node_id]),
             link_access: Default::default(),
@@ -182,7 +188,11 @@ impl LocalStore {
         Self::create_replica_on(&Disk::default(), &Runtime::default(), path, id, name, root_node_id, scope_roots).await
     }
 
-    /// [`LocalStore::create_replica_with_scope`] on `disk`, timed by `runtime`.
+    /// [`LocalStore::create_replica_with_scope`] on `disk`, timed by
+    /// `runtime`. A replica is created holding no document, so nothing is
+    /// written in any format yet; it writes this build's format until whoever
+    /// holds it says otherwise (`StoreManager` sets its own, `set_writes`,
+    /// before the first document arrives).
     pub async fn create_replica_on(
         disk: &Disk,
         runtime: &Runtime,
@@ -216,6 +226,7 @@ impl LocalStore {
             kind: pimble_core::StoreKind::Plain,
             scope_roots,
             ended_roots: Vec::new(),
+            format: pimble_core::format::UNANNOUNCED,
         };
 
         let manifest_json = serde_json::to_string_pretty(&manifest)?;
@@ -229,6 +240,7 @@ impl LocalStore {
             manifest_base: manifest.clone(),
             manifest_hash: Some(content_hash(manifest_json.as_bytes())),
             manifest,
+            writes: Formats::THIS_BUILD.writes,
             tree: Tree::from_docs(root_node_id, HashMap::new()),
             dirty: HashSet::new(),
             link_access: Default::default(),
@@ -249,7 +261,7 @@ impl LocalStore {
     /// section 2: repair runs at open). Manifest versions other than the
     /// previous and the current one are refused: nothing older is migrated.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_on(&Disk::default(), &Runtime::default(), path, None).await
+        Self::open_on(&Disk::default(), &Runtime::default(), path, None, Formats::THIS_BUILD).await
     }
 
     /// [`LocalStore::open`], keeping this computer's own state for the store
@@ -259,11 +271,14 @@ impl LocalStore {
     /// Conflict copies a sync tool left in `nodes/` are merged into their
     /// documents and removed (rule 4).
     pub async fn open_in(path: impl AsRef<Path>, state_root: Option<&Path>) -> Result<Self> {
-        Self::open_on(&Disk::default(), &Runtime::default(), path, state_root).await
+        Self::open_on(&Disk::default(), &Runtime::default(), path, state_root, Formats::THIS_BUILD).await
     }
 
-    /// [`LocalStore::open_in`] on `disk`, timed by `runtime`.
-    pub async fn open_on(disk: &Disk, runtime: &Runtime, path: impl AsRef<Path>, state_root: Option<&Path>) -> Result<Self> {
+    /// [`LocalStore::open_in`] on `disk`, timed by `runtime`, by a build
+    /// that reads and writes `formats` (docs/FORMAT_GATE_CONTRACT.md section
+    /// 3): a manifest it does not read is refused before anything is
+    /// touched.
+    pub async fn open_on(disk: &Disk, runtime: &Runtime, path: impl AsRef<Path>, state_root: Option<&Path>, formats: Formats) -> Result<Self> {
         let disk = disk.clone();
         let path = path.as_ref().to_path_buf();
 
@@ -281,13 +296,12 @@ impl LocalStore {
         let manifest_base = manifest.clone();
         let manifest_hash = Some(content_hash(manifest_json.as_bytes()));
 
-        let previous_layout = manifest.version == Self::PREVIOUS_MANIFEST_VERSION;
-        if !previous_layout && manifest.version != StoreManifest::CURRENT_VERSION {
-            return Err(StoreError::UnsupportedFormat {
-                path,
-                version: manifest.version,
-            });
-        }
+        let previous_layout = match manifest.readable_by(formats) {
+            Readable::Yes => false,
+            Readable::Migrate => true,
+            Readable::TooOld => return Err(StoreError::UnsupportedFormat { path, version: manifest.version }),
+            Readable::TooNew => return Err(StoreError::WrittenByNewer { path, version: manifest.version, format: manifest.format }),
+        };
 
         let state_dir = state_root.map(|root| root.join(manifest.id.to_string()));
         if let Some(state_dir) = &state_dir {
@@ -322,7 +336,7 @@ impl LocalStore {
             );
         }
         if previous_layout {
-            manifest.version = StoreManifest::CURRENT_VERSION;
+            manifest.version = manifest.version.max(StoreManifest::CURRENT_VERSION);
         }
 
         // A `sync.json` that does not parse is the link's problem to report
@@ -344,6 +358,7 @@ impl LocalStore {
                 Tree::from_entries(manifest.root_node_id, loaded.entries)
             },
             manifest,
+            writes: formats.writes,
             dirty,
             link_access,
             state_dir,
@@ -528,6 +543,7 @@ mod tests {
             kind: pimble_core::StoreKind::Plain,
             scope_roots: Vec::new(),
             ended_roots: Vec::new(),
+            format: 1,
         };
         tfs::write(
             store_path.join("manifest.json"),
@@ -618,7 +634,7 @@ mod tests {
         let runtime = Runtime::default();
         let path = Path::new("/pimble/replicas/s.pimble");
         disk.create_dir_all(path.parent().unwrap()).await.unwrap();
-        let mut store = LocalStore::create_on(&disk, &runtime, path, "Store", None, None).await.unwrap();
+        let mut store = LocalStore::create_on(&disk, &runtime, path, "Store", None, None, Formats::THIS_BUILD.writes).await.unwrap();
         let root_id = store.root_node_id();
         let (a_id, _) = store.create_node(Node::document("A"), Some(root_id)).await.unwrap();
         let (b_id, _) = store.create_node(Node::document("B"), Some(root_id)).await.unwrap();
@@ -629,7 +645,7 @@ mod tests {
         let raw = Disk::from_arc(below);
         let sealed = raw.read(&file).await.unwrap();
         raw.write(&file, &sealed[..sealed.len() / 2]).await.unwrap();
-        let store = LocalStore::open_on(&disk, &runtime, path, None).await.unwrap();
+        let store = LocalStore::open_on(&disk, &runtime, path, None, Formats::THIS_BUILD).await.unwrap();
         assert!(!store.tree.is_held(a_id), "the half-written document is left out");
         assert!(store.tree.is_held(b_id), "the rest opens");
     }

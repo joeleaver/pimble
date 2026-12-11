@@ -14,6 +14,7 @@ pub mod entry;
 pub mod store;
 pub mod workspace;
 pub mod error;
+pub mod format;
 pub mod plan;
 pub mod metanode;
 pub mod mention;

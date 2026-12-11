@@ -109,7 +109,10 @@ impl RpcHandler {
         // The manager's disk and runtime: a handler is made before anything
         // holds the manager, and one made from a manager in use keeps the
         // defaults.
-        let (disk, runtime) = store_manager.try_read().map(|manager| (manager.disk().clone(), manager.runtime().clone())).unwrap_or_default();
+        let (disk, runtime, formats) = store_manager
+            .try_read()
+            .map(|manager| (manager.disk().clone(), manager.runtime().clone(), manager.formats()))
+            .unwrap_or_default();
         Self {
             store_manager,
             subscriptions: Arc::new(RwLock::new(SubscriptionRegistry::new())),
@@ -154,6 +157,7 @@ impl RpcHandler {
             disk,
             http: crate::server::default_http(),
             runtime,
+            formats,
         }
     }
 
@@ -329,6 +333,18 @@ impl RpcHandler {
     /// The Pimble version this server reports.
     pub(crate) fn version(&self) -> &str {
         &self.version
+    }
+
+    /// The document formats this server's build reads and writes (its
+    /// store manager's, `ServerConfig::formats`).
+    pub(crate) fn formats(&self) -> pimble_core::format::Formats {
+        self.formats
+    }
+
+    /// What this server announces when it connects to another: its formats
+    /// and its version (docs/FORMAT_GATE_CONTRACT.md section 2).
+    pub(crate) fn announced_format(&self) -> pimble_core::format::PeerFormat {
+        pimble_core::format::PeerFormat { formats: self.formats, app: Some(self.version.to_string()) }
     }
 
     pub(crate) fn devices(&self) -> Arc<crate::devices::Devices> {

@@ -43,7 +43,7 @@ async fn new_handler_with_node() -> (RpcHandler, StoreId, NodeId, tempfile::Temp
 async fn edit(handler: &RpcHandler, store_id: StoreId, node_id: NodeId, update: &[u8]) {
     let changes = base64::engine::general_purpose::STANDARD.encode(update);
     handler
-        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id, client_id: "peer".into(), operation: EditOperation::IncrementalChanges { changes } })
+        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id, client_id: "peer".into(), operation: EditOperation::IncrementalChanges { changes }, format: None })
         .await
         .unwrap();
 }

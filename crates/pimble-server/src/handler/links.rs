@@ -255,7 +255,7 @@ impl RpcHandler {
     /// the connection" for `403`) naming `remote.url`.
     pub(super) async fn connect_to_remote(&self, remote: &RemoteEndpoint) -> Result<PimbleClient, ErrorObjectOwned> {
         let auth = self.credentials.resolve(&remote.url, &remote.auth).await;
-        let client = PimbleClient::connect_with_auth(remote.url.as_str(), &auth)
+        let client = PimbleClient::connect_announcing(remote.url.as_str(), &auth, Some(&self.announced_format()))
             .await
             .map_err(|e| to_rpc_error(describe_connect_error(&remote.url, &e)))?;
 

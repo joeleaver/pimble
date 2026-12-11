@@ -76,6 +76,7 @@ impl RpcHandler {
     ) -> Result<GetNodeResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!("Getting node {} from store {}", request.node_id, request.store_id);
 
@@ -102,6 +103,7 @@ impl RpcHandler {
     ) -> Result<GetNodesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!(
             "Getting {} nodes from store {}",
@@ -140,6 +142,7 @@ impl RpcHandler {
     ) -> Result<ListDiscussionsResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         let manager = self.store_manager.read().await;
         let reach = Reach::of(&manager, &principal, request.store_id);
@@ -172,6 +175,7 @@ impl RpcHandler {
     ) -> Result<ListAttachmentsResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         let manager = self.store_manager.read().await;
         let reach = Reach::of(&manager, &principal, request.store_id);
@@ -210,6 +214,7 @@ impl RpcHandler {
     ) -> Result<ListDeletedResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
 
         let manager = self.store_manager.read().await;
@@ -242,6 +247,7 @@ impl RpcHandler {
     ) -> Result<GetChildrenResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!(
             "Getting children of node {} in store {}",

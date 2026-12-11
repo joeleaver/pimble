@@ -181,6 +181,7 @@ async fn a_twenty_megabyte_document_syncs_in_parts_both_ways() {
         blob: snapshot.blob.clone(),
         covers_prefix: true,
         part: Some(VaultPart { index: 0, count: 2, group: Uuid::new_v4() }),
+        format: None,
     };
     env.h_admin.vault_snapshot_request(half).await.expect("a first part is taken");
     assert_eq!(snapshot_seq_on_h(&env, store_id, doc).await, held, "half a snapshot replaces nothing");

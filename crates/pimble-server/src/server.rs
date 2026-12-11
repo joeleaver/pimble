@@ -48,13 +48,14 @@ impl PimbleServer {
         let state_root = crate::handler::state_root_beside(&config.replicas_dir());
         let disk = config.disk.clone();
         let runtime = config.runtime.clone();
+        let formats = config.formats;
         Self {
             config,
             // Each store's per-computer state (its index, its link's read
             // positions) lives beside the replicas directory, outside the
             // store's folder (docs/STORE_FOLDERS_CONTRACT.md rule 1), and so
             // inside a test's temp directory whenever its replicas are.
-            store_manager: Arc::new(RwLock::new(StoreManager::with_state_root(state_root).on_disk(disk).on_runtime(runtime))),
+            store_manager: Arc::new(RwLock::new(StoreManager::with_state_root(state_root).on_disk(disk).on_runtime(runtime).with_formats(formats))),
             #[cfg(not(target_arch = "wasm32"))]
             handle: None,
             handler: None,

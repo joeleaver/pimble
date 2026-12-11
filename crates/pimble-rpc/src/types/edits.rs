@@ -26,6 +26,13 @@ pub struct ApplyEditRequest {
     pub node_id: NodeId,
     pub client_id: String,
     pub operation: EditOperation,
+    /// The format of the store the update came from, when the sender relays
+    /// it (a link: its store's gate format as it sends,
+    /// docs/FORMAT_GATE_CONTRACT.md section 3). The store rises to it, and
+    /// never below the connection's `writes`, before the update is
+    /// announced. Absent: the update is the sender's own, in its `writes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
 }
 
 /// Response after applying an edit.
@@ -107,4 +114,10 @@ pub struct SyncNodesResponse {
     /// not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<NodeId>,
+    /// The store's gate format once the diffs were read
+    /// (docs/FORMAT_GATE_CONTRACT.md section 3): every diff is of at most
+    /// that format, and a replica merging them rises to it first. Absent
+    /// from a server from before the format travelled with the bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
 }

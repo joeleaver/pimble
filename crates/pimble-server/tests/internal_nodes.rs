@@ -113,6 +113,7 @@ impl Fixture {
                 node_id,
                 client_id: client_id.into(),
                 operation: EditOperation::IncrementalChanges { changes: b64(update) },
+                format: None,
             })
             .await
             .map(|_| ())
@@ -315,6 +316,7 @@ async fn raced_apply(handler: RpcHandler, store_id: StoreId, node_id: NodeId, up
             node_id,
             client_id: "older-client".into(),
             operation: EditOperation::IncrementalChanges { changes: b64(&update) },
+            format: None,
         })
         .await;
     match answer {

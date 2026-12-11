@@ -50,6 +50,16 @@ impl RpcHandler {
         } else {
             readable(&principal, request.stores.iter())
         };
+        // A store whose format the caller's build does not read is not
+        // searched (docs/FORMAT_GATE_CONTRACT.md section 4), as one it may
+        // not read is not.
+        let mut read_here = Vec::with_capacity(store_ids.len());
+        for store_id in store_ids {
+            if self.reads_store(ext, store_id).await {
+                read_here.push(store_id);
+            }
+        }
+        let store_ids = read_here;
 
         // What the principal reaches of each store it is scoped in: a hit
         // outside it is dropped, and since the index ranks the whole store,
@@ -141,6 +151,7 @@ impl RpcHandler {
     ) -> Result<BacklinksResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         {
             // A node outside the principal's reach is refused as `getNode`
@@ -195,6 +206,7 @@ impl RpcHandler {
         request: RebuildIndexRequest,
     ) -> Result<RebuildIndexResponse, ErrorObjectOwned> {
         authorize(&principal_of(ext), request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!("Rebuilding search index for store {}", request.store_id);
 
