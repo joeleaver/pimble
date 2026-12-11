@@ -960,7 +960,7 @@ module's own (its function section).
 |---|---|---|---|---|---|
 | ABI 8 (develop, 63239cd) | 5,480,465 B | not kept | 3,390,994 B | 3,977 | 1,475,359 B |
 | icons from the host only | 4,241,364 B | 8,379 | 2,147,428 B | 3,985 | 250,706 B |
-| both (ABI 9) | 3,918,093 B | 7,715 | 2,060,046 B | 3,831 | 250,113 B |
+| both (ABI 9) | 3,917,985 B | 7,715 | 2,059,928 B | 3,831 | 250,113 B |
 
 - **The icon table was 1.22 MB of each viewer's data**, and the file falls by the same. It
   costs no functions: the table is data, and the code that reads it is one lookup.
@@ -984,8 +984,8 @@ viewers built by `scripts/plugins/build.sh` there. The example prints MB as MiB.
 | todo, ABI 8 | 3.29 MB | 3,789 | 1.46 to 1.87 s | 63.7 to 64.1 MB | 128 to 133 MB | 7.41 MB |
 | todo, ABI 9 | 1.96 MB | 3,643 | 1.39 to 1.51 s | 59.0 to 61.0 MB | 125 to 142 MB | 6.03 MB |
 
-The two plugins that do not ship: `hello-viewer` 1,735,154 → 1,646,046 bytes (3,163 → 3,017
-functions), `stuck-viewer` 1,110,552 → 1,015,391 bytes (1,656 → 1,550).
+The two plugins that do not ship: `hello-viewer` 1,735,154 → 1,646,040 bytes (3,163 → 3,017
+functions), `stuck-viewer` 1,110,552 → 1,015,381 bytes (1,656 → 1,550).
 
 - **Each viewer is 1.33 MB (37 to 40%) smaller**, and its compiled copy, which the app maps
   at every start, 1.4 MB smaller.

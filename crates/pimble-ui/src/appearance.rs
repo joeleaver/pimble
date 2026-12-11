@@ -58,9 +58,10 @@ pub type IconSource = fn(&str) -> Option<Icon>;
 
 thread_local! {
     static SOURCE: Cell<Option<IconSource>> = const { Cell::new(None) };
-    /// The source's answers by name, `None` for a name it does not know:
-    /// a view draws the same few icons over and over.
-    static ANSWERED: RefCell<HashMap<String, Option<Rc<Icon>>>> = RefCell::new(HashMap::new());
+    /// The source's answers by name: a view draws the same few icons over
+    /// and over. Only icons are kept: a source with no answer (a name it does
+    /// not know, or a host not attached yet) is asked again next time.
+    static ANSWERED: RefCell<HashMap<String, Rc<Icon>>> = RefCell::new(HashMap::new());
 }
 
 /// Ask `source` for icons from now on, before the compiled-in table (when
@@ -76,11 +77,11 @@ pub fn set_icon_source(source: IconSource) {
 pub fn icon(name: &str) -> Option<Rc<Icon>> {
     if let Some(source) = SOURCE.with(Cell::get) {
         if let Some(kept) = ANSWERED.with(|a| a.borrow().get(name).cloned()) {
-            return kept;
+            return Some(kept);
         }
-        let answer = source(name).map(Rc::new);
+        let answer = Rc::new(source(name)?);
         ANSWERED.with(|a| a.borrow_mut().insert(name.to_string(), answer.clone()));
-        return answer;
+        return Some(answer);
     }
     #[cfg(feature = "icon-table")]
     {
@@ -338,7 +339,7 @@ mod tests {
         assert_eq!(icon("dot").unwrap().paths, vec![Cow::Borrowed("M1 1")]);
         assert_eq!(icon("dot").unwrap().paths.len(), 1);
         assert!(icon("star").is_none(), "the source answers, not the table");
-        assert!(icon("star").is_none());
-        assert_eq!(ASKED.with(Cell::get), 2);
+        assert!(icon("star").is_none(), "no answer is asked again");
+        assert_eq!(ASKED.with(Cell::get), 3, "an icon is asked for once, no answer every time");
     }
 }
