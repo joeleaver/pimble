@@ -140,7 +140,17 @@ pub fn describe_connect_error(url: &Url, err: &ClientError) -> String {
 /// connection by it).
 fn rpc_error(e: jsonrpsee::core::client::Error) -> ClientError {
     match e {
-        jsonrpsee::core::client::Error::Call(obj) => ClientError::Server { code: obj.code(), message: obj.message().to_string() },
+        jsonrpsee::core::client::Error::Call(obj) => {
+            // A format refusal keeps the store it names (its data), so an
+            // app can say so where that store is shown.
+            let named = (obj.code() == pimble_rpc::UPDATE_REQUIRED_CODE)
+                .then(|| obj.data().and_then(|data| serde_json::from_str::<pimble_rpc::UpdateRequiredData>(data.get()).ok()))
+                .flatten();
+            match named {
+                Some(data) => ClientError::UpdateRequired { data, message: obj.message().to_string() },
+                None => ClientError::Server { code: obj.code(), message: obj.message().to_string() },
+            }
+        }
         other => ClientError::Rpc(other.to_string()),
     }
 }

@@ -12,6 +12,16 @@ async fn main() -> anyhow::Result<()> {
         println!("# public key (what browsers subscribe with): {}", key.public());
         return Ok(());
     }
+    // `pimble-cloud --device-versions`: which Pimble each device ran at its
+    // last `/token` in the last 30 days (docs/FORMAT_GATE_CONTRACT.md
+    // section 7), read from the database `RHYPEDB_ADDR` names (through
+    // `jkbase db proxy` for the deployed one, docs/DEPLOY.md); nothing is
+    // started.
+    if std::env::args().any(|a| a == "--device-versions") {
+        let db = pimble_cloud::db::RhypeDb::connect(&Config::from_env().rhypedb_addr).await?;
+        print!("{}", pimble_cloud::devices::table(&db.device_versions().await?));
+        return Ok(());
+    }
     // `RUST_LOG` still overrides this; started without it, the service
     // otherwise logs nothing at all — not even the LogMailer warning or the
     // verification link, since `fmt::init()`'s own default filter admits no

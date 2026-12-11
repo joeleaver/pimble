@@ -196,6 +196,28 @@ async fn a_server_writing_a_newer_format_refuses_an_old_client_on_any_store() {
     assert_eq!((manifest(&new_path).format, manifest(&new_path).version), (2, StoreManifest::GATED_VERSION), "its root is a document written in 2");
 }
 
+/// Section 5: a store written by a newer Pimble than the server reads is
+/// refused at `openStore` with `-32012` naming it, in the open's own
+/// sentence, so the app's row says `update required` rather than `could not
+/// open`; a server that reads it opens it.
+#[tokio::test]
+async fn opening_a_store_a_newer_pimble_wrote_is_an_update_required_naming_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.pimble");
+    let (_next_server, next) = start_server(NEXT).await;
+    let (store_id, _) = next.create_store(&path, "S").await.unwrap();
+    next.close_store(store_id).await.unwrap();
+
+    let (_old_server, old) = start_server(OLD).await;
+    let refused = old.open_store(&path).await.expect_err("a build that reads 1 does not open a store of format 2");
+    assert!(refused.is_update_required(), "{refused:?}");
+    assert_eq!(refused.update_required_store(), Some(store_id), "the refusal names the store");
+    assert_eq!(refused.to_string(), StoreManifest::TOO_NEW, "in the open's own sentence");
+
+    let (_gate_server, gate) = start_server(GATE).await;
+    gate.open_store(&path).await.expect("a build that reads 2 opens it");
+}
+
 /// Section 1: a subscription opened while the store was of format 1 is
 /// ended, before it is sent anything, once a newer writer's edit raises the
 /// store; a subscriber that reads it keeps receiving.

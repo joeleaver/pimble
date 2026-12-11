@@ -4734,3 +4734,6 @@ mod recovery_code;
 
 #[path = "integration/diagnostics.rs"]
 mod diagnostics;
+
+#[path = "integration/devices.rs"]
+mod devices;

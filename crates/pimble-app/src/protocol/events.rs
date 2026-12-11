@@ -47,7 +47,19 @@ pub enum BackendEvent {
     /// `OpenStore` of `path` failed: its row says why
     /// (docs/STARTUP_CONTRACT.md "A store that fails to open says why on its
     /// row").
-    StoreOpenFailed { path: String, message: String },
+    /// `update_required`: the store was written by a newer Pimble than this
+    /// one reads (`-32012`), so its row says `update required` and offers
+    /// the update (docs/FORMAT_GATE_CONTRACT.md section 5).
+    StoreOpenFailed { path: String, message: String, update_required: bool },
+    /// A call about `store_id` was refused because the store holds changes
+    /// from a newer Pimble than this one reads (`-32012`,
+    /// docs/FORMAT_GATE_CONTRACT.md section 5): the store's panes and the
+    /// status bar say so and offer the update.
+    UpdateRequired { store_id: StoreId },
+    /// A new build of the web app was fetched and is ready: a reload uses
+    /// it (the service worker's `pimble-update-ready`). `build` is what it
+    /// calls itself. The browser's only.
+    WebUpdateReady { build: String },
     /// A store's search index changed state on its device: the answer to
     /// `GetStoreSync` carries it, so a change to ready that happened before
     /// the store's subscription is never missed (docs/STARTUP_CONTRACT.md).

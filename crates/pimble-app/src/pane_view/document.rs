@@ -110,6 +110,18 @@ pub(super) fn pane_out_of_step(store: AppStore, pane: PaneId) -> Option<pimble_c
     store.out_of_step_shown(shown.store_id, shown.node_id)
 }
 
+/// Whether the store of the pane's document holds changes from a newer
+/// Pimble, or its other side is too old (docs/FORMAT_GATE_CONTRACT.md
+/// section 5): the store and who must update.
+pub(super) fn pane_update_required(store: AppStore, pane: PaneId) -> Option<(pimble_core::StoreId, pimble_core::UpdateBy)> {
+    let state = store.pane(pane);
+    let shown = state.active_edit.get().or_else(|| state.board.get()).or_else(|| state.sheet.get()).or_else(|| state.discussion.get())?;
+    if !(state.show_editor.get() || state.show_board.get() || state.show_sheet.get() || state.show_discussion.get()) {
+        return None;
+    }
+    crate::update_required::of_store(store, shown.store_id).map(|by| (shown.store_id, by))
+}
+
 /// What this device may change of the pane's document: its store's access,
 /// narrowed by the node's own.
 pub(super) fn pane_access(store: AppStore, pane: PaneId) -> pimble_core::StoreAccess {

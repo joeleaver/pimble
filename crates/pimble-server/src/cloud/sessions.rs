@@ -3,10 +3,10 @@
 //! with what), and the account's sealed personal document.
 
 use pimble_crypto::{AccountKeyBlob, AccountPublicKeys, KdfParams, KeyEnvelope};
-use pimble_host::http::Method;
+use pimble_host::http::{Body, HttpRequest, Method};
 use serde::{Deserialize, Serialize};
 
-use super::{endpoint, get, post, put, send, CloudError, Http, Result};
+use super::{endpoint, finish, get, json_of, post, put, send, send_request, CloudError, Http, Result};
 
 // ── /me/personal (docs/DISCUSSIONS_CONTRACT.md section 8) ─────────────────
 
@@ -167,8 +167,21 @@ impl TokenResponse {
 
 /// Mint a fresh JWT for the Pimble RPC server (docs/CRYPTO_CONTRACT.md: "the
 /// link mints a JWT through `POST /api/v1/token` before every connect").
+///
+/// The request says which formats this build reads and writes and its
+/// version (`X-Pimble-Format`), which the accounts service records per
+/// device for the operator, to see who runs what before a format rises
+/// (docs/FORMAT_GATE_CONTRACT.md section 7). Nothing is refused for it.
 pub async fn mint_token(http: &dyn Http, base_url: &str, session: &str) -> Result<TokenResponse> {
-    post(http, &endpoint(base_url, "/api/v1/token"), Some(session), &serde_json::json!({})).await
+    let url = endpoint(base_url, "/api/v1/token");
+    let request = HttpRequest {
+        method: Method::Post,
+        url: url.clone(),
+        bearer: Some(session.to_string()),
+        body: Some(Body::json(json_of(&serde_json::json!({})))),
+        headers: vec![(pimble_core::format::HEADER, pimble_core::format::PeerFormat::this_build().to_string())],
+    };
+    finish(&url, send_request(http, request).await?)
 }
 
 // ── POST /stores, GET /stores ─────────────────────────────────────────────
@@ -215,5 +228,35 @@ mod tests {
 
         let broken = minted(serde_json::json!({ "token": "t", "exp": 1, "rpc_url": "x", "stores": [ { "store_id": store.to_string(), "rpc_url": "not a url" } ] }));
         assert!(broken.reach(store, None).is_err());
+    }
+
+    /// What `/token` was sent.
+    #[derive(Debug, Default)]
+    struct Recording(std::sync::Mutex<Vec<HttpRequest>>);
+
+    #[async_trait::async_trait]
+    impl Http for Recording {
+        async fn send(&self, request: HttpRequest) -> std::result::Result<pimble_host::http::HttpResponse, pimble_host::http::HttpError> {
+            self.0.lock().unwrap().push(request);
+            Ok(pimble_host::http::HttpResponse { status: 200, body: br#"{"token":"t","exp":1,"rpc_url":"wss://x/rpc"}"#.to_vec() })
+        }
+
+        async fn websocket_close_code(&self, _url: &str, _token: &str) -> Option<u16> {
+            None
+        }
+    }
+
+    /// docs/FORMAT_GATE_CONTRACT.md section 7: every `/token` says this
+    /// build's formats and version, which the accounts service records.
+    #[tokio::test]
+    async fn a_token_request_says_this_builds_formats() {
+        let http = Recording::default();
+        let minted = mint_token(&http, "https://cloud.test/", "session").await.expect("minted");
+        assert_eq!(minted.token, "t");
+        let sent = http.0.lock().unwrap();
+        assert_eq!(sent[0].url, "https://cloud.test/api/v1/token");
+        assert_eq!(sent[0].bearer.as_deref(), Some("session"));
+        let format = sent[0].headers.iter().find(|(name, _)| *name == pimble_core::format::HEADER).map(|(_, value)| value.as_str());
+        assert_eq!(pimble_core::format::PeerFormat::parse(format), pimble_core::format::PeerFormat::this_build());
     }
 }

@@ -373,3 +373,21 @@ type RelayReport {
     store_uuid: String
     taken_at: DateTime
 }
+
+// The Pimble each device runs (docs/FORMAT_GATE_CONTRACT.md section 7), for
+// the operator to see who would be left behind before a format rises: the
+// formats and version a `POST /api/v1/token` request said in
+// `X-Pimble-Format` (`reads`/`writes` 1 and `app` "" when it said nothing: a
+// build from before the gate). A device is a session (`session_rid`); one
+// row each, `device_key` "<user uuid>/<session rid>", `seen_at` its last
+// `/token`. Forgotten 30 days after it was last seen. Diagnosis only:
+// nothing is refused for it. Read with `pimble-cloud --device-versions`.
+type DeviceVersion {
+    device_key: String @unique
+    user_uuid: String @indexed
+    session_rid: u64
+    app: String
+    reads: u64
+    writes: u64
+    seen_at: DateTime
+}

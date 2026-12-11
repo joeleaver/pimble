@@ -326,6 +326,9 @@
 
     // ---- The page with no network (build/sw.template.js) ----
 
+    // The service worker's registration, once `keepForOffline` made it.
+    let registration = Promise.resolve(null);
+
     // Keep this build's files for a page opened with no network. A new build
     // that takes over says so: `pimble-update-ready` on the window.
     function keepForOffline() {
@@ -336,10 +339,61 @@
                 dispatchEvent(new CustomEvent("pimble-update-ready", { detail: event.data.build }));
             }
         });
-        navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).then(
-            (reg) => { reg.update().catch(() => {}); },
-            (e) => log("no service worker; the page needs the network to load:", e.message),
+        registration = navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).then(
+            (reg) => { reg.update().catch(() => {}); return reg; },
+            (e) => { log("no service worker; the page needs the network to load:", e.message); return null; },
         );
+    }
+
+    // How long Update waits for the service worker before the page reloads
+    // instead (a reload asks the network for the newest page).
+    const UPDATE_WAIT_MS = 20000;
+
+    // Ask the service worker for a new build now, not when the browser next
+    // checks (docs/FORMAT_GATE_CONTRACT.md section 5: a store holds changes
+    // from a newer Pimble). Answers what came of it:
+    // - "ready": a newer build installed and took over; a reload loads it;
+    // - "current": the worker found nothing newer than the build it holds;
+    // - "none": there is no service worker to ask (a private window, a
+    //   refused registration, a browser without them);
+    // - "failed": asking failed, or the new build did not install;
+    // - "timeout": no answer within UPDATE_WAIT_MS.
+    // A new build that takes over also says `pimble-update-ready`, as at start.
+    function checkForUpdate() {
+        const asked = (async () => {
+            const reg = await registration;
+            if (!reg) return "none";
+            log("asking for a new version of Pimble");
+            try {
+                await reg.update();
+            } catch (e) {
+                log("asking for a new version failed:", e.message);
+                return "failed";
+            }
+            const next = reg.installing || reg.waiting;
+            if (!next) return "current";
+            return await new Promise((resolve) => {
+                const settled = () => {
+                    if (next.state === "activated") resolve("ready");
+                    else if (next.state === "redundant") resolve("failed");
+                };
+                next.addEventListener("statechange", settled);
+                settled();
+            });
+        })();
+        const waited = new Promise((resolve) => setTimeout(() => resolve("timeout"), UPDATE_WAIT_MS));
+        return Promise.race([asked, waited]);
+    }
+
+    // This page's build, as the files it loaded name them: trunk names every
+    // file by a hash of its contents, so another build is another string.
+    // Update compares it across the reload it makes (update_required.rs).
+    function pageBuild() {
+        const named = [];
+        for (const el of document.querySelectorAll("script[src], link[href], meta[name=pimble-worker-loader]")) {
+            named.push(el.getAttribute("src") || el.getAttribute("href") || el.getAttribute("content"));
+        }
+        return named.join(" ");
     }
 
     function start(given) {
@@ -463,5 +517,5 @@
         });
     }
 
-    window.PimbleHub = { start, connect, control, status, take, pushSubscribe, pushUnsubscribe };
+    window.PimbleHub = { start, connect, control, status, take, pushSubscribe, pushUnsubscribe, checkForUpdate, pageBuild };
 })();

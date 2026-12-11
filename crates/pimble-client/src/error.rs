@@ -13,6 +13,13 @@ pub enum ClientError {
     #[error("{message}")]
     Server { code: i32, message: String },
 
+    /// The server refused the call because the store holds changes from a
+    /// newer Pimble than this connection said it reads (`-32012
+    /// update_required`, docs/FORMAT_GATE_CONTRACT.md section 4), with the
+    /// store it named: an app says so over that store's panes.
+    #[error("{message}")]
+    UpdateRequired { data: pimble_rpc::UpdateRequiredData, message: String },
+
     /// A transport failure during a call, or an answer this client could
     /// not read.
     #[error("{0}")]
@@ -33,6 +40,7 @@ impl ClientError {
     pub fn code(&self) -> Option<i32> {
         match self {
             ClientError::Server { code, .. } => Some(*code),
+            ClientError::UpdateRequired { .. } => Some(pimble_rpc::UPDATE_REQUIRED_CODE),
             _ => None,
         }
     }
@@ -55,6 +63,14 @@ impl ClientError {
     /// docs/FORMAT_GATE_CONTRACT.md section 4).
     pub fn is_update_required(&self) -> bool {
         self.code() == Some(pimble_rpc::UPDATE_REQUIRED_CODE)
+    }
+
+    /// The store a `-32012` refusal named, when the server said which.
+    pub fn update_required_store(&self) -> Option<pimble_core::StoreId> {
+        match self {
+            ClientError::UpdateRequired { data, .. } => Some(data.store_id),
+            _ => None,
+        }
     }
 
     /// Whether the server does not know the method (`-32601`): a server from
@@ -109,6 +125,20 @@ mod tests {
         assert!(ClientError::Server { code, message: "Check your inbox".into() }.is_email_unverified());
         assert!(!ClientError::Server { code: -32000, message: "Check your inbox".into() }.is_email_unverified());
         assert!(!ClientError::Rpc("connection closed".into()).is_email_unverified());
+    }
+
+    /// A `-32012` refusal keeps the store it named, and still reads as the
+    /// refusal it is by its code.
+    #[test]
+    fn an_update_required_refusal_names_its_store() {
+        let store_id = pimble_core::StoreId::new();
+        let e = ClientError::UpdateRequired { data: pimble_rpc::UpdateRequiredData { store_id, format: 2, reads: 1 }, message: pimble_rpc::UPDATE_REQUIRED_MESSAGE.into() };
+        assert!(e.is_update_required());
+        assert_eq!(e.update_required_store(), Some(store_id));
+        assert_eq!(e.to_string(), pimble_rpc::UPDATE_REQUIRED_MESSAGE);
+        let bare = ClientError::Server { code: pimble_rpc::UPDATE_REQUIRED_CODE, message: "x".into() };
+        assert!(bare.is_update_required());
+        assert_eq!(bare.update_required_store(), None);
     }
 
     /// jsonrpsee's "too big" answers and the transport's refusal are told

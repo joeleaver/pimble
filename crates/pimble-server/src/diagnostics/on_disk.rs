@@ -373,7 +373,7 @@ impl Queue {
             if !go_on() {
                 return Sent::Stopped;
             }
-            let request = HttpRequest { method: Method::Post, url: url.to_string(), bearer: Some(bearer.to_string()), body: Some(Body::ndjson(bytes)) };
+            let request = HttpRequest { method: Method::Post, url: url.to_string(), bearer: Some(bearer.to_string()), body: Some(Body::ndjson(bytes)), headers: Vec::new() };
             match http.send(request).await {
                 Ok(answer) if answer.is_success() || matches!(answer.status, 400 | 413) => {
                     let _ = self.disk.remove_file(&path).await;
@@ -465,7 +465,7 @@ const LEGACY_CLEAR_MARK: &str = "clear-before-";
 /// Send one report's `body` to the accounts service at `service` as the
 /// account `bearer` holds: the report's code, or a sentence.
 pub async fn send_report(http: &dyn Http, service: &str, bearer: &str, body: &Value) -> Result<String, String> {
-    let request = HttpRequest { method: Method::Post, url: reports_url(service), bearer: Some(bearer.to_string()), body: Some(Body::json(body.to_string().into_bytes())) };
+    let request = HttpRequest { method: Method::Post, url: reports_url(service), bearer: Some(bearer.to_string()), body: Some(Body::json(body.to_string().into_bytes())), headers: Vec::new() };
     let answer = http.send(request).await.map_err(|e| format!("Pimble Cloud could not be reached ({e}). Try again when this browser is online."))?;
     if !answer.is_success() {
         return Err(format!("Pimble Cloud did not take the report ({}: {}).", answer.status, answer.text().trim()));

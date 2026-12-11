@@ -18,6 +18,22 @@ use super::RpcHandler;
 /// knows the owner's name for it and must not pass it on.
 pub(super) const SHARE_PLACEHOLDER_NAME: &str = "Shared with you";
 
+/// An open's failure as `openStore` answers it. A store written by a newer
+/// Pimble than this build reads is `-32012` naming the store, in the open's
+/// own sentence, so the app's row says `update required` and offers the
+/// update (docs/FORMAT_GATE_CONTRACT.md section 5); anything else is its
+/// sentence, as before.
+fn open_refused(e: pimble_store::StoreError, manifest: &pimble_core::StoreManifest, reads: u32) -> ErrorObjectOwned {
+    match e {
+        pimble_store::StoreError::WrittenByNewer { format, .. } => ErrorObjectOwned::owned(
+            pimble_rpc::UPDATE_REQUIRED_CODE,
+            pimble_core::StoreManifest::TOO_NEW,
+            Some(pimble_rpc::UpdateRequiredData { store_id: manifest.id, format, reads }),
+        ),
+        other => to_rpc_error(other),
+    }
+}
+
 impl RpcHandler {
     /// A `Store` as `principal` is to see it (docs/NODE_DOCUMENT_CONTRACT.md
     /// section 5): a share's member is shown the roots of their grant, never
@@ -196,7 +212,9 @@ impl RpcHandler {
                 (manager.is_open(manifest.id), manager.state_root().map(std::path::Path::to_path_buf))
             };
             if !open {
-                let loaded = pimble_store::LocalStore::open_on(&self.disk, &self.runtime, &request.path, state_root.as_deref(), self.formats).await.map_err(to_rpc_error)?;
+                let loaded = pimble_store::LocalStore::open_on(&self.disk, &self.runtime, &request.path, state_root.as_deref(), self.formats)
+                    .await
+                    .map_err(|e| open_refused(e, &manifest, self.formats.reads))?;
                 self.store_manager.write().await.adopt_local_store(&request.path, loaded);
             }
         }
@@ -205,7 +223,7 @@ impl RpcHandler {
         let store_id = manager
             .open_local_store(&request.path)
             .await
-            .map_err(to_rpc_error)?;
+            .map_err(|e| open_refused(e, &manifest, self.formats.reads))?;
 
         let mut store = manager
             .get_store_info(store_id)

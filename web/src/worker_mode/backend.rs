@@ -56,8 +56,9 @@ pub struct Local {
     /// How many connections have been made: a new one means the old one's
     /// subscriptions went with it.
     generation: std::cell::Cell<u64>,
-    /// Notices said before the UI listened, said when it does.
-    waiting_notices: RefCell<Vec<String>>,
+    /// What was said before the UI listened (notices, a new build ready),
+    /// said when it does.
+    waiting: RefCell<Vec<BackendEvent>>,
     me: Weak<Local>,
 }
 
@@ -67,7 +68,7 @@ pub fn local() -> Rc<Local> {
         slot.borrow_mut()
             .get_or_insert_with(|| {
                 let client_id = uuid::Uuid::new_v4().to_string();
-                Rc::new_cyclic(|me| Local { client: futures::lock::Mutex::new(None), events: RefCell::new(None), client_id, generation: std::cell::Cell::new(0), waiting_notices: RefCell::new(Vec::new()), me: me.clone() })
+                Rc::new_cyclic(|me| Local { client: futures::lock::Mutex::new(None), events: RefCell::new(None), client_id, generation: std::cell::Cell::new(0), waiting: RefCell::new(Vec::new()), me: me.clone() })
             })
             .clone()
     })
@@ -126,10 +127,22 @@ impl Local {
     /// A sentence for the status bar (`BackendEvent::Notice`), kept until the
     /// UI listens.
     pub fn notice(&self, message: String) {
+        self.say(BackendEvent::Notice { message });
+    }
+
+    /// A new build of the web app is ready (the service worker's
+    /// `pimble-update-ready`): the status bar says so, and a banner's Update
+    /// reloads into it (docs/FORMAT_GATE_CONTRACT.md section 5).
+    pub fn update_ready(&self, build: String) {
+        self.say(BackendEvent::WebUpdateReady { build });
+    }
+
+    /// `event` to the UI, kept until it listens.
+    fn say(&self, event: BackendEvent) {
         if self.events.borrow().is_some() {
-            self.emit(BackendEvent::Notice { message });
+            self.emit(event);
         } else {
-            self.waiting_notices.borrow_mut().push(message);
+            self.waiting.borrow_mut().push(event);
         }
     }
 
@@ -218,6 +231,13 @@ impl Connector for LocalConnector {
     async fn client(&self) -> Result<Arc<PimbleClient>, ApiError> {
         self.0.client().await.map_err(|e| ApiError::Offline { sentence: format!("This browser's Pimble server could not be reached: {e}") })
     }
+
+    /// A call refused because the store holds changes from a newer Pimble
+    /// (docs/FORMAT_GATE_CONTRACT.md section 5): the page says so over the
+    /// store's panes and asks for the new build.
+    fn update_required(&self, store: pimble_core::StoreId) {
+        self.0.emit(BackendEvent::UpdateRequired { store_id: store });
+    }
 }
 
 /// Start the backend and hand back the channels the UI talks through.
@@ -243,9 +263,9 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
     // The connection (made already by the page that started the app), said
     // to the UI.
     local.announce().await;
-    // A notice that came before the UI listened.
-    for message in local.waiting_notices.take() {
-        let _ = event_tx.try_send(BackendEvent::Notice { message });
+    // What was said before the UI listened.
+    for event in local.waiting.take() {
+        let _ = event_tx.try_send(event);
         signal_ui();
     }
 

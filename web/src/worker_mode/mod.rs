@@ -26,11 +26,16 @@ fn storage() -> Option<web_sys::Storage> {
 pub fn begin() {
     tracing::info!("This browser runs its own Pimble server");
     hub::start("auto", inherited());
+    // What a reload by Update noted: whether this page is the build it left.
+    pimble_app::update_required::page_started();
     // A new build took over the kept files (the service worker, hub.js): this
-    // page is still the one it loaded.
+    // page is still the one it loaded. The status bar says so, and a store
+    // that holds changes from a newer Pimble offers to reload into it
+    // (docs/FORMAT_GATE_CONTRACT.md section 5).
     if let Some(window) = web_sys::window() {
-        let ready = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(|| {
-            backend::local().notice("A new version of Pimble is ready: reload the page to use it.".to_string());
+        let ready = wasm_bindgen::closure::Closure::<dyn FnMut(wasm_bindgen::JsValue)>::new(|event: wasm_bindgen::JsValue| {
+            let build = js_sys::Reflect::get(&event, &"detail".into()).ok().and_then(|d| d.as_string()).unwrap_or_default();
+            backend::local().update_ready(build);
         });
         let _ = window.add_event_listener_with_callback("pimble-update-ready", ready.as_ref().unchecked_ref());
         ready.forget();

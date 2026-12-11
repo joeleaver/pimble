@@ -173,6 +173,8 @@ mod rows;
 mod stores;
 mod users;
 mod watches;
+mod devices;
+pub use devices::DeviceVersionRow;
 
 pub use rows::*;
 pub use watches::{WatchBatchRow, WatchedDocRow};

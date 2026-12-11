@@ -43,6 +43,9 @@ pub struct HttpRequest {
     pub bearer: Option<String>,
     /// The body, sent with its `Content-Type`.
     pub body: Option<Body>,
+    /// Further headers, by name: `X-Pimble-Format` on `/token`
+    /// (docs/FORMAT_GATE_CONTRACT.md section 7).
+    pub headers: Vec<(&'static str, String)>,
 }
 
 /// A request's body and its media type.
@@ -185,6 +188,9 @@ impl Http for ReqwestHttp {
         if let Some(bearer) = &request.bearer {
             builder = builder.bearer_auth(bearer);
         }
+        for (name, value) in &request.headers {
+            builder = builder.header(*name, value);
+        }
         if let Some(body) = request.body {
             builder = builder.header(reqwest::header::CONTENT_TYPE, body.content_type).body(body.bytes);
         }
@@ -247,6 +253,9 @@ impl Http for FetchHttp {
         if let Some(bearer) = &request.bearer {
             headers.set("Authorization", &format!("Bearer {bearer}")).map_err(|e| failed("headers", e))?;
         }
+        for (name, value) in &request.headers {
+            headers.set(name, value).map_err(|e| failed("headers", e))?;
+        }
         if let Some(body) = &request.body {
             headers.set("Content-Type", body.content_type).map_err(|e| failed("headers", e))?;
             init.set_body(&js_sys::Uint8Array::from(body.bytes.as_slice()).into());
@@ -287,7 +296,7 @@ mod tests {
     }
 
     fn post() -> HttpRequest {
-        HttpRequest { method: Method::Post, url: "https://cloud.test/x".into(), bearer: None, body: None }
+        HttpRequest { method: Method::Post, url: "https://cloud.test/x".into(), bearer: None, body: None, headers: Vec::new() }
     }
 
     #[tokio::test]

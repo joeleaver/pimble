@@ -84,6 +84,7 @@ pub mod toolbar;
 pub mod toolbar_fit;
 #[cfg(feature = "native")]
 pub mod update;
+pub mod update_required;
 /// The desktop window's life: opening, bringing to the front, closing into
 /// the tray or out of the app.
 #[cfg(feature = "native")]

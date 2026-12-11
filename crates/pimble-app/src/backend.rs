@@ -230,6 +230,13 @@ impl Connector for LocalConnector {
     async fn client(&self) -> Result<Arc<PimbleClient>, ApiError> {
         self.0.client().await.map_err(|e| ApiError::Offline { sentence: format!("Pimble's server could not be reached: {e}") })
     }
+
+    /// A call refused because the store holds changes from a newer Pimble
+    /// (docs/FORMAT_GATE_CONTRACT.md section 5): the window says so over the
+    /// store's panes and offers Update.
+    fn update_required(&self, store: pimble_core::StoreId) {
+        self.0.emit(BackendEvent::UpdateRequired { store_id: store });
+    }
 }
 
 async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>, signal_ui: impl Fn() + Send + Sync + 'static) {
