@@ -28,8 +28,13 @@ use super::engine;
 pub const COMPILE_ARG: &str = "--compile-plugin";
 
 /// The compiler's exit status for a module wasmtime cannot compile; its
-/// stderr is the reason.
-const REFUSED: i32 = 2;
+/// stderr is the reason. `EX_DATAERR` from sysexits, not 2, which argument
+/// parsers use for a usage error.
+const REFUSED: i32 = 65;
+
+/// Numbers each in-process write of a compiled copy, so two threads
+/// compiling the same module never share a temporary file.
+static WRITES: AtomicUsize = AtomicUsize::new(0);
 
 /// The program to compile with, when this process compiles in a child.
 static COMPILER: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -218,7 +223,8 @@ fn compile_here(bytes: &[u8], path: Option<&Path>) -> wasmtime::Result<Module> {
     tracing::info!("plugins: compiled a module in {:.1}s", started.elapsed().as_secs_f64());
     let Some(path) = path else { return Ok(module) };
     let Ok(serialized) = module.serialize() else { return Ok(module) };
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp{}-{write}", std::process::id()));
     let written = path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
         && std::fs::write(&tmp, serialized).is_ok()
         && std::fs::rename(&tmp, path).is_ok();
