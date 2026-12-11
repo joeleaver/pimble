@@ -34,6 +34,13 @@ pub async fn record(db: &RhypeDb, user_uuid: &str, session_rid: u64, headers: &H
     }
 }
 
+/// The moment before which a device last seen is forgotten, at `now_ms`:
+/// [`REMEMBERED_MS`] ago. What the hourly task passes to
+/// `forget_device_versions_before`.
+pub fn forget_before(now_ms: i64) -> i64 {
+    now_ms - REMEMBERED_MS
+}
+
 /// Forget, every hour, the devices not seen for 30 days.
 pub fn spawn(state: AppState) {
     tokio::spawn(async move {
@@ -41,7 +48,7 @@ pub fn spawn(state: AppState) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let before = chrono::Utc::now().timestamp_millis() - REMEMBERED_MS;
+            let before = forget_before(chrono::Utc::now().timestamp_millis());
             if let Err(e) = state.db.forget_device_versions_before(before).await {
                 tracing::warn!(error = %e, "the devices not seen for 30 days could not be forgotten");
             }

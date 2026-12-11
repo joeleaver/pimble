@@ -206,7 +206,12 @@ impl RhypeDb {
         }
     }
 
+    /// Delete the account, and with it what the service recorded about its
+    /// devices (`DeviceVersion`, docs/FORMAT_GATE_CONTRACT.md section 7).
     pub async fn delete_user(&self, user_rid: u64) -> CloudResult<()> {
+        if let Some(user) = self.get_user(user_rid).await? {
+            self.forget_device_versions_of(&user.user_uuid).await?;
+        }
         self.objects(&format!("User.get({user_rid}).delete()")).await?;
         Ok(())
     }

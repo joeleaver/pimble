@@ -67,6 +67,18 @@ impl RhypeDb {
         Ok(rows)
     }
 
+    /// Forget every device of `user_uuid` (the account is being deleted).
+    pub async fn forget_device_versions_of(&self, user_uuid: &str) -> CloudResult<()> {
+        for o in self.objects(&format!("DeviceVersion.filter(.user_uuid == {})", ql_str(user_uuid))).await? {
+            match self.query(&format!("DeviceVersion.get({}).delete()", o.id)).await {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
     /// Forget the devices last seen before `before_ms`. Answers how many.
     pub async fn forget_device_versions_before(&self, before_ms: i64) -> CloudResult<usize> {
         let mut forgotten = 0;
