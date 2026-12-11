@@ -46,7 +46,7 @@ async fn themes_are_listed_only_when_asked_for() {
     // A folder whose only child is a theme (put there by an older client:
     // nothing made here goes inside a theme, and a theme inside a folder is
     // as hidden) reads as having no children.
-    let folder = pimble.api.create(Addr::new(store, root), Place::Last, recipes::document("Harbor folder", None).unwrap()).await.unwrap().node;
+    let folder = pimble.api.create(Addr::new(store, root), Place::Last, recipes::document("Harbor folder")).await.unwrap().node;
     pimble.api.create(Addr::new(store, folder), Place::Last, recipes::theme("Harbor theme", &Default::default()).unwrap()).await.unwrap();
     let listed = pimble.list_children(p(json!({ "node": "Work" }))).await.unwrap();
     let line = listed.lines().find(|l| l.contains("Harbor folder")).unwrap_or_default();

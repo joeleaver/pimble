@@ -23,9 +23,9 @@ async fn the_tree_view_reads_held_documents() {
     let shelf = s.service.create_node(lib, Some(lib_root), "folder", "Shelf").await.unwrap();
     let (mount, _) = s.service.create_mount(home, home_root, lib, shelf, Some("Shelf here".into())).await.unwrap();
     let (api, _) = api(&s).await;
-    let first = recipes::document("", Some("A first line that is longer than the label")).unwrap();
+    let first = recipes::document_from_markdown("", "A first line that is longer than the label").unwrap();
     let first = api.create(Addr::new(home, home_root), Place::Last, first).await.unwrap();
-    let titled = api.create(Addr::new(home, home_root), Place::Last, recipes::document("Plans", Some("Not the label")).unwrap()).await.unwrap();
+    let titled = api.create(Addr::new(home, home_root), Place::Last, recipes::document_from_markdown("Plans", "Not the label").unwrap()).await.unwrap();
 
     // A node not held is not known, never a guess. (The two just made may
     // be held already: a node made is held from the change that announces

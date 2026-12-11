@@ -77,7 +77,7 @@ async fn the_one_write_and_documents_kept_current() {
     let (api, counts) = api(&s).await;
 
     // A recipe: the node and its first content in one create.
-    let addr = api.create(Addr::new(store, root), Place::Last, recipes::document("Plans", Some("# Plans\n\nFirst")).unwrap()).await.unwrap();
+    let addr = api.create(Addr::new(store, root), Place::Last, recipes::document_from_markdown("Plans", "# Plans\n\nFirst").unwrap()).await.unwrap();
     let node = api.node(addr).await.unwrap();
     assert_eq!(node.metadata.title, "Plans");
     assert_eq!(node.metadata.custom.get(pimble_core::custom_keys::EXPLICIT_TITLE), Some(&serde_json::json!(true)));
@@ -166,7 +166,7 @@ async fn whatever_is_made_under_a_mount_goes_to_its_source() {
     let (api, _) = api(&s).await;
     let under = Addr::new(home, mount);
 
-    let doc = api.create(under, Place::Last, recipes::document("Book", None).unwrap()).await.unwrap();
+    let doc = api.create(under, Place::Last, recipes::document("Book")).await.unwrap();
     assert_eq!(doc.store, lib);
     let topic = recipes::discussion("About the shelf", None, None).unwrap();
     let standalone = api.create(under, Place::Last, topic).await.unwrap();

@@ -418,10 +418,7 @@ impl Todo {
             None => (self.metanode, Place::Last),
         };
         spawn_local(async move {
-            let init = match pimble_api::recipes::document("", None) {
-                Ok(init) => init,
-                Err(e) => return k.say(e.sentence()),
-            };
+            let init = pimble_api::recipes::document("");
             match k.api.create(parent, place, init).await {
                 Ok(made) => {
                     k.say("");

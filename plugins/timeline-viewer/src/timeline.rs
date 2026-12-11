@@ -296,7 +296,7 @@ impl Timeline {
                     None => t.metanode,
                 };
                 let place = if parent == t.metanode { Place::Last } else { Place::After(t.metanode.node) };
-                let init = pimble_api::recipes::document(&template.name, None)?;
+                let init = pimble_api::recipes::document(&template.name);
                 let made = t.api.create(parent, place, init).await?;
                 let json = serde_json::to_value(&template).unwrap_or_default();
                 t.api

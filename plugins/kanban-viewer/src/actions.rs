@@ -184,10 +184,7 @@ impl Kanban {
     pub(crate) fn add(&self, under: Addr, card: bool) {
         let k = self.clone();
         spawn_local(async move {
-            let init = match pimble_api::recipes::document("", None) {
-                Ok(init) => init,
-                Err(e) => return k.say(e.sentence()),
-            };
+            let init = pimble_api::recipes::document("");
             match k.api.create(under, Place::Last, init).await {
                 Ok(made) => {
                     k.say("");
@@ -207,10 +204,7 @@ impl Kanban {
         spawn_local(async move {
             let mut first = None;
             for lane in lanes {
-                let made = match pimble_api::recipes::document("", None) {
-                    Ok(init) => k.api.create(lane, Place::Last, init).await,
-                    Err(e) => Err(e),
-                };
+                let made = k.api.create(lane, Place::Last, pimble_api::recipes::document("")).await;
                 match made {
                     Ok(made) => {
                         first.get_or_insert(made);
@@ -245,10 +239,7 @@ impl Kanban {
                 Err(e) => return k.say(e.sentence()),
             };
             for name in names {
-                let made = match pimble_api::recipes::document(&name, None) {
-                    Ok(init) => k.api.create(lane, Place::Last, init).await.map(|_| ()),
-                    Err(e) => Err(e),
-                };
+                let made = k.api.create(lane, Place::Last, pimble_api::recipes::document(&name)).await.map(|_| ());
                 if let Err(e) = made {
                     k.say(e.sentence());
                     break;

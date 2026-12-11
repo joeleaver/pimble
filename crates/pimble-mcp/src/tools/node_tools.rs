@@ -82,7 +82,10 @@ impl Pimble {
         let parent = self.resolve(&p.parent).await?;
         // Made with its content in the one createNode (a node under a mount
         // lives in the mount's source store).
-        let init = recipes::document(&p.title, p.markdown.as_deref())?;
+        let init = match p.markdown.as_deref() {
+            Some(markdown) => recipes::document_from_markdown(&p.title, markdown)?,
+            None => recipes::document(&p.title),
+        };
         let addr = self.api.create(parent, Place::Last, init).await?;
         self.present(addr).await;
         Ok(format!("Created {}", self.describe(addr).await))

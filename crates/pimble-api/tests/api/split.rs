@@ -14,9 +14,9 @@ async fn a_note_splits_in_two_and_joins_back() {
     let s = stack().await;
     let (store, root) = s.service.create_store(s.dir.path().join("book.pimble"), "Book").await.unwrap();
     let (api, _) = api(&s).await;
-    let chapter = api.create(Addr::new(store, root), Place::Last, recipes::document("Chapter", Some("First part.\n\nSecond part.\n\nThird part.")).unwrap()).await.unwrap();
-    let after = api.create(Addr::new(store, root), Place::Last, recipes::document("After", None).unwrap()).await.unwrap();
-    let child = api.create(chapter, Place::Last, recipes::document("A child", None).unwrap()).await.unwrap();
+    let chapter = api.create(Addr::new(store, root), Place::Last, recipes::document_from_markdown("Chapter", "First part.\n\nSecond part.\n\nThird part.").unwrap()).await.unwrap();
+    let after = api.create(Addr::new(store, root), Place::Last, recipes::document("After")).await.unwrap();
+    let child = api.create(chapter, Place::Last, recipes::document("A child")).await.unwrap();
 
     let at = api.doc(chapter).await.unwrap().sticky_at_quote("Second").unwrap();
     let split = api.split_node(chapter, at, Some("Part two".into())).await.unwrap();
@@ -30,7 +30,7 @@ async fn a_note_splits_in_two_and_joins_back() {
     assert_eq!(api.children(chapter).await.unwrap().len(), 1, "its children stay");
 
     // A grandchild under the new note goes with it when it is joined back.
-    let under = api.create(split.new, Place::Last, recipes::document("Under part two", None).unwrap()).await.unwrap();
+    let under = api.create(split.new, Place::Last, recipes::document("Under part two")).await.unwrap();
     let joined = api.join_next(chapter).await.unwrap();
     assert_eq!(joined.gone, split.new);
     assert_eq!(api.doc(chapter).await.unwrap().markdown().unwrap().trim(), "First part.\n\nSecond part.\n\nThird part.");
