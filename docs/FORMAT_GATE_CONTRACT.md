@@ -54,13 +54,13 @@ Per connection:
 
 | Connection | Sends the header | Reads `server_info.formats` | Notes |
 | --- | --- | --- | --- |
-| App to its local server (`backend.rs`, `local.rs`) | yes | yes | Same build or a newer server that took over (`local.rs` already compares versions and hands over); a gate never fires here in practice, but the numbers are carried so the rule has no exceptions. |
+| App to its local server (`backend.rs`, `local.rs`) | yes | yes | Same build or a newer server that took over (`local.rs` already compares versions and hands over); the numbers are carried so the rule has no exceptions. An older server that will not hand over (`local.rs`, `TooOld`) is shown as `UpdateRequired { by: Remote }`, not only as a version string. |
 | Plain sync link (`sync_link/`) | yes | yes | Both ends are Pimble servers; either may be older. |
 | Vault link to the hosted server (`vault_link/connection.rs`) | yes | yes | The hosted server cannot read ciphertext, so it trusts the format the writer's connection announces (section 3). |
 | Relay: member to the owner's relay face, through `/api/v1/relay` | yes | yes | The accounts service today hands the owner's tunnel only the member's token (`relay.rs`, one `KIND_OPEN` frame whose payload is the JWT), so the face cannot see a header. A new tunnel adds `"formats": true` to its `{"serve": [...]}` hello; to such a tunnel the accounts service sends `KIND_OPEN_FORMAT` (payload: the member's `X-Pimble-Format` or `pimble_format` value, a newline, the token), and the tunnel puts the format on its loopback connection to the face as the header. An old tunnel still gets `KIND_OPEN`, whose payload it already reads. A member whose format is not passed on counts as 1/1, so a gap here refuses, never lets through. |
-| Browser: page to its worker (`web/hub.js`) | yes | yes | Same build always (the worker and the page come from one service-worker build). |
+| Browser: page to its worker (`web/hub.js`) | no (a `MessagePort`, no upgrade) | no | Same build always: the worker and the page come from one service-worker build, so the build is the format. |
 | Browser worker to the hosted server | yes (query parameter) | yes | It is the vault link's code in wasm. |
-| MCP (`/mcp`, the stdio bridge) | no | no | The MCP tools run inside the server process and use its own build; the stdio bridge only pipes bytes. Nothing to gate. |
+| MCP (`/mcp`, the stdio bridge) | no | no | The MCP tools run inside the server process and use its own build; the stdio bridge only pipes MCP's JSON, never document bytes, so an older bridge in front of a newer server cannot misread a store. Nothing to gate. |
 
 ## 3. A store records the highest format written to it
 
@@ -68,16 +68,23 @@ So that a member who comes back on an old version is refused **even while nobody
 online**, the format is recorded with the store, not only judged between live peers.
 
 - **Local stores (plain, vault replicas, relay twins):** `StoreManifest` gains `format`
-  (default 1 when absent). A server raises it when it writes a document of a higher format:
-  its own edits, `applyEdit` from a client, an update a link brings in, a repair. It never
-  lowers it.
+  (default 1 when absent). A server raises it to its `writes` when it encodes a document itself:
+  writes a document file, or sends or appends an update it encoded (its own edits, a
+  client's `applyEdit` merged and flushed, a repair). Receiving or relaying an older peer's
+  update unchanged does not raise it, so a store with no newer content keeps its older
+  members. It never lowers it: every path that writes the manifest (rename, root change,
+  the folder merge, which already takes the higher `version`) keeps the higher `format` and
+  `version`.
 - **The old apps' existing check does the rest on disk.** Today's apps refuse to open a
   manifest whose `version` is not 3 or 4 (`pimble-store/src/local/open.rs`,
   `StoreError::UnsupportedFormat`). So when a store's `format` first becomes 2, the manifest's
   `version` becomes **5** too; a build that reads format 2 reads manifest 4 and 5. Every
   older app then refuses to open that store's folder: in 0.37.2 its row reads `could not
   open`, and its tooltip carries the old sentence ("predates the formats this version reads
-  ... must be re-imported", wrong in this direction and not changeable in old builds). This build's sentence for a manifest it does not read is
+  ... must be re-imported", which sends people to the wrong action and cannot be changed
+  in old builds). It also leaves the store out of its saved open-store list
+  (`state/stores.rs`), so after updating the person opens it again once with File > Open
+  Store. This build's sentence for a manifest it does not read is
   "This store was written by a newer Pimble. Update Pimble to open it."
 - **Hosted vault stores:** the hosted server keeps the same manifest for a vault store. It
   cannot see what the ciphertext holds, so it raises `format` to the `writes` of the
@@ -163,7 +170,10 @@ the new release is out, and it is refused wherever a store it would misread is i
   new build stays format 1, and old apps keep using it; nothing in it can be misread.
 - **Hosted and relayed stores:** the hosted server deploys with the release (docs/DEPLOY.md),
   so it is never older than the newest desktop or the web app. From the first append by a
-  new build, an old member's every store-scoped call is refused (section 4).
+  new build, an old member's every store-scoped call is refused (section 4). The accounts
+  service deploys with the hosted server, so it understands a new tunnel's
+  `"formats": true` before any new tunnel connects; were it older, new members of a format-2
+  relayed store would be refused (counted 1/1), never let through.
 - **Self-run servers on plain links:** a new link to an old server refuses to send
   (`UpdateRequired { by: Remote }`); an old link to a new server is refused by it.
 - **Folder stores:** an old app refuses to open a manifest-5 store at its next open
