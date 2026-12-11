@@ -79,6 +79,10 @@ pub struct ServerConfig {
     /// The version `serverInfo` reports. `None` is this build's; tests set an
     /// older one to see a newer client take the port over.
     pub reported_version: Option<String>,
+    /// The document formats this server reads and writes
+    /// (docs/FORMAT_GATE_CONTRACT.md section 1). This build's
+    /// (`Formats::THIS_BUILD`); tests run another build's.
+    pub formats: pimble_core::format::Formats,
     /// Whether this server's vault links say what they hold of each document
     /// and send the other devices what their reports lack
     /// (docs/CONVERGENCE_CONTRACT.md wave 1). `true`; a test turns it off to
@@ -149,6 +153,7 @@ impl Default for ServerConfig {
             relay_dir: None,
             agents_path: None,
             reported_version: None,
+            formats: pimble_core::format::Formats::THIS_BUILD,
             vault_reports: true,
             out_of_step_after: None,
             set_aside_after: None,

@@ -28,8 +28,9 @@ pub(super) struct Status {
     /// An active member is still without the key (the sweep hands it over).
     pub(super) keys_pending: bool,
     settled_at: Option<DateTime<Utc>>,
-    /// The kind of state last sent to subscribers: transitions only.
-    told: Option<u8>,
+    /// The state last sent to subscribers: only a change of kind is sent
+    /// (`SyncState::same_kind`).
+    told: Option<SyncState>,
 }
 
 impl Status {
@@ -40,15 +41,6 @@ impl Status {
             Reach::Settled if self.keys_pending => SyncState::Syncing,
             Reach::Settled => SyncState::Synced { last_sync: self.settled_at.unwrap_or_else(Utc::now) },
         }
-    }
-}
-
-fn state_kind(state: &SyncState) -> u8 {
-    match state {
-        SyncState::Offline => 0,
-        SyncState::Syncing => 1,
-        SyncState::Synced { .. } => 2,
-        SyncState::Conflict { .. } => 3,
     }
 }
 
@@ -75,11 +67,10 @@ impl Shares {
             let status = statuses.entry((store_id, root)).or_default();
             change(status);
             let state = status.state();
-            let kind = state_kind(&state);
-            if status.told == Some(kind) {
+            if status.told.as_ref().is_some_and(|told| told.same_kind(&state)) {
                 None
             } else {
-                status.told = Some(kind);
+                status.told = Some(state.clone());
                 Some(state)
             }
         };

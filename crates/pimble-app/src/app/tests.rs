@@ -311,6 +311,9 @@ fn badge_text_follows_state_and_mode() {
     assert_eq!(sync_badge_text(&SyncState::Offline, StoreKind::Vault, none, false), "encrypted · offline");
     assert_eq!(sync_badge_text(&SyncState::Syncing, StoreKind::Vault, none, false), "encrypted · syncing");
     assert_eq!(sync_badge_text(&synced, StoreKind::Vault, none, false), "encrypted · synced");
+    let update_required = SyncState::UpdateRequired { by: pimble_core::UpdateBy::This };
+    assert_eq!(sync_badge_text(&update_required, StoreKind::Vault, none, false), "update required");
+    assert_eq!(sync_badge_text(&update_required, StoreKind::Plain, none, false), "update required");
     assert_eq!(badge_with_waiting("encrypted · synced", 1), "encrypted · synced · 1 note waiting");
     assert_eq!(badge_with_waiting("synced", 3), "synced · 3 notes waiting");
     assert_eq!(badge_with_waiting("", 2), "2 notes waiting");

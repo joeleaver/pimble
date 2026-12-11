@@ -19,6 +19,7 @@ use crate::local::{peek_manifest_on, FolderMerge, LocalStore, NodeRemoval, SyncC
 use crate::registry::{StoreEndpoint, StoreRegistry};
 use crate::vault::{DocKeys, VaultDocSummary, VaultStore};
 
+mod format;
 mod mounts;
 mod nodes;
 mod placement;
@@ -78,6 +79,8 @@ pub struct StoreManager {
     /// The bytes of document files kept decoded beside what is pinned,
     /// across every local store (section 9), shared with each.
     budget: Arc<AtomicU64>,
+    /// What this server's build reads and writes (`manager::format`).
+    formats: pimble_core::format::Formats,
 }
 
 impl StoreManager {
@@ -94,6 +97,7 @@ impl StoreManager {
             runtime: Runtime::default(),
             clock: Arc::new(AtomicU64::new(0)),
             budget: Arc::new(AtomicU64::new(crate::initial_doc_budget())),
+            formats: pimble_core::format::Formats::THIS_BUILD,
         }
     }
 
@@ -112,9 +116,10 @@ impl StoreManager {
     }
 
     /// Hold `store` as open, its documents ticked from this manager's clock
-    /// and kept within its budget.
+    /// and kept within its budget, and written in this manager's format.
     fn insert_local(&mut self, id: StoreId, mut store: LocalStore) {
         store.managed_by(self.clock.clone(), self.budget.clone());
+        store.set_writes(self.formats.writes);
         self.local_stores.insert(id, store);
         self.trim();
     }
@@ -329,7 +334,7 @@ impl StoreManager {
                     info!("Store {} is already open", manifest.id);
                     return Ok(manifest.id);
                 }
-                let store = LocalStore::open_on(&self.disk, &self.runtime, path, self.state_root.as_deref()).await?;
+                let store = LocalStore::open_on(&self.disk, &self.runtime, path, self.state_root.as_deref(), self.formats).await?;
                 let id = store.id;
                 self.registry.register(id, StoreEndpoint::Local { path: path.to_path_buf() });
                 if self.is_open(id) {

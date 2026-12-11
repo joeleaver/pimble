@@ -54,6 +54,7 @@ mod edits;
 mod entries;
 mod match_nodes;
 mod flush;
+mod format_gate;
 mod hosted;
 mod hosted_plain;
 mod index;
@@ -277,6 +278,9 @@ pub struct RpcHandler {
     /// What every task, timer and clock of this server goes through (seam
     /// C): its store manager's, like the disk.
     runtime: pimble_host::Runtime,
+    /// The document formats this server's build reads and writes
+    /// (docs/FORMAT_GATE_CONTRACT.md): its store manager's, like the disk.
+    formats: pimble_core::format::Formats,
 }
 
 /// What a whole replica of a store shared from another computer is called

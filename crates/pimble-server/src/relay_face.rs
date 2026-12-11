@@ -207,7 +207,7 @@ impl RelayHost {
             self.stop_locked(&mut inner).await;
         }
         if inner.face.is_none() {
-            let face = self.start_face(account, issuer).await?;
+            let face = self.start_face(account, issuer, handler.formats()).await?;
             *self.url.lock().unwrap() = Some(face.url.clone());
             // The owner's own store: every write is told, with every root
             // its twin publishes, and the owner's server reports them.
@@ -235,12 +235,12 @@ impl RelayHost {
     /// A browser's worker shares nothing from itself (docs/ONE_CODEBASE_CONTRACT.md
     /// section 5: a tab is not on reliably, and the face listens on a port).
     #[cfg(target_arch = "wasm32")]
-    async fn start_face(&self, _account: &SignedInAccount, _issuer: String) -> anyhow::Result<Face> {
+    async fn start_face(&self, _account: &SignedInAccount, _issuer: String, _formats: pimble_core::format::Formats) -> anyhow::Result<Face> {
         anyhow::bail!("Sharing from this computer needs the Pimble app on a computer; a browser cannot share its stores itself.")
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    async fn start_face(&self, account: &SignedInAccount, issuer: String) -> anyhow::Result<Face> {
+    async fn start_face(&self, account: &SignedInAccount, issuer: String, formats: pimble_core::format::Formats) -> anyhow::Result<Face> {
         self.disk.create_dir_all(&self.dir).await.map_err(|e| anyhow::anyhow!("could not create {}: {}", self.dir.display(), e))?;
         let jwks_url = crate::cloud::jwks_url(&account.url).map_err(|e| anyhow::anyhow!(e))?;
         let config = ServerConfig {
@@ -266,6 +266,9 @@ impl RelayHost {
             agents_path: None,
             // Reports this build's version, and hands over to nobody.
             reported_version: None,
+            // The owner's server's formats: the face judges members as the
+            // owner's server would (docs/FORMAT_GATE_CONTRACT.md section 2).
+            formats,
             // A face links nothing; it serves reports all the same.
             vault_reports: true,
             out_of_step_after: None,

@@ -289,6 +289,7 @@ impl RpcHandler {
     pub(super) async fn handle_sync_nodes(&self, ext: &Extensions, request: SyncNodesRequest) -> Result<SyncNodesResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!(
             "Sync {} node document(s) in store {} (list unknown: {})",
@@ -400,6 +401,7 @@ impl RpcHandler {
         let principal = principal_of(ext);
         // A commenter's edit of a discussion is judged per document below.
         authorize(&principal, request.store_id, Access::Comment)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
 
         let EditOperation::IncrementalChanges { ref changes } = request.operation;

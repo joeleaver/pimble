@@ -250,12 +250,14 @@ impl RpcHandler {
     ) -> Result<CreateMountResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         // A mount hands its contents to whoever can see the mounting store;
         // a principal that can't even read the source has no business
         // mounting it in (docs/CLOUD_CONTRACT.md "B: pimble-server" item 5,
         // extended to `createMount`/`getMountState` uniformly with
         // `getChildren`).
         authorize(&principal, request.source_store_id, Access::Read)?;
+        self.require_readable(ext, request.source_store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         self.reject_if_vault(request.source_store_id).await?;
         info!(
@@ -356,6 +358,7 @@ impl RpcHandler {
     ) -> Result<GetMountStateResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         debug!(
             "Getting mount state for node {} in store {}",
@@ -374,6 +377,7 @@ impl RpcHandler {
         // Read on the source too, uniformly with `getChildren`/`createMount`
         // (docs/CLOUD_CONTRACT.md "B: pimble-server" item 5, extended).
         authorize(&principal, mount_ref.source_store, Access::Read)?;
+        self.require_readable(ext, mount_ref.source_store).await?;
 
         // Attempts resolution rather than reading a cached answer
         // (docs/history/MOUNTS_CONTRACT.md decision 5), which for a source that is

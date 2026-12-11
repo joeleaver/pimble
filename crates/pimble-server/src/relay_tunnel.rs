@@ -15,7 +15,12 @@
 //! here; each one replaces the set) and `{"serving": [...]}` (the answer).
 //! Everything else is binary `[conn: u32 BE][kind: u8][payload]`, kinds
 //! `1 open` (payload: the member's JWT), `2 text` (one JSON-RPC message),
-//! `3 close`.
+//! `3 close`, and `4 open with formats` (payload: the document formats the
+//! member announced, a newline, its JWT; docs/FORMAT_GATE_CONTRACT.md
+//! section 2), which the relay sends because `serve` says `"formats":
+//! true`. The member's formats go to the face as its `X-Pimble-Format`
+//! header; a member opened with `1 open` sends none, and the face judges it
+//! as the oldest formats.
 //!
 //! Nothing is buffered beyond what is in flight. Every queue is a small
 //! bounded channel; a side that cannot hand a message on stops reading, so
@@ -47,6 +52,7 @@ use crate::link_retry::{INITIAL_BACKOFF, MAX_BACKOFF};
 const KIND_OPEN: u8 = 1;
 const KIND_TEXT: u8 = 2;
 const KIND_CLOSE: u8 = 3;
+const KIND_OPEN_FORMAT: u8 = 4;
 /// `[conn: u32 BE][kind: u8]`.
 const FRAME_HEADER_BYTES: usize = 5;
 
@@ -96,7 +102,7 @@ fn frame(conn: u32, kind: u8, payload: &[u8]) -> Message {
 
 fn serve_message(stores: &HashSet<StoreId>) -> Message {
     let ids: Vec<String> = stores.iter().map(|id| id.to_string()).collect();
-    Message::Text(serde_json::json!({ "serve": ids }).to_string())
+    Message::Text(serde_json::json!({ "serve": ids, "formats": true }).to_string())
 }
 
 fn socket_config(max_message: usize) -> WebSocketConfig {
@@ -110,6 +116,30 @@ fn bearer_request(url: &Url, token: &str) -> anyhow::Result<tokio_tungstenite::t
     let mut request = url.as_str().into_client_request()?;
     let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| anyhow::anyhow!("the credential is not a header value"))?;
     request.headers_mut().insert(AUTHORIZATION, value);
+    Ok(request)
+}
+
+/// What a member's open frame carries: its formats, as it announced them
+/// (`None` for `1 open`, or an empty announcement), and its JWT.
+fn opened_with(kind: u8, payload: &[u8]) -> Option<(Option<String>, String)> {
+    let payload = std::str::from_utf8(payload).ok()?;
+    match kind {
+        KIND_OPEN => Some((None, payload.to_string())),
+        KIND_OPEN_FORMAT => {
+            let (format, jwt) = payload.split_once('\n')?;
+            Some(((!format.is_empty()).then(|| format.to_string()), jwt.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The loopback request to the face for a member: its token, and its
+/// formats as the `X-Pimble-Format` header when it announced any.
+fn member_request(url: &Url, token: &str, format: Option<&str>) -> anyhow::Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    let mut request = bearer_request(url, token)?;
+    if let Some(value) = format.and_then(|format| HeaderValue::from_str(format).ok()) {
+        request.headers_mut().insert(pimble_core::format::HEADER, value);
+    }
     Ok(request)
 }
 
@@ -261,12 +291,12 @@ async fn serve_once(handler: &RpcHandler, serve: &mut watch::Receiver<HashSet<St
                         let kind = bytes[4];
                         let payload = &bytes[FRAME_HEADER_BYTES..];
                         match kind {
-                            KIND_OPEN => {
-                                let opened = match (std::str::from_utf8(payload), handler.relay().face_url()) {
-                                    (Ok(jwt), Some(face_url)) if conns.len() < MAX_CONNS && !conns.contains_key(&conn) => {
+                            KIND_OPEN | KIND_OPEN_FORMAT => {
+                                let opened = match (opened_with(kind, payload), handler.relay().face_url()) {
+                                    (Some((format, jwt)), Some(face_url)) if conns.len() < MAX_CONNS && !conns.contains_key(&conn) => {
                                         let (to_face, from_member) = mpsc::channel(CONN_QUEUE);
                                         conns.insert(conn, to_face);
-                                        tasks.spawn(run_conn(conn, jwt.to_string(), face_url, from_member, out.clone(), done.clone()));
+                                        tasks.spawn(run_conn(conn, Member { jwt, format }, face_url, from_member, out.clone(), done.clone()));
                                         true
                                     }
                                     _ => false,
@@ -347,17 +377,24 @@ enum Ended {
     Member,
 }
 
+/// Who a member's connection is, as its open frame said.
+struct Member {
+    jwt: String,
+    /// The formats it announced; `None` is the oldest.
+    format: Option<String>,
+}
+
 /// One member's connection: a loopback WebSocket to the face with the
-/// member's own token, piped to and from the tunnel.
-async fn run_conn(conn: u32, jwt: String, face_url: Url, from_member: mpsc::Receiver<String>, out: mpsc::Sender<Message>, done: mpsc::Sender<u32>) {
-    if let Ended::Face = pipe(conn, &jwt, &face_url, from_member, &out).await {
+/// member's own token and formats, piped to and from the tunnel.
+async fn run_conn(conn: u32, member: Member, face_url: Url, from_member: mpsc::Receiver<String>, out: mpsc::Sender<Message>, done: mpsc::Sender<u32>) {
+    if let Ended::Face = pipe(conn, &member, &face_url, from_member, &out).await {
         let _ = out.send(frame(conn, KIND_CLOSE, &[])).await;
     }
     let _ = done.send(conn).await;
 }
 
-async fn pipe(conn: u32, jwt: &str, face_url: &Url, mut from_member: mpsc::Receiver<String>, out: &mpsc::Sender<Message>) -> Ended {
-    let Ok(request) = bearer_request(face_url, jwt) else { return Ended::Face };
+async fn pipe(conn: u32, member: &Member, face_url: &Url, mut from_member: mpsc::Receiver<String>, out: &mpsc::Sender<Message>) -> Ended {
+    let Ok(request) = member_request(face_url, &member.jwt, member.format.as_deref()) else { return Ended::Face };
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(request, Some(socket_config(MAX_MESSAGE_BYTES)), true)).await;
     let socket = match connected {
         Ok(Ok((socket, _))) => socket,
@@ -425,5 +462,20 @@ mod tests {
         let mut want = vec![a.to_string(), b.to_string()];
         want.sort();
         assert_eq!(ids, want);
+        assert_eq!(value["formats"], serde_json::Value::Bool(true), "the relay may send `4 open with formats`");
+    }
+
+    /// docs/FORMAT_GATE_CONTRACT.md section 2: both open frames are read,
+    /// and the member's formats reach the face as its header.
+    #[test]
+    fn a_members_formats_ride_the_open_frame_to_the_face() {
+        assert_eq!(opened_with(KIND_OPEN, b"jwt"), Some((None, "jwt".to_string())));
+        assert_eq!(opened_with(KIND_OPEN_FORMAT, b"reads=2; writes=1\njwt"), Some((Some("reads=2; writes=1".to_string()), "jwt".to_string())));
+        assert_eq!(opened_with(KIND_OPEN_FORMAT, b"\njwt"), Some((None, "jwt".to_string())));
+        assert_eq!(opened_with(KIND_OPEN_FORMAT, b"no line break"), None);
+        let url: Url = "ws://127.0.0.1:1/rpc".parse().unwrap();
+        let request = member_request(&url, "jwt", Some("reads=2; writes=1")).unwrap();
+        assert_eq!(request.headers().get(pimble_core::format::HEADER).unwrap(), "reads=2; writes=1");
+        assert!(member_request(&url, "jwt", None).unwrap().headers().get(pimble_core::format::HEADER).is_none());
     }
 }

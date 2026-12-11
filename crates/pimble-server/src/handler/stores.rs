@@ -196,7 +196,7 @@ impl RpcHandler {
                 (manager.is_open(manifest.id), manager.state_root().map(std::path::Path::to_path_buf))
             };
             if !open {
-                let loaded = pimble_store::LocalStore::open_on(&self.disk, &self.runtime, &request.path, state_root.as_deref()).await.map_err(to_rpc_error)?;
+                let loaded = pimble_store::LocalStore::open_on(&self.disk, &self.runtime, &request.path, state_root.as_deref(), self.formats).await.map_err(to_rpc_error)?;
                 self.store_manager.write().await.adopt_local_store(&request.path, loaded);
             }
         }

@@ -110,6 +110,7 @@ impl RpcHandler {
     pub(super) async fn handle_vault_set_doc_keys(&self, ext: &Extensions, request: VaultSetDocKeysRequest) -> Result<EmptyResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         debug!("Vault set keys for store {} doc {:?} (dek {})", request.store_id, request.doc_id, request.keys.dek_id);
 
         let mut manager = self.store_manager.write().await;

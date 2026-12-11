@@ -162,6 +162,21 @@ what its entry said is "regressed", and the server asks the store's link for it 
 Tests run at a zero budget (`pimble-store` feature `test-budget`;
 `PIMBLE_TEST_DOC_BUDGET=unlimited` keeps everything).
 
+### Format gate (server side built 2026-12-11)
+
+Contract: `docs/FORMAT_GATE_CONTRACT.md`. A build reads and writes document formats
+(`pimble_core::format`: `READS = 2`, `WRITES = 1` until the yrs 0.28 move). Every
+connection announces its own in `X-Pimble-Format` (`reads=2; writes=1; app=<version>`) or
+the `pimble_format` query parameter (the browser); none is 1/1. `serverInfo` answers
+`formats`. A store's manifest holds `format` (absent = 1), raised when this server writes a
+document file (or a vault append from a writer of more) and never lowered by any manifest
+write; the first raise to 2 makes the manifest version 5 (open takes 3, 4, 5). A store above
+a connection's `reads` is refused at every store-scoped RPC with **-32012
+`update_required`** (`{store_id, format, reads}`); a link whose remote reads less than the
+store, or that is refused with -32012, stops (`SyncState::UpdateRequired { by: Remote |
+This }`, badge "update required") until its link is started again. The relay's tunnel says
+`"formats": true` in `serve` and then gets members opened with kind 4 (`format\ntoken`).
+
 ### Mounts (local, done 2026-09-14)
 
 A mount node (`node_type = "mount"`, `MountRef { source_store, source_node, source_path,

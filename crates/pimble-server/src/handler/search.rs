@@ -141,6 +141,7 @@ impl RpcHandler {
     ) -> Result<BacklinksResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         {
             // A node outside the principal's reach is refused as `getNode`
@@ -195,6 +196,7 @@ impl RpcHandler {
         request: RebuildIndexRequest,
     ) -> Result<RebuildIndexResponse, ErrorObjectOwned> {
         authorize(&principal_of(ext), request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
         info!("Rebuilding search index for store {}", request.store_id);
 

@@ -1,6 +1,8 @@
 # Format gate contract: upgrading without breaking a shared store
 
-Status: **decided 2026-12-11, being built.** Joe asked for it: "What's a non-destructive
+Status: **decided 2026-12-11; built (server side) 2026-12-11**, see "Built" at the end;
+the app's banner and Update button (section 5) and the accounts service's version report
+(section 7) are still to build. Joe asked for it: "What's a non-destructive
 way to upgrade? For at least some of the time multiple people might be sharing the same
 store on different versions? It's ok if older versions reject and force an upgrade." His
 answers to its decisions are at the end.
@@ -236,3 +238,40 @@ devices, never store content.
    now, let's continue". An old app that already has a folder store open when a new one
    writes format 2 to it keeps writing until it restarts; only 0.37.0 and earlier misread
    anything (integers in plugin data), and at its next open it is refused.
+
+## Built (server side, 2026-12-11)
+
+- `pimble_core::format`: `READS = 2`, `WRITES = 1` (this build reads 2, writes 1 until the
+  yrs 0.28 move raises it), `Formats`, `PeerFormat` (`reads=2; writes=1; app=0.38.0`;
+  absent or unparsable is 1/1). A server's formats are `ServerConfig::formats`
+  (`StoreManager::with_formats`), so tests run a build that writes 2 beside one that reads 1.
+- Every connection announces: `PimbleClient` (header on the desktop, `pimble_format` query
+  in the browser), sync and vault links, a link to a remote, the relay tunnel's loopback to
+  the face. `auth.rs` reads the header, then the query, into the request's extensions;
+  `serverInfo` answers `formats`.
+- Manifest: `format` (absent = 1), raised by `LocalStore::write_node` before a document file
+  is written by a build that writes more (so a received update relayed unchanged raises
+  nothing; it raises when this server flushes a document); the first raise to 2 writes
+  version 5; open takes 3, 4 and 5 and refuses a store above this build's `reads` with
+  "This store was written by a newer Pimble. Update Pimble to open it." Every manifest
+  write keeps the higher format and version (`StoreManifest::keep_highest_format`). A vault
+  store rises to the appending connection's `writes` on `vaultAppend`.
+- Refusal: `handler::format_gate::require_readable` beside every store-scoped `authorize`;
+  -32012 with `{store_id, format, reads}`. Calls that do not cross the HTTP edge (the
+  server's own, in-process) carry no announcement and are this build.
+- Links: read the remote's `serverInfo.formats` at connect; with the store above the
+  remote's `reads` they reconcile and send nothing (`UpdateRequired { by: Remote }`); a
+  remote's -32012 is `UpdateRequired { by: This }`. Either way the link **stops** and does
+  not retry on its own: it starts again when the store's link is started again (the app
+  restarting, the store reopened, `setStoreSync`). A stopped vault link keeps recording
+  local changes for the next start. An older local server that will not hand over
+  (`local.rs`, `TooOld`) is `UpdateRequired { by: Remote }`.
+- Relay: the tunnel's `serve` says `"formats": true`; the accounts service then opens a
+  member with kind `4` (`format\ntoken`) and the tunnel passes the format to the face as
+  the header; a tunnel that did not say so still gets kind `1`.
+- Folder stores: `computers/<id>.json` carries `reads`/`writes`; a computer whose `reads` is
+  below the store's format gets a sentence in the store's warnings.
+- Known limits: a subscription opened before its store rose is not ended; blob RPCs are not
+  gated (opaque bytes, no document format); between a merge and its flush, an update made
+  by this build is relayed before the store's manifest rises (all moot while `WRITES = 1`).
+

@@ -372,6 +372,10 @@ impl RpcHandler {
             pending.reject(e).await;
             return Ok(());
         }
+        if let Err(e) = self.require_readable(ext, store_id).await {
+            pending.reject(e).await;
+            return Ok(());
+        }
         let reports = options.unwrap_or_default().reports;
         // Unlike every other store-scoped RPC, `subscribeStoreChanges` works
         // on a vault store: it's how a live client hears `VaultAppended`
@@ -396,6 +400,10 @@ impl RpcHandler {
     ) -> SubscriptionResult {
         let principal = principal_of(ext);
         if let Err(e) = authorize(&principal, store_id, Access::Read) {
+            pending.reject(e).await;
+            return Ok(());
+        }
+        if let Err(e) = self.require_readable(ext, store_id).await {
             pending.reject(e).await;
             return Ok(());
         }

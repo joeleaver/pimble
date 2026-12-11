@@ -371,18 +371,9 @@ struct LinkState {
     owner_offline: Arc<std::sync::atomic::AtomicBool>,
 }
 
-fn state_kind(state: &SyncState) -> u8 {
-    match state {
-        SyncState::Offline => 0,
-        SyncState::Syncing => 1,
-        SyncState::Synced { .. } => 2,
-        SyncState::Conflict { .. } => 3,
-    }
-}
-
 async fn set_state(handler: &RpcHandler, link: &LinkState, state: SyncState) {
     let previous = link.state_tx.borrow().clone();
-    let transitioned = state_kind(&previous) != state_kind(&state);
+    let transitioned = !previous.same_kind(&state);
 
     if let SyncState::Synced { last_sync } = &state {
         *link.last_sync.lock().unwrap() = Some(*last_sync);
@@ -395,6 +386,10 @@ async fn set_state(handler: &RpcHandler, link: &LinkState, state: SyncState) {
     info!("Vault link for store {} -> {:?}", link.store_id, state);
     handler.notify_sync_state_changed(link.store_id, state).await;
 }
+
+/// How long a link stopped by the format gate waits between notes of what
+/// changed here: it waits for nothing but being stopped.
+const UPDATE_REQUIRED_NOTE_EVERY: Duration = Duration::from_secs(3600);
 
 async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, link_id: String, link: LinkState, mut shares: ShareSide, waiting: Waiting) {
     let store_id = link.store_id;
@@ -422,6 +417,20 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
         // `Ok` is a connection given up on purpose (the grant changed):
         // the next one is made at once.
         owner_offline = false;
+        if let Some(by) = result.as_ref().err().and_then(crate::format_link::update_required_in) {
+            // Retrying would be refused again until somebody updates: the
+            // link stays stopped, its state saying whose Pimble, until it is
+            // started again (`crate::format_link`). What changes here
+            // meanwhile is recorded for the next link's reconcile.
+            warn!("Vault link for store {} to {} stopped: {}", store_id, endpoint, by.sentence());
+            set_state(&handler, &link, SyncState::UpdateRequired { by }).await;
+            shares.upkeep.link_down(&handler, store_id).await;
+            progress.parts.clear();
+            flush_waiting(&handler, &link, &progress).await;
+            loop {
+                note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, UPDATE_REQUIRED_NOTE_EVERY).await;
+            }
+        }
         if let Err(e) = result {
             // Why, before saying so: whoever hears `Offline` asks at once
             // how the store is held (`getStoreSync`), and the answer has to

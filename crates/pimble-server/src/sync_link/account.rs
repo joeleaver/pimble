@@ -41,7 +41,7 @@ pub(super) async fn connect(handler: &RpcHandler, store_id: StoreId, saved: &Url
     let (_, minted) = crate::grant::mint(handler).await?;
     let reach = minted.reach(store_id, Some(saved)).map_err(|e| anyhow::anyhow!(e))?;
     let auth = AuthMethod::Bearer { token: reach.token };
-    let client = PimbleClient::connect_with_auth(reach.url.as_str(), &auth)
+    let client = PimbleClient::connect_announcing(reach.url.as_str(), &auth, Some(&handler.announced_format()))
         .await
         .map_err(|e| anyhow::anyhow!("{}", pimble_client::describe_connect_error(&reach.url, &e)))?;
     Ok(AccountConnection { client, connected_as })

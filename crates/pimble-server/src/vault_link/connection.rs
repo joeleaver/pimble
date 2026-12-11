@@ -124,7 +124,7 @@ pub(super) async fn connect(
     }
     *reached = Some(Reached { url: url.clone(), token: token.clone(), via_relay });
     let auth = AuthMethod::Bearer { token };
-    PimbleClient::connect_with_auth(url.as_str(), &auth)
+    PimbleClient::connect_announcing(url.as_str(), &auth, Some(&handler.announced_format()))
         .await
         .map_err(|e| anyhow::anyhow!("{}", pimble_client::describe_connect_error(&url, &e)))
 }
@@ -195,8 +195,13 @@ pub(super) async fn connect_and_sync(
     // between the pull and the subscription would otherwise be seen by
     // neither. Anything the pull already applied arrives again here and
     // merges to nothing.
+    //
+    // Nothing is reconciled or sent to a remote that cannot read the store,
+    // and a remote that refuses this side ends the link
+    // (docs/FORMAT_GATE_CONTRACT.md section 4, `crate::format_link`).
+    let remote_formats = crate::format_link::check_remote(handler, &client, store_id).await?;
     let subscribed = if progress.reports_enabled { client.subscribe_store_changes_with_reports(store_id).await } else { client.subscribe_store_changes(store_id).await };
-    let mut remote_sub = subscribed.map_err(|e| anyhow::anyhow!("subscribe to {} storeChanged failed: {}", endpoint, e))?;
+    let mut remote_sub = subscribed.map_err(|e| crate::format_link::refused(e, format_args!("subscribe to {} storeChanged failed", endpoint)))?;
 
     // Whatever changed locally while no connection was up is not pushed as
     // the deltas it arrived as (the link was not there to push them in
@@ -326,7 +331,13 @@ pub(super) async fn connect_and_sync(
                         shares.upkeep.note(store_id, &local_change);
                         progress.note_report_due(store_id, &local_change);
                         let doc = changed_doc(store_id, link_id, &local_change);
-                        if let Err(e) = forward_local_change(handler, &client, store_id, key_id, link_id, local_change, &echoes, progress).await {
+                        // A store risen above what the remote reads sends it
+                        // nothing more.
+                        let forwarded = match crate::format_link::require_remote_reads(handler, store_id, remote_formats).await {
+                            Ok(()) => forward_local_change(handler, &client, store_id, key_id, link_id, local_change, &echoes, progress).await,
+                            Err(e) => Err(e),
+                        };
+                        if let Err(e) = forwarded {
                             // Taken off the channel and not delivered: the
                             // next reconcile has to carry it.
                             if let Some(doc) = doc {

@@ -48,6 +48,34 @@ pub enum RpcError {
     /// reads; the code lets a sign-in page offer to send the link again.
     #[error("{0}")]
     EmailUnverified(String),
+
+    /// The store holds documents of a newer format than the connection's
+    /// build reads (docs/FORMAT_GATE_CONTRACT.md section 4). Answered with
+    /// [`update_required_error`], which carries the numbers as data.
+    #[error("{}", UPDATE_REQUIRED_MESSAGE)]
+    UpdateRequired,
+}
+
+/// The JSON-RPC code of an [`RpcError::UpdateRequired`] refusal.
+pub const UPDATE_REQUIRED_CODE: i32 = -32012;
+
+/// Its message, a whole sentence for logs and for apps that show a
+/// server's message as it is.
+pub const UPDATE_REQUIRED_MESSAGE: &str = "This store has changes from a newer Pimble. Update Pimble to keep working on it.";
+
+/// What an [`RpcError::UpdateRequired`] refusal carries as its data: the
+/// store, its format, and what the connection said it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateRequiredData {
+    pub store_id: pimble_core::StoreId,
+    pub format: u32,
+    pub reads: u32,
+}
+
+/// The refusal of a connection whose build reads only up to `reads` the
+/// store `store_id` of format `format`: `-32012 update_required`.
+pub fn update_required_error(store_id: pimble_core::StoreId, format: u32, reads: u32) -> jsonrpsee::types::ErrorObjectOwned {
+    jsonrpsee::types::ErrorObjectOwned::owned(UPDATE_REQUIRED_CODE, UPDATE_REQUIRED_MESSAGE, Some(UpdateRequiredData { store_id, format, reads }))
 }
 
 impl RpcError {
@@ -64,6 +92,7 @@ impl RpcError {
             RpcError::EncryptedStore(_) => -32005,
             RpcError::SnapshotRequired(_) => -32006,
             RpcError::EmailUnverified(_) => -32011,
+            RpcError::UpdateRequired => UPDATE_REQUIRED_CODE,
         }
     }
 }

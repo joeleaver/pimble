@@ -26,6 +26,18 @@ pub struct ServerInfoResponse {
     /// session (docs/MCP_CONTRACT.md "Which server it talks to").
     #[serde(default)]
     pub host: String,
+    /// The document formats the server reads and writes
+    /// (docs/FORMAT_GATE_CONTRACT.md section 2). Absent from a server before
+    /// the gate, which reads and writes 1: see [`ServerInfoResponse::formats`].
+    #[serde(default, rename = "formats", skip_serializing_if = "Option::is_none")]
+    pub announced_formats: Option<pimble_core::format::Formats>,
+}
+
+impl ServerInfoResponse {
+    /// What the server reads and writes; `1/1` when it did not say.
+    pub fn formats(&self) -> pimble_core::format::Formats {
+        self.announced_formats.unwrap_or(pimble_core::format::Formats::UNANNOUNCED)
+    }
 }
 
 /// Generic error response

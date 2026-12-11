@@ -140,6 +140,9 @@ pub(super) fn sync_badge_text(
         (_, StoreKind::Vault, SyncState::Syncing) => "encrypted · syncing",
         (_, StoreKind::Vault, SyncState::Synced { .. }) => "encrypted · synced",
         (_, StoreKind::Vault, SyncState::Conflict { .. }) => "encrypted · conflict",
+        // docs/FORMAT_GATE_CONTRACT.md section 5: the row says so either way;
+        // whose Pimble is the banner's to say.
+        (_, _, SyncState::UpdateRequired { .. }) => "update required",
     }
 }
 

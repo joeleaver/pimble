@@ -261,6 +261,7 @@ impl RpcHandler {
     ) -> Result<GetStoreSyncResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         let manager = self.store_manager.read().await;
         let remote = manager
             .read_sync_config(request.store_id)

@@ -92,6 +92,7 @@ impl RpcHandler {
         let principal = principal_of(ext);
         let (store_id, doc_id) = (request.frame.store_id, request.frame.doc_id);
         authorize(&principal, store_id, Access::Read)?;
+        self.require_readable(ext, store_id).await?;
         if let Some(reach) = self.reach_of(&principal, store_id).await {
             reach.require(doc_id, Access::Read)?;
         }
@@ -103,6 +104,7 @@ impl RpcHandler {
     pub(super) async fn handle_get_presence(&self, ext: &Extensions, store_id: StoreId) -> Result<GetPresenceResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, store_id, Access::Read)?;
+        self.require_readable(ext, store_id).await?;
         let reach = self.reach_of(&principal, store_id).await;
         let frames = self
             .presence
@@ -116,6 +118,10 @@ impl RpcHandler {
     pub(super) async fn handle_subscribe_presence(&self, pending: PendingSubscriptionSink, ext: &Extensions, store_id: StoreId, client_id: String) -> SubscriptionResult {
         let principal = principal_of(ext);
         if let Err(e) = authorize(&principal, store_id, Access::Read) {
+            pending.reject(e).await;
+            return Ok(());
+        }
+        if let Err(e) = self.require_readable(ext, store_id).await {
             pending.reject(e).await;
             return Ok(());
         }

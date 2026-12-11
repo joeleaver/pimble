@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use pimble_core::{NodeId, StoreId, StoreManifest};
+use pimble_core::format::Formats;
+use pimble_core::{NodeId, Readable, StoreId, StoreManifest};
 use pimble_crdt::{Entry, NodeDoc, StoreDocument, Tree};
 use pimble_host::{Disk, Runtime};
 use tracing::{info, warn};
@@ -126,6 +127,7 @@ impl LocalStore {
             manifest_base: manifest.clone(),
             manifest_hash: Some(content_hash(manifest_json.as_bytes())),
             manifest,
+            writes: Formats::THIS_BUILD.writes,
             tree,
             dirty: HashSet::from([root_node_id]),
             link_access: Default::default(),
@@ -216,6 +218,7 @@ impl LocalStore {
             kind: pimble_core::StoreKind::Plain,
             scope_roots,
             ended_roots: Vec::new(),
+            format: pimble_core::format::UNANNOUNCED,
         };
 
         let manifest_json = serde_json::to_string_pretty(&manifest)?;
@@ -229,6 +232,7 @@ impl LocalStore {
             manifest_base: manifest.clone(),
             manifest_hash: Some(content_hash(manifest_json.as_bytes())),
             manifest,
+            writes: Formats::THIS_BUILD.writes,
             tree: Tree::from_docs(root_node_id, HashMap::new()),
             dirty: HashSet::new(),
             link_access: Default::default(),
@@ -249,7 +253,7 @@ impl LocalStore {
     /// section 2: repair runs at open). Manifest versions other than the
     /// previous and the current one are refused: nothing older is migrated.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_on(&Disk::default(), &Runtime::default(), path, None).await
+        Self::open_on(&Disk::default(), &Runtime::default(), path, None, Formats::THIS_BUILD).await
     }
 
     /// [`LocalStore::open`], keeping this computer's own state for the store
@@ -259,11 +263,14 @@ impl LocalStore {
     /// Conflict copies a sync tool left in `nodes/` are merged into their
     /// documents and removed (rule 4).
     pub async fn open_in(path: impl AsRef<Path>, state_root: Option<&Path>) -> Result<Self> {
-        Self::open_on(&Disk::default(), &Runtime::default(), path, state_root).await
+        Self::open_on(&Disk::default(), &Runtime::default(), path, state_root, Formats::THIS_BUILD).await
     }
 
-    /// [`LocalStore::open_in`] on `disk`, timed by `runtime`.
-    pub async fn open_on(disk: &Disk, runtime: &Runtime, path: impl AsRef<Path>, state_root: Option<&Path>) -> Result<Self> {
+    /// [`LocalStore::open_in`] on `disk`, timed by `runtime`, by a build
+    /// that reads and writes `formats` (docs/FORMAT_GATE_CONTRACT.md section
+    /// 3): a manifest it does not read is refused before anything is
+    /// touched.
+    pub async fn open_on(disk: &Disk, runtime: &Runtime, path: impl AsRef<Path>, state_root: Option<&Path>, formats: Formats) -> Result<Self> {
         let disk = disk.clone();
         let path = path.as_ref().to_path_buf();
 
@@ -281,13 +288,12 @@ impl LocalStore {
         let manifest_base = manifest.clone();
         let manifest_hash = Some(content_hash(manifest_json.as_bytes()));
 
-        let previous_layout = manifest.version == Self::PREVIOUS_MANIFEST_VERSION;
-        if !previous_layout && manifest.version != StoreManifest::CURRENT_VERSION {
-            return Err(StoreError::UnsupportedFormat {
-                path,
-                version: manifest.version,
-            });
-        }
+        let previous_layout = match manifest.readable_by(formats) {
+            Readable::Yes => false,
+            Readable::Migrate => true,
+            Readable::TooOld => return Err(StoreError::UnsupportedFormat { path, version: manifest.version }),
+            Readable::TooNew => return Err(StoreError::WrittenByNewer { path, version: manifest.version, format: manifest.format }),
+        };
 
         let state_dir = state_root.map(|root| root.join(manifest.id.to_string()));
         if let Some(state_dir) = &state_dir {
@@ -322,7 +328,7 @@ impl LocalStore {
             );
         }
         if previous_layout {
-            manifest.version = StoreManifest::CURRENT_VERSION;
+            manifest.version = manifest.version.max(StoreManifest::CURRENT_VERSION);
         }
 
         // A `sync.json` that does not parse is the link's problem to report
@@ -344,6 +350,7 @@ impl LocalStore {
                 Tree::from_entries(manifest.root_node_id, loaded.entries)
             },
             manifest,
+            writes: formats.writes,
             dirty,
             link_access,
             state_dir,
@@ -528,6 +535,7 @@ mod tests {
             kind: pimble_core::StoreKind::Plain,
             scope_roots: Vec::new(),
             ended_roots: Vec::new(),
+            format: 1,
         };
         tfs::write(
             store_path.join("manifest.json"),
@@ -629,7 +637,7 @@ mod tests {
         let raw = Disk::from_arc(below);
         let sealed = raw.read(&file).await.unwrap();
         raw.write(&file, &sealed[..sealed.len() / 2]).await.unwrap();
-        let store = LocalStore::open_on(&disk, &runtime, path, None).await.unwrap();
+        let store = LocalStore::open_on(&disk, &runtime, path, None, Formats::THIS_BUILD).await.unwrap();
         assert!(!store.tree.is_held(a_id), "the half-written document is left out");
         assert!(store.tree.is_held(b_id), "the rest opens");
     }

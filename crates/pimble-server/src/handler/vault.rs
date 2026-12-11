@@ -32,6 +32,7 @@ impl RpcHandler {
         let principal = principal_of(ext);
         // A commenter's append to a discussion is judged per document below.
         authorize(&principal, request.store_id, Access::Comment)?;
+        self.require_readable(ext, request.store_id).await?;
         debug!("Vault append to store {} doc {:?}", request.store_id, request.doc_id);
 
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -163,6 +164,15 @@ impl RpcHandler {
             )),
             other => to_rpc_error(other),
         };
+        // What is appended is in the writer's format: the store's rises to
+        // it before the entry is stored (docs/FORMAT_GATE_CONTRACT.md
+        // section 3).
+        if lands {
+            let writes = self.peer_writes(ext);
+            if writes >= pimble_core::format::FIRST_GATED_FORMAT {
+                manager.vault_raise_format(request.store_id, writes).await.map_err(to_rpc_error)?;
+            }
+        }
         let doc = request.doc_id.as_str();
         // Each entry that landed, with the part it is.
         let landed: Vec<(u64, Option<pimble_store::PartMeta>, Option<Vec<u8>>)> = match part {
@@ -237,6 +247,7 @@ impl RpcHandler {
     pub(super) async fn handle_vault_fetch(&self, ext: &Extensions, request: VaultFetchRequest) -> Result<VaultFetchResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         debug!("Vault fetch from store {} doc {:?} after {}", request.store_id, request.doc_id, request.after_seq);
 
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -307,6 +318,7 @@ impl RpcHandler {
     pub(super) async fn handle_vault_snapshot(&self, ext: &Extensions, request: VaultSnapshotRequest) -> Result<EmptyResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
+        self.require_readable(ext, request.store_id).await?;
         info!("Vault snapshot for store {} doc {:?} upto {}", request.store_id, request.doc_id, request.upto_seq);
         if !request.covers_prefix {
             // A client from before 2026-09-17 stamps a snapshot with its own
@@ -352,6 +364,7 @@ impl RpcHandler {
     pub(super) async fn handle_vault_list_docs(&self, ext: &Extensions, request: VaultListDocsRequest) -> Result<VaultListDocsResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         debug!("Vault list docs for store {}", request.store_id);
 
         let manager = self.store_manager.read().await;
@@ -392,6 +405,7 @@ impl RpcHandler {
         let principal = principal_of(ext);
         // A reader reports: what a device lacks reaches it only if it says so.
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         if !matches!(request.doc_id, VaultDocId::Node(_)) {
             return Err(invalid_params("Only a node's document is reported on."));
         }
@@ -425,6 +439,7 @@ impl RpcHandler {
     pub(super) async fn handle_vault_reports(&self, ext: &Extensions, request: VaultReportsRequest) -> Result<VaultReportsResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Read)?;
+        self.require_readable(ext, request.store_id).await?;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let manager = self.store_manager.read().await;
         // Asked of a plain store, or one not open: the same refusal a fetch gets.

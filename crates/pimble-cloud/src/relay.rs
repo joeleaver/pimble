@@ -53,6 +53,11 @@ use crate::jwt::JwtRejection;
 use crate::session::AuthedUser;
 use crate::state::AppState;
 
+mod member;
+pub use member::{member_connection, MemberQuery};
+mod tunnel;
+pub use tunnel::{owner_tunnel, NotABrowser};
+
 // ── The wire ─────────────────────────────────────────────────────────────
 
 /// Relay to owner: a member connected. Payload: the member's JWT, UTF-8.
@@ -61,6 +66,15 @@ pub const KIND_OPEN: u8 = 1;
 pub const KIND_TEXT: u8 = 2;
 /// Either way: that virtual connection is over. Payload empty.
 pub const KIND_CLOSE: u8 = 3;
+/// Relay to owner, in place of [`KIND_OPEN`] for a tunnel that announced
+/// `"formats": true`: a member connected. Payload: the document formats the
+/// member announced (its `X-Pimble-Format` header or `pimble_format` query
+/// parameter, empty when it sent neither), a newline, its JWT
+/// (docs/FORMAT_GATE_CONTRACT.md section 2). A tunnel from before the gate
+/// is sent [`KIND_OPEN`], which it reads.
+pub const KIND_OPEN_FORMAT: u8 = 4;
+/// The longest format value passed on; a longer one is not a format.
+const MAX_FORMAT_BYTES: usize = 256;
 /// `[conn: u32 BE][kind: u8]`.
 const FRAME_HEADER_BYTES: usize = 5;
 
@@ -233,6 +247,9 @@ struct Tunnel {
     out: mpsc::Sender<Message>,
     close: CloseSignal,
     conns: Mutex<Conns>,
+    /// Whether its last `serve` said `"formats": true`: members are opened
+    /// on it with [`KIND_OPEN_FORMAT`] then, and [`KIND_OPEN`] otherwise.
+    formats: std::sync::atomic::AtomicBool,
 }
 
 struct Conns {
@@ -352,6 +369,7 @@ impl Relay {
             out,
             close: close_signal(),
             conns: Mutex::new(Conns { next: 1, open: HashMap::new() }),
+            formats: std::sync::atomic::AtomicBool::new(false),
         });
         registry.tunnels.insert(tunnel.id, TunnelEntry { tunnel: tunnel.clone(), stores: HashSet::new() });
         Some((tunnel, out_rx))
@@ -559,314 +577,4 @@ async fn refuse(mut sink: SplitSink<WebSocket, Message>, mut stream: SplitStream
     if let Ok(Ok(())) = tokio::time::timeout(limits.stall_timeout, sink.send(close.frame())).await {
         linger(&mut stream).await;
     }
-}
-
-// ── The owner's tunnel ───────────────────────────────────────────────────
-
-/// Refuses any request that carries an `Origin`: the tunnel is for a Pimble
-/// server, and a browser (which always sends one on a WebSocket, and would
-/// bring the session cookie along by itself) has no business opening it.
-/// An extractor so that it runs before the session is even looked at.
-pub struct NotABrowser;
-
-#[async_trait::async_trait]
-impl<S: Send + Sync> FromRequestParts<S> for NotABrowser {
-    type Rejection = CloudError;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        if parts.headers.contains_key(ORIGIN) {
-            return Err(CloudError::Forbidden("the relay tunnel is not opened from a browser".to_string()));
-        }
-        Ok(NotABrowser)
-    }
-}
-
-/// `GET /api/v1/relay` — the owner's tunnel.
-pub async fn owner_tunnel(_not_a_browser: NotABrowser, State(state): State<AppState>, authed: AuthedUser, ws: WebSocketUpgrade) -> Response {
-    let limits = state.relay.limits().clone();
-    // Twice the member limit: one oversized message for one member must end
-    // that virtual connection, not trip the socket's own limit and take the
-    // tunnel (and everybody on it) down with it.
-    ws.max_message_size(limits.max_message_bytes * 2 + FRAME_HEADER_BYTES)
-        .max_frame_size(limits.max_message_bytes * 2 + FRAME_HEADER_BYTES)
-        .on_upgrade(move |socket| run_tunnel(state, authed.user.rid, socket))
-}
-
-#[derive(Deserialize)]
-struct Serve {
-    serve: Vec<String>,
-}
-
-/// Of the announced ids, the ones this account may serve: relay-tier, live,
-/// and owned by it (whole-store `owner`, the only kind of owner there is).
-/// Anything else — a hosted store, somebody else's, an id that is not one —
-/// is left out without a word more than its absence from `serving`.
-async fn servable(state: &AppState, user_rid: u64, announced: &[String]) -> CloudResult<Vec<String>> {
-    let mut serving = Vec::new();
-    for raw in announced.iter().take(MAX_ANNOUNCED_STORES) {
-        let Ok(store_id) = StoreId::parse(raw.trim()) else { continue };
-        let store_id = store_id.as_uuid().to_string();
-        if serving.contains(&store_id) {
-            continue;
-        }
-        let Some(store) = state.db.find_hosted_store(&store_id).await? else { continue };
-        if store.deleted || !store.is_relayed() {
-            continue;
-        }
-        if state.db.find_grant(user_rid, store.rid, "").await?.is_some_and(|grant| grant.role == "owner") {
-            serving.push(store_id);
-        }
-    }
-    Ok(serving)
-}
-
-async fn run_tunnel(state: AppState, user_rid: u64, socket: WebSocket) {
-    let limits = state.relay.limits().clone();
-    let (sink, mut stream) = socket.split();
-
-    let Some((tunnel, out_rx)) = state.relay.register_tunnel(user_rid) else {
-        tracing::info!("relay: tunnel refused, the account has as many as it may");
-        refuse(sink, stream, Close::new(CLOSE_OVER_LIMIT, "too many tunnels"), &limits).await;
-        return;
-    };
-
-    let writer = tokio::spawn(write_half(sink, out_rx, tunnel.close.clone(), limits.clone()));
-    let mut close_rx = tunnel.close.subscribe();
-
-    let mut announced = false;
-    let mut idle_at = Instant::now() + limits.announce_timeout;
-    let close = loop {
-        match read_next(&mut stream, &mut close_rx, idle_at).await {
-            Incoming::Closed(close) => break close,
-            Incoming::Gone { .. } => break Close::new(CLOSE_NORMAL, "bye"),
-            Incoming::Idle if announced => break Close::new(CLOSE_GOING_AWAY, "no answer to pings"),
-            Incoming::Idle => break Close::new(CLOSE_BAD_ANNOUNCE, "expected {\"serve\": [...]}"),
-            Incoming::Message(Message::Text(text)) => {
-                // `serve`, the first time or again: each one is the whole set
-                // this tunnel serves from now on.
-                let Ok(serve) = serde_json::from_str::<Serve>(&text) else {
-                    break Close::new(CLOSE_BAD_ANNOUNCE, "expected {\"serve\": [...]}");
-                };
-                let serving = match servable(&state, user_rid, &serve.serve).await {
-                    Ok(serving) => serving,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "relay: could not check an announce against the database");
-                        break Close::new(CLOSE_INTERNAL, "try again");
-                    }
-                };
-                state.relay.announce(&tunnel, serving.iter().cloned().collect());
-                announced = true;
-                tracing::info!(stores = ?serving, announced = serve.serve.len(), "relay: tunnel serving");
-                if tunnel.out.send(Message::Text(json!({ "serving": serving }).to_string())).await.is_err() {
-                    break Close::new(CLOSE_GOING_AWAY, "connection lost");
-                }
-            }
-            Incoming::Message(Message::Binary(_)) if !announced => break Close::new(CLOSE_BAD_ANNOUNCE, "expected {\"serve\": [...]}"),
-            Incoming::Message(Message::Binary(bytes)) => {
-                if bytes.len() < FRAME_HEADER_BYTES {
-                    break Close::new(CLOSE_PROTOCOL, "a frame is [conn u32][kind u8][payload]");
-                }
-                let conn = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                let kind = bytes[4];
-                let mut payload = bytes;
-                payload.drain(..FRAME_HEADER_BYTES);
-                from_owner(&tunnel, conn, kind, payload, &limits).await;
-            }
-            // Pings are answered by the socket itself; a pong, like anything
-            // else that arrives, is the peer being alive.
-            Incoming::Message(_) => {}
-        }
-        // Counted from here rather than from the read, so time spent handing
-        // a message on (which is time spent not listening) is never held
-        // against the peer. Before the announce the deadline stands.
-        if announced {
-            idle_at = Instant::now() + limits.idle_timeout;
-        }
-    };
-
-    state.relay.remove_tunnel(&tunnel);
-    signal_close(&tunnel.close, close);
-    let _ = writer.await;
-    linger(&mut stream).await;
-}
-
-/// One frame from the owner, for virtual connection `conn`. A connection the
-/// relay no longer has is not an error: its `close` and the owner's last
-/// frames for it simply crossed.
-async fn from_owner(tunnel: &Tunnel, conn: u32, kind: u8, payload: Vec<u8>, limits: &RelayLimits) {
-    let Some((texts, close)) = tunnel.conn(conn) else { return };
-    let ended = match kind {
-        KIND_TEXT if payload.len() > limits.max_message_bytes => Some(Close::new(CLOSE_TOO_BIG, "message too large")),
-        KIND_TEXT => match String::from_utf8(payload) {
-            // Waiting here is the backpressure on the owner: nothing more is
-            // read from the tunnel until this member has room. It is bounded,
-            // so one member who stops reading costs the others a pause, not
-            // the tunnel.
-            Ok(text) => match texts.send_timeout(Message::Text(text), limits.stall_timeout).await {
-                Ok(()) => None,
-                Err(mpsc::error::SendTimeoutError::Timeout(_)) => Some(Close::new(CLOSE_TOO_SLOW, "not reading")),
-                Err(mpsc::error::SendTimeoutError::Closed(_)) => None, // already closing
-            },
-            Err(_) => Some(Close::new(CLOSE_INVALID_DATA, "text must be UTF-8")),
-        },
-        KIND_CLOSE => Some(Close::from_owner_side(CLOSE_NORMAL, "closed by the owner")),
-        _ => Some(Close::new(CLOSE_PROTOCOL, "unknown frame kind")),
-    };
-    if let Some(ended) = ended {
-        // Forgotten here and now, so nothing later in the tunnel reaches it;
-        // the member's own task does the rest (its socket, and telling the
-        // owner when the owner is not who ended it).
-        tunnel.remove_conn(conn);
-        signal_close(&close, ended);
-    }
-}
-
-// ── A member's connection ────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-pub struct MemberQuery {
-    /// The JWT, for a browser: a WebSocket there cannot set a header.
-    #[serde(default)]
-    access_token: Option<String>,
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers.get(AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(str::trim).filter(|token| !token.is_empty())
-}
-
-/// A browser may connect from this service's own public origin and no other
-/// (one origin serves the app, the API and the relay); anything that is not a
-/// browser sends no `Origin` at all and is judged by its token alone.
-fn origin_allowed(headers: &HeaderMap, public_url: &str) -> bool {
-    match headers.get(ORIGIN) {
-        None => true,
-        Some(origin) => origin.to_str().is_ok_and(|origin| origin.eq_ignore_ascii_case(public_url.trim_end_matches('/'))),
-    }
-}
-
-/// `GET /api/v1/relay/<store id>` — a member's connection. Everything that
-/// can refuse it for who is asking happens before the upgrade, as plain HTTP
-/// statuses; what can only be known afterwards (is the owner there, is there
-/// room) is answered with a close code.
-pub async fn member_connection(
-    State(state): State<AppState>,
-    Path(store_id): Path<String>,
-    Query(query): Query<MemberQuery>,
-    headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> Result<Response, CloudError> {
-    if !origin_allowed(&headers, &state.config.public_url) {
-        return Err(CloudError::Forbidden("this origin may not use the relay".to_string()));
-    }
-    let store_id = StoreId::parse(store_id.trim()).map_err(|e| CloudError::BadRequest(format!("not a store id: {e}")))?.as_uuid().to_string();
-    let token = bearer(&headers)
-        .map(str::to_string)
-        .or(query.access_token.filter(|token| !token.is_empty()))
-        .ok_or_else(|| CloudError::Unauthorized("no Authorization: Bearer <token> header or access_token parameter".to_string()))?;
-    let verified = state.signer.verify(&token).await.map_err(|rejection| match rejection {
-        JwtRejection::KeysUnavailable(why) => CloudError::Internal(format!("verifying a relay token: {why}")),
-        other => CloudError::Unauthorized(other.to_string()),
-    })?;
-    if !verified.names_store(&store_id) {
-        return Err(CloudError::Forbidden("this token grants nothing on this store".to_string()));
-    }
-    // The token travels on to the owner's machine. Only one that is good for
-    // this store and nothing else may (`VerifiedToken::names_only`).
-    if !verified.names_only(&store_id) {
-        return Err(CloudError::Forbidden(
-            "the relay takes the token minted for this store alone (`stores[].token` in the answer of POST /api/v1/token), not the account's general one".to_string(),
-        ));
-    }
-
-    let limits = state.relay.limits().clone();
-    Ok(ws
-        .max_message_size(limits.max_message_bytes)
-        .max_frame_size(limits.max_message_bytes)
-        .on_upgrade(move |socket| run_member(state, store_id, token, verified.exp, socket)))
-}
-
-async fn run_member(state: AppState, store_id: String, token: String, exp: i64, socket: WebSocket) {
-    let limits = state.relay.limits().clone();
-    let (sink, mut stream) = socket.split();
-
-    let OpenedConn { tunnel, conn, texts, close } = match state.relay.open_conn(&store_id) {
-        Ok(opened) => opened,
-        Err(refused) => {
-            let close = match refused {
-                OpenRefused::OwnerOffline => Close::OWNER_OFFLINE,
-                OpenRefused::TunnelFull => Close::new(CLOSE_OVER_LIMIT, "too many connections"),
-            };
-            refuse(sink, stream, close, &limits).await;
-            return;
-        }
-    };
-    tracing::debug!(store_id = %store_id, "relay: member connected");
-
-    let writer = tokio::spawn(write_half(sink, texts, close.clone(), limits.clone()));
-    let mut close_rx = close.subscribe();
-
-    // Handing a frame to the tunnel waits for room on it (that wait is the
-    // backpressure on this member) but never past this connection's end.
-    let to_owner = |bytes: Vec<u8>| {
-        let out = tunnel.out.clone();
-        let mut close_rx = close.subscribe();
-        async move {
-            tokio::select! {
-                biased;
-                close = closed(&mut close_rx) => Err(close),
-                sent = out.send(Message::Binary(bytes)) => sent.map_err(|_| Close::OWNER_OFFLINE),
-            }
-        }
-    };
-
-    let expires = tokio::time::sleep(Duration::from_secs(u64::try_from(exp - chrono::Utc::now().timestamp()).unwrap_or(0)));
-    tokio::pin!(expires);
-
-    // `open` first, carrying the token: the owner's server is who decides
-    // what this member may do, so it is shown what the relay was shown.
-    let ended = match to_owner(frame(conn, KIND_OPEN, token.as_bytes())).await {
-        Err(close) => close,
-        Ok(()) => {
-            drop(token);
-            let mut idle_at = Instant::now() + limits.idle_timeout;
-            loop {
-                let incoming = tokio::select! {
-                    biased;
-                    _ = &mut expires => break Close::new(CLOSE_TOKEN_EXPIRED, "token expired"),
-                    incoming = read_next(&mut stream, &mut close_rx, idle_at) => incoming,
-                };
-                match incoming {
-                    Incoming::Closed(close) => break close,
-                    Incoming::Gone { too_big: true } => break Close::new(CLOSE_TOO_BIG, "message too large"),
-                    Incoming::Gone { too_big: false } => break Close::new(CLOSE_NORMAL, "bye"),
-                    Incoming::Idle => break Close::new(CLOSE_GOING_AWAY, "no answer to pings"),
-                    Incoming::Message(Message::Text(text)) if text.len() > limits.max_message_bytes => {
-                        break Close::new(CLOSE_TOO_BIG, "message too large");
-                    }
-                    Incoming::Message(Message::Text(text)) => {
-                        if let Err(close) = to_owner(frame(conn, KIND_TEXT, text.as_bytes())).await {
-                            break close;
-                        }
-                    }
-                    Incoming::Message(Message::Binary(_)) => break Close::new(CLOSE_UNSUPPORTED, "only text messages are relayed"),
-                    Incoming::Message(_) => {}
-                }
-                idle_at = Instant::now() + limits.idle_timeout;
-            }
-        }
-    };
-
-    tunnel.remove_conn(conn);
-    signal_close(&close, ended);
-    // Whoever set the signal first is why this ended, and says whether the
-    // owner already knows.
-    let ended = (*close.borrow()).unwrap_or(ended);
-    if ended.tell_owner {
-        // Past the connection's own end, so not through `to_owner`; bounded
-        // by the tunnel's writer, which gives up on a stuck owner by itself.
-        let _ = tunnel.out.send(Message::Binary(frame(conn, KIND_CLOSE, &[]))).await;
-    }
-    tracing::debug!(store_id = %store_id, code = ended.code, "relay: member disconnected");
-    let _ = writer.await;
-    linger(&mut stream).await;
 }

@@ -110,6 +110,34 @@ pub fn is_older(theirs: &str) -> bool {
     version_key(theirs) < version_key(VERSION)
 }
 
+/// Why no server could be had: a sentence for the person and, when it is
+/// an older server on the port that will not hand over, that whose Pimble
+/// must be updated is the server's (docs/FORMAT_GATE_CONTRACT.md section 2:
+/// the app shows it as `SyncState::UpdateRequired { by: Remote }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectError {
+    pub sentence: String,
+    pub update_required: Option<pimble_core::UpdateBy>,
+}
+
+impl ConnectError {
+    fn failed(sentence: String) -> Self {
+        Self { sentence, update_required: None }
+    }
+
+    fn older_server(sentence: String) -> Self {
+        Self { sentence, update_required: Some(pimble_core::UpdateBy::Remote) }
+    }
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.sentence)
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
 /// What a probe found answering on the port.
 enum Found {
     /// A server this build may use.
@@ -229,13 +257,13 @@ fn port_holder(_addr: &str) -> Option<(u32, String)> {
 
 /// Try to connect to an existing server, or start one and connect.
 /// Returns the client and optionally the server we started (if we own it).
-pub async fn ensure_connected() -> Result<(PimbleClient, Option<PimbleServer>), String> {
+pub async fn ensure_connected() -> Result<(PimbleClient, Option<PimbleServer>), ConnectError> {
     connect_or_start(false).await
 }
 
 /// `join_only`: after this process's server handed over, the newer one
 /// needs a moment to start; only look for it, a little longer than usual.
-async fn connect_or_start(join_only: bool) -> Result<(PimbleClient, Option<PimbleServer>), String> {
+async fn connect_or_start(join_only: bool) -> Result<(PimbleClient, Option<PimbleServer>), ConnectError> {
     let addr = server_addr();
     let url = server_url();
     let attempts = if join_only { MAX_CONNECT_ATTEMPTS + 4 } else { MAX_CONNECT_ATTEMPTS };
@@ -254,7 +282,7 @@ async fn connect_or_start(join_only: bool) -> Result<(PimbleClient, Option<Pimbl
                 tracing::info!("Connected to existing server at {}", addr);
                 return Ok((client, None));
             }
-            Ok(Some(Found::TooOld(sentence))) => return Err(sentence),
+            Ok(Some(Found::TooOld(sentence))) => return Err(ConnectError::older_server(sentence)),
             Ok(Some(Found::HandingOver)) if handing_over_waits < MAX_HANDING_OVER_WAITS => {
                 // Give it a moment to write everything and free the port.
                 handing_over_waits += 1;
@@ -323,10 +351,10 @@ async fn connect_or_start(join_only: bool) -> Result<(PimbleClient, Option<Pimbl
         attempt += 1;
     }
 
-    Err(format!(
+    Err(ConnectError::failed(format!(
         "Failed to connect or start a server on {} after {} attempts (is the port in use?)",
         addr, MAX_CONNECT_ATTEMPTS
-    ))
+    )))
 }
 
 /// A server `pimble-mcp` runs logs to `server.log` from the moment it starts
@@ -340,7 +368,7 @@ fn start_server_log() {
 }
 
 /// Try to reconnect after a connection loss, optionally starting a new server.
-pub async fn reconnect(owned_server: &mut Option<PimbleServer>) -> Result<PimbleClient, String> {
+pub async fn reconnect(owned_server: &mut Option<PimbleServer>) -> Result<PimbleClient, ConnectError> {
     // If we owned the server previously, stop it first (it may be dead anyway)
     if let Some(mut server) = owned_server.take() {
         let _ = server.stop().await;
