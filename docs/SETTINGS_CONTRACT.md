@@ -126,7 +126,9 @@ from the library, at which version. A failure is said in a sentence on the plugi
 docs/PLUGINS_CONTRACT.md section 7) shows every plugin in the index: its screenshot, name,
 summary, version, and what it will ask for ("Reads and changes the stores you choose"). The
 row's button reads Install, Installed or Update. A plugin the running Pimble cannot load (a
-newer ABI) says "Needs a newer Pimble" and has no button.
+newer ABI) says "Needs a newer Pimble" and has no button; one the library has built only
+for an earlier ABI (a Pimble ahead of the library) says "Not built for this Pimble yet" and
+has none either.
 
 ## 5. Updates (wave 3)
 
@@ -211,7 +213,8 @@ release app on the scratch copy, with the browser checked on the local stack.
   - `Index` and `Entry` are `plugins.json` as section 4 shows it. An index in another
     format is refused with "The library is in a newer format than this Pimble reads."
   - `offer` says what a row offers: Install, Installed, Update, "Added from a file" (the
-    library leaves it alone) or "Needs a newer Pimble" (another plugin ABI).
+    library leaves it alone), "Needs a newer Pimble" (a later plugin ABI) or "Not built for
+    this Pimble yet" (an earlier one).
   - `verify_download` checks the length, the SHA-256 and the Ed25519 signature.
     `verify_signature` is now the one check for everything Pimble installs: desktop
     updates call it too. The key is `crate::RELEASE_KEY` (`update-key.pub`).
