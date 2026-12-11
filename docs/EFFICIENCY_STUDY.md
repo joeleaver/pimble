@@ -726,3 +726,100 @@ nothing; the after build matches it there.)
 **Not measured here:** the relay face and vault links (they need the signed-in account), the
 cache directory's growth (a `.cwasm` per module and engine, never pruned; 250 MB on Joe's
 disk), and the second mapping of each module that the MCP's plugin tools make.
+
+# Plugins compiled by Winch, measured (2026-12-10)
+
+Joe asked why the app compiles plugins at all. One option was wasmtime's Winch, a single-pass
+baseline compiler that compiles faster than Cranelift and makes slower code. The bar for
+switching to it was a compile cost of a few MB and well under a second per viewer, with no
+runtime cost the UI shows. If it met that, the child process above would no longer be needed.
+**Winch does not meet the bar, and the engine stays on Cranelift.** Its compile is fast, but
+it costs as much memory as Cranelift's, because the memory isn't spent in the code generator.
+
+**How.** wasmtime 47.0.4 on x86_64 Linux (32 threads), the three viewers built from `plugins/`
+(kanban 8.4 MB, timeline 8.7 MB, todo 8.2 MB of WebAssembly; about 13,000 functions, 4 MB of
+code, 2 MB of data and 2.4 MB of names each). For the measurements only, the engine's
+`Config` was switched by an environment variable to `Strategy::Winch` (wasmtime's `winch`
+feature) and to `parallel_compilation(false)`. That switch is not in the tree.
+- **Compile:** `compile_memory` (above), one process per setting, compiled in the process with
+  an empty cache. "Peak" is `VmHWM`, which includes the example's own serialize, write and map
+  of each compiled copy.
+- **Where the memory goes:** heaptrack on a Winch serial compile of the kanban viewer.
+- **Runtime:** `tests/viewer_runtime.rs` (`--ignored`). It mounts each viewer over a real
+  in-process server holding about 300 nodes: six columns of 50 cards (40 for the todo list),
+  every fifth card with two subtasks, and the timeline's cards dated. It times only the time
+  spent in the plugin: the mount (loading the cached module included), every answer handed to
+  it, and 40 clicks on items. The server's time is not counted. Two runs per compiler, both with the
+  compiled module already in the cache.
+
+## Compile
+
+| | time a module | peak, first module | peak, all three | anon, three held (trimmed) | anon, three dropped (trimmed) |
+|---|---|---|---|---|---|
+| Cranelift, parallel (today) | 0.4 s | 206 MB | 236 MB | 83 MB | 82 MB |
+| Cranelift, serial | 2.9 to 3.2 s | 171 MB | 189 MB | 7 MB | 5 MB |
+| Winch, parallel | 0.1 to 0.2 s | 201 MB | 241 MB | 48 MB | 46 MB |
+| Winch, serial | 0.4 to 0.5 s | 192 MB | 225 MB | 7 MB | 5 MB |
+
+- **Time:** Winch compiles a viewer 6 to 7 times faster than Cranelift on one thread (0.5 s
+  against 3.1 s), and 2 to 4 times faster in parallel.
+- **Peak memory doesn't move.** It is 171 to 206 MB for the first module either way: Winch
+  192 MB serial and 201 MB parallel, Cranelift 171 MB serial and 206 MB parallel. Run serially,
+  Winch peaks about 20 MB *above* Cranelift. heaptrack's peak heap
+  for the Winch serial compile is 161 MB, and most of it is held until the module is linked:
+  - 56 MB is Winch's output for each of the 12,990 functions;
+  - 45 MB is their machine-code buffers (cranelift-codegen's `MachBuffer`, which Winch shares);
+  - 12 MB is wasmtime-cranelift's `InliningCompiler::finish_compiling`, which runs even under
+    Winch;
+  - 8 MB is the module read in;
+  - 7 MB is the address maps.
+
+  wasmtime compiles every function and keeps every result until it links the module. That is
+  the cost, and it is the same whichever compiler generates the code.
+- **The memory left behind comes from the threads, not the compiler.** Compiled serially,
+  either compiler leaves about 5 MB. Compiled in parallel, Cranelift leaves 82 MB and Winch 46 MB,
+  freed into glibc arenas that are never returned. This is what #50's child process removes.
+- **Winch's code is a third larger:** 25 to 27 MB per cached `.cwasm` against 19 to 20 MB. The
+  app maps these as file pages.
+
+## Runtime
+
+| viewer (items) | first render, Cranelift | first render, Winch | click median, Cranelift | click median, Winch | click max, Winch |
+|---|---|---|---|---|---|
+| kanban (300 cards) | 39 to 41 ms | 53 to 55 ms | 1.6 ms | 2.2 to 2.3 ms | 3.3 ms |
+| timeline (300 items) | 36 to 38 ms | 58 ms | 1.6 to 1.7 ms | 2.4 ms | 4.8 ms |
+| todo (246 rows) | 102 ms | 127 to 129 ms | 1.5 ms | 2.2 ms | 3.2 ms |
+
+"First render" includes loading the cached module and instantiating it, so part of Winch's
+extra time there may be loading its larger `.cwasm`. A click is timed only for its synchronous
+part: the event and the ops the plugin writes before it returns. Anything it draws after an API
+answer comes back is not counted.
+
+Winch's code runs 1.25 to 1.6 times slower. A click stays imperceptible, about 2 ms. A first
+render takes about 15 to 27 ms longer.
+
+## Support
+
+- **WebAssembly features.** The viewers use the MVP plus bulk memory (`memory.copy` and
+  `memory.fill`), sign extension, saturating conversions, multi-value, mutable globals and
+  reference types (the viewers don't validate without them). They use no SIMD. Winch 47 refuses
+  only GC, function references, relaxed SIMD, tail calls, exceptions, stack switching and async
+  components, so all three viewers compiled and ran under it, and the runtime test passed.
+- **Targets.** x86_64 Linux was measured. x86_64 Windows is supported in Winch's source (the
+  fastcall ABI and Windows unwind information), but it wasn't run. aarch64 has a Winch backend,
+  which wasn't checked.
+
+## Decision
+
+Winch fixes the compile time, but not the compile memory: its peak is 192 to 201 MB, not a few MB.
+Switching would not let us remove the child process. Its only effect would be faster compiles
+on a cache miss (a first start, a plugin update, a Pimble update), paid for with slower viewers
+and larger cached modules on every run. So the engine stays on Cranelift, and the child process
+stays.
+
+Ways to go further, not built (Joe's call):
+- **The compiler child compiles serially.** It peaks at about 170 MB instead of 206 MB, in a
+  process that exits anyway, but takes 3 s per viewer instead of 0.4 s.
+- **Ship precompiled, signed `.cwasm` modules from the library.** Nothing is compiled on the
+  device, but each build is tied to the wasmtime version and engine configuration, and a
+  module is not verified when it is loaded.
