@@ -261,8 +261,6 @@ version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f3f79755c74fd155000314eb349864caa787c6592eace6c6882dad873d9c39"
 dependencies = [
- "async-fs",
- "async-net",
  "enumflags2",
  "futures-channel",
  "futures-util",
@@ -270,6 +268,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_repr",
+ "tokio",
  "url",
  "wayland-backend",
  "wayland-client",
@@ -316,17 +315,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-fs"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8034a681df4aed8b8edbd7fbe472401ecf009251c8b40556b304567052e294c5"
-dependencies = [
- "async-lock",
- "blocking",
- "futures-lite",
-]
-
-[[package]]
 name = "async-io"
 version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -353,17 +341,6 @@ dependencies = [
  "event-listener",
  "event-listener-strategy",
  "pin-project-lite",
-]
-
-[[package]]
-name = "async-net"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b948000fad4873c1c9339d60f2623323a0cfd3816e5181033c6a5cb68b2accf7"
-dependencies = [
- "async-io",
- "blocking",
- "futures-lite",
 ]
 
 [[package]]
@@ -5274,6 +5251,7 @@ dependencies = [
  "linesweeper",
  "pimble-crdt",
  "pimble-image",
+ "serde_json",
  "svgtypes",
  "thiserror 2.0.21",
  "tiny-skia 0.11.4",
@@ -6889,7 +6867,7 @@ dependencies = [
 [[package]]
 name = "rinch"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -6949,7 +6927,7 @@ dependencies = [
 [[package]]
 name = "rinch-android"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "android-activity",
  "base64 0.22.1",
@@ -6962,7 +6940,7 @@ dependencies = [
 [[package]]
 name = "rinch-clipboard"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "arboard",
  "js-sys",
@@ -6975,7 +6953,7 @@ dependencies = [
 [[package]]
 name = "rinch-components"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "rinch-core",
  "rinch-macros",
@@ -6987,7 +6965,7 @@ dependencies = [
 [[package]]
 name = "rinch-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "ctor",
  "thiserror 1.0.69",
@@ -6998,7 +6976,7 @@ dependencies = [
 [[package]]
 name = "rinch-debug"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -7010,7 +6988,7 @@ dependencies = [
 [[package]]
 name = "rinch-dom"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "app_units",
  "atomic_refcell",
@@ -7056,7 +7034,7 @@ dependencies = [
 [[package]]
 name = "rinch-editable"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "rinch-words",
 ]
@@ -7064,7 +7042,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-collab"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "rinch-editor-core",
  "thiserror 1.0.69",
@@ -7074,7 +7052,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-core"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "pulldown-cmark",
  "regex",
@@ -7086,7 +7064,7 @@ dependencies = [
 [[package]]
 name = "rinch-editor-view"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "rinch-core",
  "rinch-editor-collab",
@@ -7097,7 +7075,7 @@ dependencies = [
 [[package]]
 name = "rinch-macros"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7107,7 +7085,7 @@ dependencies = [
 [[package]]
 name = "rinch-platform"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "peniko",
  "vello",
@@ -7117,7 +7095,7 @@ dependencies = [
 [[package]]
 name = "rinch-renderer"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "rinch-core",
  "thiserror 1.0.69",
@@ -7129,7 +7107,7 @@ dependencies = [
 [[package]]
 name = "rinch-spell"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "dispatch2",
  "icu_normalizer",
@@ -7145,7 +7123,7 @@ dependencies = [
 [[package]]
 name = "rinch-tabler-icons"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "heck 0.5.0",
  "rinch-core",
@@ -7157,12 +7135,12 @@ dependencies = [
 [[package]]
 name = "rinch-theme"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 
 [[package]]
 name = "rinch-web"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "js-sys",
  "rinch",
@@ -7178,7 +7156,7 @@ dependencies = [
 [[package]]
 name = "rinch-words"
 version = "0.1.0"
-source = "git+https://github.com/joeleaver/rinch.git?branch=main#6c3fd6a6f8609c0dcd221bdbe26af70ea523e1d6"
+source = "git+https://github.com/joeleaver/rinch.git?branch=main#58ff66b5415aa4f40c9ca4e99ef5274b7f2c097c"
 dependencies = [
  "icu_segmenter",
  "regex",
