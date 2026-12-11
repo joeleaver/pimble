@@ -20,8 +20,10 @@ pimble-core = { path = "../pimble-core" }
 pimble-crdt = { path = "../pimble-crdt" }
 pimble-rpc = { path = "../pimble-rpc" }
 # Presence, icons and colors as the app draws them (docs/PRESENCE_CONTRACT.md
-# "Plugins"): a plugin draws with the app's own components.
-pimble-ui = { path = "../pimble-ui" }
+# "Plugins"): a plugin draws with the app's own components. Without the icon
+# table: the host answers icons by name (plugin ABI 9), so no plugin carries
+# the 940 KB of Tabler paths.
+pimble-ui = { path = "../pimble-ui", default-features = false }
 futures = "0.3"
 async-trait = "0.1"
 serde_json = "1"

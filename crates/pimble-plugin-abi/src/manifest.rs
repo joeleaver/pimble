@@ -216,12 +216,13 @@ mod tests {
             asks: Permissions::default(),
         };
         assert_eq!(ManifestHead::decode(&crate::encode(&manifest)), Ok(manifest.head()));
-        // A plugin built for ABI 7 (whole documents where 8 carries entries)
-        // reads as one, and is refused with a sentence that says so.
-        let seven = Manifest { abi: 7, ..manifest.clone() };
-        let head = ManifestHead::decode(&crate::encode(&seven)).unwrap();
-        assert_eq!(head.abi, 7);
-        assert_eq!(refusal_for_abi(&head.name, head.abi), "The Kanban plugin was built for plugin ABI 7, and this Pimble runs ABI 8 plugins.");
+        // A plugin built for ABI 8 (internally tagged replies, its own icons
+        // where 9 asks the host) reads as one, and is refused with a sentence
+        // that says so.
+        let eight = Manifest { abi: 8, ..manifest.clone() };
+        let head = ManifestHead::decode(&crate::encode(&eight)).unwrap();
+        assert_eq!(head.abi, 8);
+        assert_eq!(refusal_for_abi(&head.name, head.abi), "The Kanban plugin was built for plugin ABI 8, and this Pimble runs ABI 9 plugins.");
         // Another ABI's manifest: whatever follows the head is not read.
         #[derive(Serialize)]
         struct Elsewhere {

@@ -17,6 +17,9 @@ serde = { workspace = true }
 # registers its proxy handlers in the app's handler registries.
 rinch-core = { git = "https://github.com/joeleaver/rinch.git", branch = "main" }
 tracing = { workspace = true }
+# The icons a plugin asks for by name (`Query::Icon`, ABI 9), from the table the
+# app draws its own with.
+pimble-ui = { workspace = true }
 # The plugin library (`library`): its index, and the check every downloaded
 # plugin passes (the same key and check as desktop updates).
 serde_json = { workspace = true }

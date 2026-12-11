@@ -19,4 +19,11 @@ description = "Pimble's own rinch components with no app state: who is here, ico
 [dependencies]
 pimble-core = { path = "../pimble-core" }
 rinch = { git = "https://github.com/joeleaver/rinch.git", branch = "main", default-features = false }
-rinch-tabler-icons = { git = "https://github.com/joeleaver/rinch.git", branch = "main" }
+rinch-tabler-icons = { git = "https://github.com/joeleaver/rinch.git", branch = "main", optional = true }
+
+[features]
+# Every Tabler icon compiled in (about 940 KB of path data), so that any
+# node's icon draws from it: the app's. A plugin builds without it and asks
+# its host for icons by name (`appearance::set_icon_source`, plugin ABI 9).
+default = ["icon-table"]
+icon-table = ["dep:rinch-tabler-icons"]

@@ -930,6 +930,83 @@ about 150 ms less.
 
 ## Still possible (not done)
 
+Both were done in plugin ABI 9: see "Plugin ABI 9, measured" below.
+
 - `ApiReply` externally tagged, at the next ABI bump: about 6% fewer functions.
 - The Tabler icon table (940 KB of data) could be sent by the host instead of compiled into
   every plugin. That needs an ABI call.
+
+# Plugin ABI 9, measured (2026-12-11)
+
+The two cuts "Smaller plugins" left for the next ABI change, approved by Joe, are plugin ABI 9
+(docs/PLUGINS_CONTRACT.md, "ABI 9").
+
+- **`ApiReply` and `ErrorWire` are externally tagged.** serde reads an internally tagged enum
+  by first buffering the whole message into its own `Content` tree, then reading the variant
+  from that, so every type a reply can carry gets a second deserializer. With an external tag
+  the variant is read first and straight from the bytes.
+- **Icons come from the host.** `pimble_ui`'s Tabler table is its `icon-table` feature, on in
+  the app and off in the plugin SDK. A plugin asks the host for an icon by name
+  (`Query::Icon` through the existing `pimble_query` import) once per name and keeps the
+  answer. The host answers from the app's table.
+
+## Each cut alone
+
+The kanban viewer, built from this branch with one cut taken out at a time. "Before
+wasm-opt" is cargo's release build; the rest is after `wasm-opt -Oz`. Functions are the
+module's own (its function section).
+
+| kanban viewer | before wasm-opt | functions before wasm-opt | file | functions | data segments |
+|---|---|---|---|---|---|
+| ABI 8 (develop, 63239cd) | 5,480,465 B | not kept | 3,390,994 B | 3,977 | 1,475,359 B |
+| icons from the host only | 4,241,364 B | 8,379 | 2,147,428 B | 3,985 | 250,706 B |
+| both (ABI 9) | 3,917,985 B | 7,715 | 2,059,928 B | 3,831 | 250,113 B |
+
+- **The icon table was 1.22 MB of each viewer's data**, and the file falls by the same. It
+  costs no functions: the table is data, and the code that reads it is one lookup.
+- **External tagging cut 664 functions before wasm-opt (7.9%)** and 154 after it (3.9%),
+  and 87 KB of the file. "Smaller plugins" measured 534 before wasm-opt on the ABI 8 build;
+  this branch measures it with `ErrorWire` untagged too. wasm-opt had already merged much of
+  the buffering code, so the cut after it is about half what it is before.
+
+## Before and after
+
+`compile_cost` as in "Smaller plugins", three runs each, before and after in turn, on a
+machine whose load average was 15 to 25 from other work. "Before" is develop at 63239cd, the
+viewers built by `scripts/plugins/build.sh` there. The example prints MB as MiB.
+
+| viewer | file | functions | serial compile | serial peak over start | parallel peak over start | compiled copy |
+|---|---|---|---|---|---|---|
+| kanban, ABI 8 | 3.39 MB | 3,977 | 1.60 to 1.87 s | 66.3 to 66.5 MB | 133 to 137 MB | 7.74 MB |
+| kanban, ABI 9 | 2.06 MB | 3,831 | 1.55 to 1.81 s | 62.4 to 63.1 MB | 129 to 134 MB | 6.37 MB |
+| timeline, ABI 8 | 3.61 MB | 4,237 | 1.72 to 1.99 s | 71.9 to 72.3 MB | 146 to 151 MB | 8.36 MB |
+| timeline, ABI 9 | 2.28 MB | 4,089 | 1.86 to 2.06 s | 67.5 to 68.0 MB | 136 to 150 MB | 6.98 MB |
+| todo, ABI 8 | 3.29 MB | 3,789 | 1.46 to 1.87 s | 63.7 to 64.1 MB | 128 to 133 MB | 7.41 MB |
+| todo, ABI 9 | 1.96 MB | 3,643 | 1.39 to 1.51 s | 59.0 to 61.0 MB | 125 to 142 MB | 6.03 MB |
+
+The two plugins that do not ship: `hello-viewer` 1,735,154 → 1,646,040 bytes (3,163 → 3,017
+functions), `stuck-viewer` 1,110,552 → 1,015,381 bytes (1,656 → 1,550).
+
+- **Each viewer is 1.33 MB (37 to 40%) smaller**, and its compiled copy, which the app maps
+  at every start, 1.4 MB smaller.
+- **Compiling costs about the same.** The functions fell by 3.5 to 3.9%, and the compile's time and
+  peak follow the functions (about 4 MB less at the serial peak). Time differences are
+  within this machine's noise.
+
+## Running
+
+`tests/viewer_runtime.rs` (`--ignored`, one thread), with each side's compiled copies already
+cached, so "first render" is loading the cached copy, instantiating and the first draw.
+Four rounds, ABI 8 and ABI 9 in turn, on a machine whose load average was 50 to 58 from
+other sessions' builds: the best round of each, which the load disturbed least, and the
+range of the click medians.
+
+| viewer | first render, ABI 8 | first render, ABI 9 | click median, ABI 8 | click median, ABI 9 |
+|---|---|---|---|---|
+| kanban, 300 cards | 63.6 ms | 56.2 ms | 2.09 to 3.27 ms | 2.26 to 2.69 ms |
+| timeline, 300 items | 50.2 ms | 45.6 ms | 2.37 to 3.34 ms | 1.85 to 2.61 ms |
+| todo, 246 items | 167.1 ms | 126.4 ms | 2.17 to 11.13 ms | 1.76 to 2.56 ms |
+
+- **Running is no slower.** An icon now crosses into the host once per name (the guest keeps
+  what the host answered), and a click costs the same. The first render is a little faster,
+  most for the todo list; with this much load that is a direction, not a number to quote.

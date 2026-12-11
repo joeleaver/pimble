@@ -374,6 +374,9 @@ impl Applier {
     /// Answer a read the guest's shadow cannot. A node that is not the guest's
     /// answers [`Answer::Nothing`]: a read reaches nothing, so it is not refused.
     pub fn answer(&self, query: &Query) -> Answer {
+        if let Query::Icon { name } = query {
+            return icon_answer(name);
+        }
         if let Query::BoundingRect { node: guest } = *query {
             // rinch-dom may shape a font probe to measure an inline element,
             // so this read borrows the document mutably.
@@ -422,8 +425,18 @@ impl Applier {
                     },
                 })
                 .unwrap_or(Answer::Nothing),
-            Query::BoundingRect { .. } => unreachable!("answered above"),
+            Query::BoundingRect { .. } | Query::Icon { .. } => unreachable!("answered above"),
         }
+    }
+}
+
+/// The icon named `name` as the app draws it, from the app's table
+/// (`pimble_ui::appearance`, ABI 9): what a plugin, which carries no table,
+/// draws a node's icon with.
+pub fn icon_answer(name: &str) -> Answer {
+    match pimble_ui::appearance::icon(name) {
+        Some(icon) => Answer::Icon { filled: icon.filled, paths: icon.paths.iter().map(|p| p.to_string()).collect() },
+        None => Answer::Nothing,
     }
 }
 

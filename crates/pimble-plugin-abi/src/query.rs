@@ -25,6 +25,12 @@ pub enum Query {
     /// with the boxes of items it is not over; the parent-relative `Layout`
     /// cannot be compared with it.
     BoundingRect { node: u64 },
+    /// The Tabler icon named `name` (kebab-case), as the app draws it (ABI 9):
+    /// a plugin carries no icon table of its own and asks the app, which has
+    /// every icon (`pimble_ui::appearance`). Answered [`Answer::Icon`], or
+    /// [`Answer::Nothing`] for a name that is no icon. The answer never
+    /// changes, so a guest asks once per name.
+    Icon { name: String },
 }
 
 /// The host's answer to a [`Query`].
@@ -39,4 +45,7 @@ pub enum Answer {
     Size { width: f32, height: f32 },
     /// `direction`: 0 forward, 1 backward, 2 none.
     Selection { start: u32, end: u32, direction: u8 },
+    /// An icon's 24 by 24 path data, stroked with the text's color, or
+    /// filled with it when `filled` (an icon Tabler draws only filled).
+    Icon { filled: bool, paths: Vec<String> },
 }

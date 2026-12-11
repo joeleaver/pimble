@@ -75,7 +75,7 @@ the hosted server to this version together.
 | `pimble-import` | Scrivener + RTF import | Complete |
 | `pimble-ui` | rinch components with no app state, drawn alike by the app and plugins: presence chips and dots, icons, theme colors | Complete |
 | `pimble-themes` | document themes as data: the token table (today's look as every default), typed checks, the nine built-ins, bases, the theme in force on a chain, `draw` to `--pd-*` properties and modifier classes, the bundled fonts (`docs/THEMES_CONTRACT.md`) | Wave 1 done; theme nodes, app themes to come |
-| `pimble-plugin-abi` / `-host` / `-sdk` | plugins: the ABI (8: entries only, `ApiCall::Entries`/`ChildEntries`/`AllEntries`/`MatchNodes`), the host (wasmtime on the desktop, the page's WebAssembly in the browser), the guest SDK in the `plugins/` workspace (with `hello-viewer`, `stuck-viewer`, `kanban-viewer`, `todo-viewer`, `timeline-viewer`; `scripts/plugins/install.sh`; viewers share `pimble_ui::viewer`, the kanban's look) | Desktop and browser hosts built (docs/PLUGINS_CONTRACT.md) |
+| `pimble-plugin-abi` / `-host` / `-sdk` | plugins: the ABI (9: entries only, `ApiCall::Entries`/`ChildEntries`/`AllEntries`/`MatchNodes`; externally tagged `ApiReply`; icons from the host, `Query::Icon`, since a plugin builds `pimble-ui` without its `icon-table` feature), the host (wasmtime on the desktop, the page's WebAssembly in the browser), the guest SDK in the `plugins/` workspace (with `hello-viewer`, `stuck-viewer`, `kanban-viewer`, `todo-viewer`, `timeline-viewer`; `scripts/plugins/install.sh`; viewers share `pimble_ui::viewer`, the kanban's look) | Desktop and browser hosts built (docs/PLUGINS_CONTRACT.md) |
 | `pimble-cloud` | Pimble Cloud accounts service: users, sessions, verification mail, hosted stores, grants, keys, JWTs | Complete (phases 1 and 2a) |
 | `pimble-crypto` | client-side cryptography: password-derived keys, account keys, envelopes, blobs | Complete |
 | `web/` (`pimble-web`) | the same UI built for the browser with trunk, over the same Pimble server run in a worker (`crates/pimble-worker`, docs/ONE_CODEBASE_CONTRACT.md); its own cargo workspace; the account pages | Complete (one code base, wave 5) |
@@ -137,7 +137,7 @@ the index. Repair, listings, matches and attachments read entries. On the wire,
 `listEntries`, `getEntries`, `allEntries` and `matchNodes` answer `NodeEntry`s (no
 content); a notification carries the changed entry and the `at` it was stamped with.
 `getChildren` and `getNodes` still answer whole nodes. Clients (`pimble_api`, the app's
-rows, the MCP, the CLI, plugins at ABI 8) hold entries; a document is fetched only to
+rows, the MCP, the CLI, plugins since ABI 8) hold entries; a document is fetched only to
 show, edit or read its content, into a cache of at most 64 per store. Measured in
 `docs/EFFICIENCY_STUDY.md`, "Step 1, measured" (`cargo run -p pimble-server --release
 --example index_memory -- <copy of a store>`).

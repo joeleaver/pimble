@@ -74,6 +74,17 @@ impl HostLink for WasmHost {
     }
 }
 
+/// An icon from the host (`Query::Icon`, ABI 9): a plugin carries no icon
+/// table, and `pimble_ui` keeps each answer, so a name crosses once.
+fn host_icon(name: &str) -> Option<pimble_ui::appearance::Icon> {
+    match WasmHost.query(&Query::Icon { name: name.to_string() }) {
+        Answer::Icon { filled, paths } => {
+            Some(pimble_ui::appearance::Icon { filled, paths: paths.into_iter().map(Into::into).collect() })
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn log(level: u32, line: &str) {
     unsafe { pimble_log(level, line.as_ptr(), line.len() as u32) }
 }
@@ -110,6 +121,7 @@ fn with_guest<R>(describe: Option<fn() -> Manifest>, f: impl FnOnce(&mut Guest) 
             rinch::core::task::set_task_scheduler(schedule_task_hook);
             rinch::core::reactive::set_poll_waker(wake_polls_hook);
             std::panic::set_hook(Box::new(|info| log(0, &info.to_string())));
+            pimble_ui::appearance::set_icon_source(host_icon);
             let id = describe.map(|d| d().id).unwrap_or_else(|| "unknown".to_string());
             let api = Arc::new(Pimble::new(GuestBackend::new(bridge()), plugin_client_id(&id)));
             Guest::new(Rc::new(WasmHost), api)

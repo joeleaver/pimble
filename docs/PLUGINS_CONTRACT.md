@@ -544,6 +544,32 @@ first plugin.
    built again for ABI 8 and ships, signed by the Release workflow, with the release that
    brings it; one built for 7 is refused at load with the usual sentence and replaced by
    the library's (section 7).
+   **ABI 9** (2026-12-11, docs/EFFICIENCY_STUDY.md "Plugin ABI 9, measured"): two cuts in
+   what every plugin carries, approved by Joe. `ApiReply` and `ErrorWire` are externally
+   tagged (`"done"`, `{"node": {"node": ...}}`, `{"error": {"error": "read_only"}}`) where
+   8 tagged them inside (`{"reply": "node", ...}`): serde reads an internal tag by
+   buffering the whole reply first, and that reader was about 660 of each viewer's
+   functions before wasm-opt. And a plugin carries no icon table: `pimble_ui`'s Tabler
+   table (about 940 KB of path data, any node's icon may be any Tabler name) is its
+   `icon-table` feature, on for the app and off in the SDK. A plugin's `IconGlyph` asks
+   `pimble_ui::appearance::icon`, which asks the source the SDK sets
+   (`set_icon_source`) and keeps each answer by name, so a name crosses once per
+   instance. The source is `Query::Icon { name }` through the existing `pimble_query`
+   import, answered `Answer::Icon { filled, paths }` (Tabler's 24 by 24 path data, the
+   outline drawing or the filled one when there is no outline, as rinch's
+   `render_tabler_icon` picks) or `Answer::Nothing` for a name that is no icon, by the
+   applier from the app's own table (`applier::icon_answer`), the same on wasmtime and in
+   the browser, since both hosts hand queries to the applier. No import or export was
+   added. `IconGlyph` draws the answer as one SVG (`appearance::draw_icon`, rinch's
+   outline SVG at its defaults), in the app and in plugins alike. The kanban viewer went
+   from 3.39 to 2.06 MB. Every plugin is built again for ABI 9 (kanban 0.3.0, timeline and
+   todo 0.2.0) and ships with the release that brings it; one built for 8 is refused at
+   load ("The Kanban plugin was built for plugin ABI 8, and this Pimble runs ABI 9
+   plugins.") and the library's replaces it once the library has it (section 7). An app
+   at ABI 8 never installs the library's ABI 9 plugins: a plugin it runs stays, and one it
+   lacks says "Needs a newer Pimble". An app ahead of the library (ABI 9 while the library
+   still holds ABI 8 builds) installs nothing either, and a plugin it lacks says "Not built
+   for this Pimble yet" (`Offer::NotYetBuilt`).
 
 ## 5. How it is checked
 
@@ -672,6 +698,7 @@ provides), one state, and at most one button:
 | Built for an earlier ABI | the refusal, then "The library's version replaces it." | Update |
 | Does not run here otherwise | the refusal | Use Library Version, when the library has it |
 | Library's needs a newer Pimble | "Needs a newer Pimble" | |
+| Library's built for an earlier ABI (a Pimble ahead of the library) | "Not built for this Pimble yet" | |
 | Turned off | "Turned off" | Turn On |
 
 "Details" opens the row under it: what it asks for, where it came from and its file, the

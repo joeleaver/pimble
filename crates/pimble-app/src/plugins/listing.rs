@@ -180,6 +180,7 @@ fn row(inputs: &Inputs<'_>, have: Option<&Installed>, entry: Option<&Entry>) -> 
 
     let (mut state, button) = match (have, &offer) {
         (None, Some(Offer::NeedsNewer)) => ("Needs a newer Pimble".to_string(), None),
+        (None, Some(Offer::NotYetBuilt)) => ("Not built for this Pimble yet".to_string(), None),
         (None, _) => (entry.map(|e| capitalized(asks_sentence(&e.asks)) + ".").unwrap_or_default(), Some(Action::Install)),
         (Some(h), Some(Offer::Update { .. })) if !h.is_running() => (format!("{} The library's version replaces it.", h.refusal.clone().unwrap_or_default()), Some(Action::Update)),
         (Some(h), Some(Offer::Replace { .. })) => (h.refusal.clone().unwrap_or_default(), Some(Action::UseLibrary)),
@@ -193,6 +194,7 @@ fn row(inputs: &Inputs<'_>, have: Option<&Installed>, entry: Option<&Entry>) -> 
     if asked {
         state = match (have, &offer) {
             (None, Some(Offer::Install)) => format!("Press Install to add {name}."),
+            (None, Some(Offer::NotYetBuilt)) => format!("{name} is not built for this Pimble yet."),
             (None, _) => format!("{name} needs a newer Pimble. Update Pimble first."),
             (Some(_), Some(Offer::Update { .. })) => format!("Press Update to get {}.", entry.map(|e| e.version.as_str()).unwrap_or_default()),
             (Some(_), Some(Offer::Replace { .. })) => format!("Press Use Library Version to get {}.", entry.map(|e| e.version.as_str()).unwrap_or_default()),
@@ -281,6 +283,7 @@ mod tests {
                 entry("todo-viewer", "Todo list", "0.1.2", ABI_VERSION),
                 entry("timeline-viewer", "Timeline", "0.1.2", ABI_VERSION),
                 entry("future-viewer", "Future", "1.0.0", ABI_VERSION + 1),
+                entry("past-viewer", "Past", "1.0.0", ABI_VERSION - 1),
             ],
         };
         let mut provenance = Provenance::default();
@@ -288,7 +291,7 @@ mod tests {
         let installed = vec![running("todo-viewer", "Todo list", "0.1.2"), running("kanban-viewer", "Kanban", "0.1.2"), running("hello-viewer", "Hello", "0.1.0")];
         let rows = list(&installed, &index, &provenance, &HashMap::new(), None);
         let order: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(order, vec!["hello-viewer", "kanban-viewer", "todo-viewer", "future-viewer", "timeline-viewer"]);
+        assert_eq!(order, vec!["hello-viewer", "kanban-viewer", "todo-viewer", "future-viewer", "past-viewer", "timeline-viewer"]);
 
         let hello = by_id(&rows, "hello-viewer");
         assert_eq!((hello.state.as_str(), hello.button), ("From a file", None));
@@ -305,6 +308,9 @@ mod tests {
         assert!(timeline.more.is_empty());
         let future = by_id(&rows, "future-viewer");
         assert_eq!((future.state.as_str(), future.button), ("Needs a newer Pimble", None));
+        // A library behind this Pimble says so, rather than asking for a newer one.
+        let past = by_id(&rows, "past-viewer");
+        assert_eq!((past.state.as_str(), past.button), ("Not built for this Pimble yet", None));
     }
 
     #[test]

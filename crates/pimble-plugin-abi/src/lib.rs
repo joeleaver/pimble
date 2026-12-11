@@ -47,7 +47,10 @@ pub use query::{Answer, Query};
 /// anything else is refused at load with [`refusal_for_abi`]'s sentence. Bump it on
 /// any change a plugin built before it would misread: a message's shape, an export,
 /// an import, the meaning of a node id.
-pub const ABI_VERSION: u32 = 8;
+///
+/// 9: [`api::ApiReply`] and [`api::ErrorWire`] are externally tagged, and a
+/// plugin asks the host for icons ([`Query::Icon`]) instead of carrying them.
+pub const ABI_VERSION: u32 = 9;
 
 /// The guest node id of the plugin document's `<html>` root. Nothing in the host
 /// stands for it: a plugin renders under its body.
@@ -233,6 +236,10 @@ mod tests {
         assert_eq!(decode::<Event>(&encode(&event)).unwrap(), event);
         let query = Query::BoundingRect { node: 7 };
         assert_eq!(decode::<Query>(&encode(&query)).unwrap(), query);
+        let query = Query::Icon { name: "layout-kanban".into() };
+        assert_eq!(decode::<Query>(&encode(&query)).unwrap(), query);
+        let answer = Answer::Icon { filled: false, paths: vec!["M4 4h6v8h-6z".into()] };
+        assert_eq!(decode::<Answer>(&encode(&answer)).unwrap(), answer);
         assert!(decode::<Manifest>(&[1, 2, 3]).is_err());
     }
 
