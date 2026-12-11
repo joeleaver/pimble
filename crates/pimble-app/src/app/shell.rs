@@ -338,6 +338,12 @@ pub(super) fn render_body(
                         style: {move || if matches!(crate::update_required::first(store), Some((_, pimble_core::UpdateBy::This))) && !crate::update_required::action(store).enabled() { "" } else { "display: none;" }},
                         {move || crate::update_required::action(store).label()}
                     }
+                    // What the last Update found when it found nothing.
+                    span {
+                        class: "pimble-status-bar__hint",
+                        style: {move || if matches!(crate::update_required::first(store), Some((_, pimble_core::UpdateBy::This))) && store.update_found_nothing.with(Option::is_some) { "" } else { "display: none;" }},
+                        {move || store.update_found_nothing.get().unwrap_or_default()}
+                    }
 
                     // The canvas tool in hand and what it does, while the
                     // toolbar has nothing for it (docs/TOOLBAR_CONTRACT.md

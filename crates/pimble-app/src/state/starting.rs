@@ -136,6 +136,7 @@ impl AppStore {
             update_ready: Signal::new(None),
             update_refused: Signal::new(HashSet::new()),
             update_wanted: Signal::new(false),
+            update_found_nothing: Signal::new(None),
             about_open: Signal::new(false),
             diagnostics_notice: Signal::new(false),
             diagnostics_send_open: Signal::new(false),

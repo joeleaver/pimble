@@ -26,6 +26,8 @@ fn storage() -> Option<web_sys::Storage> {
 pub fn begin() {
     tracing::info!("This browser runs its own Pimble server");
     hub::start("auto", inherited());
+    // What a reload by Update noted: whether this page is the build it left.
+    pimble_app::update_required::page_started();
     // A new build took over the kept files (the service worker, hub.js): this
     // page is still the one it loaded. The status bar says so, and a store
     // that holds changes from a newer Pimble offers to reload into it

@@ -173,7 +173,15 @@ append raises it.
   does not write to them.
 - **Web, `by: This`:** the same banner; the page asks the service worker for the new build
   at once (`registration.update()`, not waiting for Update), and Update reloads once
-  `pimble-update-ready` fires.
+  `pimble-update-ready` fires. Update asks again and waits for the answer (at most 20 s,
+  `PimbleHub.checkForUpdate`): a new build that took over is reloaded into; with no
+  service worker (a private window, a refused registration), nothing newer in it, a
+  failure or no answer, the page reloads for the newest page the network has, noting its
+  own build in `sessionStorage`. When that reload brings the same build back, the banner
+  says "No newer Pimble is available here yet." beside Update, which works again; only a
+  click reloads, so there is no loop.
+- **Desktop, a check that finds nothing:** the sentence beside Update says so ("No newer
+  Pimble is available yet.", or why the check failed), and Update works again.
 - **`by: Remote`:** no Update button; the sentence names whose Pimble is old when it is
   known (a folder computer's name, the store's owner for a relay).
 

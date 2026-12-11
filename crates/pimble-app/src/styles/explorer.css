@@ -389,6 +389,11 @@
     cursor: default;
 }
 
+/* What the last Update found when it found nothing. */
+.pimble-pane__update-required-found {
+    color: var(--rinch-color-dimmed);
+}
+
 /* Update on the row of a saved store a newer Pimble wrote. */
 .pimble-tree__update-action {
     margin-left: 6px;

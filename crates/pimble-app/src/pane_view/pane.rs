@@ -339,6 +339,12 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
                     onclick: move || crate::update_required::act(store),
                     {move || crate::update_required::action(store).label()}
                 }
+                // What the last Update found when it found nothing.
+                span {
+                    class: "pimble-pane__update-required-found",
+                    style: {move || if matches!(pane_update_required(store, pane), Some((_, pimble_core::UpdateBy::This))) && store.update_found_nothing.with(Option::is_some) { "" } else { "display: none;" }},
+                    {move || store.update_found_nothing.get().unwrap_or_default()}
+                }
             }
             // The same sentence a refused write comes back with, so a
             // reader meets one wording everywhere.

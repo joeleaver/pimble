@@ -412,6 +412,7 @@ fn report(status: UpdateStatus) {
     run_on_main_thread(|| {
         let Some(status) = STATUS.lock().unwrap().take() else { return };
         if let Some(store) = STORE.with(Cell::get) {
+            crate::update_required::updater_reported(store, &status);
             store.update_status.set(status);
         }
     });
