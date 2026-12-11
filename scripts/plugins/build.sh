@@ -24,18 +24,26 @@ packages=()
 for p in "$@"; do
   packages+=(-p "$p")
 done
-(cd "$here/plugins" && cargo build --locked --release --target wasm32-wasip1 "${packages[@]}")
+# (The +-expansion: an empty array is "unbound" under set -u before bash 4.4.)
+(cd "$here/plugins" && cargo build --locked --release --target wasm32-wasip1 ${packages[@]+"${packages[@]}"})
 
 built="$here/plugins/target/wasm32-wasip1/release"
 out="$here/plugins/target/wasm32-wasip1/optimized"
 mkdir -p "$out"
 if [ $# -eq 0 ]; then
   # Every workspace member with a cdylib: the modules cargo just put here.
+  # Read whole first, so a failure stops the script (set -e does not see
+  # one inside a process substitution).
+  listed="$(cd "$here/plugins" && cargo metadata --locked --no-deps --format-version 1 \
+    | python3 -c 'import json,sys; [print(t["name"].replace("-", "_")) for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "cdylib" in t["kind"]]')"
   names=()
   while IFS= read -r name; do
-    names+=("$name")
-  done < <(cd "$here/plugins" && cargo metadata --locked --no-deps --format-version 1 \
-    | python3 -c 'import json,sys; [print(t["name"].replace("-", "_")) for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "cdylib" in t["kind"]]')
+    [ -n "$name" ] && names+=("$name")
+  done <<< "$listed"
+  if [ ${#names[@]} -eq 0 ]; then
+    echo "build.sh: no cdylib in plugins/" >&2
+    exit 1
+  fi
 else
   names=()
   for p in "$@"; do

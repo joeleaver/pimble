@@ -6,7 +6,7 @@
 //! manifest. The Release workflow signs the modules afterwards.
 //!
 //!   cargo metadata --manifest-path plugins/Cargo.toml --no-deps --format-version 1 > meta.json
-//!   pimble-plugin-index meta.json plugins/target/wasm32-wasip1/release out/
+//!   pimble-plugin-index meta.json plugins/target/wasm32-wasip1/optimized out/
 
 use std::path::{Path, PathBuf};
 

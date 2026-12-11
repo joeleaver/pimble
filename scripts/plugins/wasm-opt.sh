@@ -51,8 +51,13 @@ if [ ! -x "$bin" ]; then
     exit 1
   fi
   tar -xzf "$tmp/$archive" -C "$tmp"
-  # Moved into place whole, so a second build never sees half of it.
-  rm -rf -- "$home/binaryen-$VERSION"
-  mv "$tmp/binaryen-$VERSION" "$home/binaryen-$VERSION"
+  # Moved into place whole, so a second build never sees half of it. A run
+  # that started beside this one may have put its copy there first: that one
+  # stays (it may be running). Only a copy without a working wasm-opt (an
+  # interrupted older layout) is replaced.
+  if [ ! -x "$bin" ]; then
+    rm -rf -- "$home/binaryen-$VERSION"
+    mv "$tmp/binaryen-$VERSION" "$home/binaryen-$VERSION"
+  fi
 fi
 echo "$bin"
