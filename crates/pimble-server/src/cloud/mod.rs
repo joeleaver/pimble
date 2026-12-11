@@ -72,9 +72,12 @@ impl CloudError {
 pub type Result<T> = std::result::Result<T, CloudError>;
 
 async fn send(http: &dyn Http, method: Method, url: &str, bearer: Option<&str>, json: Option<Vec<u8>>) -> Result<HttpResponse> {
-    http.send(HttpRequest { method, url: url.to_string(), bearer: bearer.map(str::to_string), body: json.map(Body::json) })
-        .await
-        .map_err(|e| CloudError::Request { url: url.to_string(), source: e })
+    send_request(http, HttpRequest { method, url: url.to_string(), bearer: bearer.map(str::to_string), body: json.map(Body::json), headers: Vec::new() }).await
+}
+
+async fn send_request(http: &dyn Http, request: HttpRequest) -> Result<HttpResponse> {
+    let url = request.url.clone();
+    http.send(request).await.map_err(|e| CloudError::Request { url, source: e })
 }
 
 fn finish<T: for<'de> Deserialize<'de>>(url: &str, resp: HttpResponse) -> Result<T> {

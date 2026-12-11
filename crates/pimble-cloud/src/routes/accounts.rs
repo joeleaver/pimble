@@ -503,7 +503,10 @@ pub struct StoreEndpoint {
     exp: i64,
 }
 
-pub async fn mint_token(State(state): State<AppState>, authed: AuthedUser) -> CloudResult<(axum::http::HeaderMap, Json<TokenResponse>)> {
+pub async fn mint_token(State(state): State<AppState>, authed: AuthedUser, request_headers: axum::http::HeaderMap) -> CloudResult<(axum::http::HeaderMap, Json<TokenResponse>)> {
+    // Which Pimble this device runs, for the operator
+    // (docs/FORMAT_GATE_CONTRACT.md section 7); never refuses.
+    crate::devices::record(&state.db, &authed.user.user_uuid, authed.session_rid, &request_headers).await;
     // A session renewed by this request (the browser's cookie): set again,
     // so the cookie lasts as long as the session now does.
     let mut headers = axum::http::HeaderMap::new();
