@@ -144,3 +144,14 @@
     border-bottom: 1px solid var(--rinch-color-border);
 }
 
+
+/* A store holds changes from a newer Pimble (docs/FORMAT_GATE_CONTRACT.md
+   section 5): the sentence, then Update beside it. */
+.pimble-status-bar__update-required {
+    font-size: 11px;
+    margin-right: 8px;
+    color: var(--rinch-color-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}

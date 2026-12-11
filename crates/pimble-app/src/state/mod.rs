@@ -476,6 +476,15 @@ pub struct AppStoreData {
     /// A verified update staged beside a managed install, waiting for "Restart
     /// to update" (docs/UPDATE_CONTRACT.md); `None` everywhere else.
     pub update_ready: Signal<Option<String>>,
+    /// The stores a call was refused for because they hold changes from a
+    /// newer Pimble (`-32012`, `BackendEvent::UpdateRequired`); a link's
+    /// `UpdateRequired` is its sync state. Both put the banner over the
+    /// store's panes (`update_required.rs`, docs/FORMAT_GATE_CONTRACT.md
+    /// section 5). Only an update takes a store out of it.
+    pub update_refused: Signal<HashSet<StoreId>>,
+    /// The browser's Update was clicked before the new build was ready: the
+    /// page reloads when it is (`BackendEvent::WebUpdateReady`).
+    pub update_wanted: Signal<bool>,
     /// Help > About (`about.rs`): whether it is open, where updating stands,
     /// and the version of the server this window talks to.
     pub about_open: Signal<bool>,

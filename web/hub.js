@@ -326,6 +326,9 @@
 
     // ---- The page with no network (build/sw.template.js) ----
 
+    // The service worker's registration, once `keepForOffline` made it.
+    let registration = Promise.resolve(null);
+
     // Keep this build's files for a page opened with no network. A new build
     // that takes over says so: `pimble-update-ready` on the window.
     function keepForOffline() {
@@ -336,10 +339,23 @@
                 dispatchEvent(new CustomEvent("pimble-update-ready", { detail: event.data.build }));
             }
         });
-        navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).then(
-            (reg) => { reg.update().catch(() => {}); },
-            (e) => log("no service worker; the page needs the network to load:", e.message),
+        registration = navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).then(
+            (reg) => { reg.update().catch(() => {}); return reg; },
+            (e) => { log("no service worker; the page needs the network to load:", e.message); return null; },
         );
+    }
+
+    // Ask the service worker for a new build now, not when the browser next
+    // checks (docs/FORMAT_GATE_CONTRACT.md section 5: a store holds changes
+    // from a newer Pimble). A new build that takes over says so with
+    // `pimble-update-ready`, as at start. Answers whether there was a
+    // service worker to ask.
+    async function checkForUpdate() {
+        const reg = await registration;
+        if (!reg) return false;
+        log("asking for a new version of Pimble");
+        await reg.update().catch((e) => log("asking for a new version failed:", e.message));
+        return true;
     }
 
     function start(given) {
@@ -463,5 +479,5 @@
         });
     }
 
-    window.PimbleHub = { start, connect, control, status, take, pushSubscribe, pushUnsubscribe };
+    window.PimbleHub = { start, connect, control, status, take, pushSubscribe, pushUnsubscribe, checkForUpdate };
 })();

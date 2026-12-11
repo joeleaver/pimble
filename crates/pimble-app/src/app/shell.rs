@@ -317,6 +317,28 @@ pub(super) fn render_body(
                         {|| store.notice.get()}
                     }
 
+                    // A store holds changes from a newer Pimble, or its other
+                    // side is too old for this one's (docs/FORMAT_GATE_CONTRACT.md
+                    // section 5): the sentence, and Update when it is this
+                    // Pimble that must be.
+                    span {
+                        class: "pimble-status-bar__update-required",
+                        style: {move || if crate::update_required::first(store).is_some() { "" } else { "display: none;" }},
+                        title: {move || crate::update_required::first(store).map(|(id, by)| crate::update_required::sentence(store, id, by)).unwrap_or_default()},
+                        {move || crate::update_required::first(store).map(|(id, by)| crate::update_required::sentence(store, id, by)).unwrap_or_default()}
+                    }
+                    span {
+                        class: "pimble-status-bar__update",
+                        style: {move || if matches!(crate::update_required::first(store), Some((_, pimble_core::UpdateBy::This))) && crate::update_required::action(store).enabled() { "" } else { "display: none;" }},
+                        onclick: move || crate::update_required::act(store),
+                        {move || crate::update_required::action(store).label()}
+                    }
+                    span {
+                        class: "pimble-status-bar__hint",
+                        style: {move || if matches!(crate::update_required::first(store), Some((_, pimble_core::UpdateBy::This))) && !crate::update_required::action(store).enabled() { "" } else { "display: none;" }},
+                        {move || crate::update_required::action(store).label()}
+                    }
+
                     // The canvas tool in hand and what it does, while the
                     // toolbar has nothing for it (docs/TOOLBAR_CONTRACT.md
                     // "No floating bar").
@@ -353,7 +375,8 @@ pub(super) fn render_body(
                     if CAN_ADMINISTER_STORES {
                         span {
                             class: "pimble-status-bar__update",
-                            style: {|| if store.update_ready.get().is_some() { "" } else { "display: none;" }},
+                            // The update-required line offers the same restart.
+                            style: {move || if store.update_ready.get().is_some() && !matches!(crate::update_required::first(store), Some((_, pimble_core::UpdateBy::This))) { "" } else { "display: none;" }},
                             onclick: move || restart_to_update(store),
                             {|| store.update_ready.get().map(|v| format!("Restart to update to {v}")).unwrap_or_default()}
                         }

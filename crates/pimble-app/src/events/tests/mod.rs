@@ -55,7 +55,7 @@ fn starting_up_is_said_as_it_happens() {
 
     store.begin_opening("/tmp/a.pimble");
     store.begin_opening("/tmp/b.pimble");
-    events.send(BackendEvent::StoreOpenFailed { path: "/tmp/b.pimble".into(), message: "No such store.".into() }).unwrap();
+    events.send(BackendEvent::StoreOpenFailed { path: "/tmp/b.pimble".into(), message: "No such store.".into(), update_required: false }).unwrap();
     let mut opened = pimble_core::Store::new_local("A", "/tmp/a.pimble".into());
     opened.index = pimble_core::IndexState::Opening;
     let store_id = opened.id;

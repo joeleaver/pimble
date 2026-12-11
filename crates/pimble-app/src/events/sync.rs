@@ -53,6 +53,7 @@ pub(super) fn store_sync_changed(store: AppStore, tree_state: UseTreeReturn, cha
     tracing::info!("Sync state for store {:?}: {:?} ({:?}, {:?}, relay {:?})", store_id, state, sync_mode, access, relay);
     let was_linked = store.is_linked(*store_id);
     store.set_sync(*store_id, remote.clone(), state.clone());
+    crate::update_required::link_state(store, state);
     // What the link is, for the badge's "encrypted" prefix
     // (docs/DESKTOP_ACCOUNT_CONTRACT.md decision 4).
     store.set_store_sync_mode(*store_id, *sync_mode);
