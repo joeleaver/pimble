@@ -168,7 +168,7 @@ impl RpcHandler {
         // it before the entry is stored (docs/FORMAT_GATE_CONTRACT.md
         // section 3).
         if lands {
-            manager.raise_format(request.store_id, self.peer_writes(ext)).await.map_err(to_rpc_error)?;
+            manager.raise_format(request.store_id, self.sent_format(ext, request.format)).await.map_err(to_rpc_error)?;
         }
         let doc = request.doc_id.as_str();
         // Each entry that landed, with the part it is.
@@ -234,6 +234,9 @@ impl RpcHandler {
                 // A vault store has no index here: nothing it holds is read.
                 entry: None,
                 at: None,
+                // The store's format as it is sent, risen to the append's
+                // above (docs/FORMAT_GATE_CONTRACT.md section 3).
+                format: delivery.format,
             };
             self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
         }
@@ -309,7 +312,12 @@ impl RpcHandler {
             updates = rest;
         }
         let snapshot = (!snapshot_entries.is_empty()).then(|| snapshot_entries.remove(0));
-        Ok(VaultFetchResponse { snapshot, snapshot_parts: snapshot_entries, updates, head: fetched.head, keys, more, snapshot_seq })
+        let head = fetched.head;
+        drop(manager);
+        // Judged and stated after the entries were read: they are of at most
+        // the store's format now (docs/FORMAT_GATE_CONTRACT.md section 4).
+        let format = self.stamp(ext, request.store_id).await?;
+        Ok(VaultFetchResponse { snapshot, snapshot_parts: snapshot_entries, updates, head, keys, more, snapshot_seq, format })
     }
 
     pub(super) async fn handle_vault_snapshot(&self, ext: &Extensions, request: VaultSnapshotRequest) -> Result<EmptyResponse, ErrorObjectOwned> {
@@ -344,7 +352,7 @@ impl RpcHandler {
         // A snapshot is the writer's encoding of the whole document, in its
         // format: the store rises to it before it is stored, as with an
         // append (docs/FORMAT_GATE_CONTRACT.md section 3).
-        manager.raise_format(request.store_id, self.peer_writes(ext)).await.map_err(to_rpc_error)?;
+        manager.raise_format(request.store_id, self.sent_format(ext, request.format)).await.map_err(to_rpc_error)?;
         match request.part {
             None => manager
                 .vault_snapshot(request.store_id, &request.doc_id.as_str(), request.upto_seq, blob)
@@ -432,7 +440,7 @@ impl RpcHandler {
         debug!("Vault report of store {} doc {:?} from device {}", request.store_id, request.doc_id, request.device);
         let kind = StoreChangeKind::VaultReported { doc_id: request.doc_id.clone(), device: request.device.clone(), blob: URL_SAFE_NO_PAD.encode(&blob), account };
         let delivery = self.delivery_for(request.store_id, &kind).await;
-        let notification = StoreChangedNotification { store_id: request.store_id, change_kind: kind, source_client_id: None, update: None, entry: None, at: None };
+        let notification = StoreChangedNotification { store_id: request.store_id, change_kind: kind, source_client_id: None, update: None, entry: None, at: None, format: None };
         self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
         Ok(EmptyResponse {})
     }

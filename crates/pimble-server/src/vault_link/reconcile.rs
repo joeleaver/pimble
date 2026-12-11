@@ -228,11 +228,14 @@ pub(super) async fn pull_doc(handler: &RpcHandler, client: &PimbleClient, store_
             debug!("Vault link for store {} doc {:?}: fetch refused ({}); leaving it", store_id, doc_id, e);
             return Ok(());
         }
-        Err(e) => return Err(anyhow::anyhow!("remote vaultFetch for {:?} failed: {}", doc_id, e)),
+        Err(e) => return Err(crate::format_link::refused(e, format_args!("remote vaultFetch for {doc_id:?} failed"))),
     };
     progress.keyring.remote_docs.insert(doc_id.as_str());
     progress.keyring.pulled.insert(doc_id.as_str());
     progress.keyring.note_wraps(doc_id, fetch.keys.clone());
+    // Its blobs are of the format the remote stated once it read them
+    // (docs/FORMAT_GATE_CONTRACT.md section 3).
+    let from = Writer { client_id: Some(link_id), format: progress.remote.format_of(fetch.format) };
     // Read from the cursor: every group comes whole, so what was held of one
     // from the live path is not needed.
     progress.parts.forget(&doc_id.as_str());
@@ -245,7 +248,7 @@ pub(super) async fn pull_doc(handler: &RpcHandler, client: &PimbleClient, store_
         if let Some(seq) = unit.mark().and_then(|mark| mark.snapshot()) {
             progress.note_snapshot(doc_id, seq);
         }
-        match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, Writer { client_id: Some(link_id), format: progress.remote_writes }, Repair::Later).await? {
+        match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, from, Repair::Later).await? {
             Applying::Applied(update) => {
                 progress.advance(doc_id, &update);
                 if let Some(mark) = unit.mark() {

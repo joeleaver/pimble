@@ -1,16 +1,31 @@
-//! The format gate on a link's side (docs/FORMAT_GATE_CONTRACT.md section
-//! 4): a sync, vault or relay link reads what its remote reads before it
-//! reconciles, sends nothing to a remote that cannot read what it would
-//! send (the store's gate format, `StoreManager::gate_format`), and
-//! stops, rather than retrying, when the remote refuses this side
-//! (`-32012`). Either way nothing is written, merged or dropped on either
-//! side, and the link's state says whose Pimble must be updated.
+//! The format gate on a link's side (docs/FORMAT_GATE_CONTRACT.md
+//! sections 3 and 4), the same rule as the server's
+//! (`handler::format_gate`): the format travels with the bytes.
 //!
-//! A link stopped this way stays stopped until the store's link is started
-//! again: the app restarted, the store closed and opened, or its link set
-//! again (`setStoreSync`). Retrying on its own would only be refused again
-//! until somebody updates, and an older Pimble on the other side is not
-//! told when that happens.
+//! - **Sending.** Every send of document bytes to the remote goes through
+//!   [`outbound_format`], after the bytes were read: the store's gate format
+//!   then (`StoreManager::gate_format`) covers them, it is judged against
+//!   what the remote reads, and it is stated on the send (`applyEdit`'s and
+//!   `vaultAppend`'s and `vaultSnapshot`'s `format`), so the remote's store
+//!   rises to it. A sync link's one send is `sync_link::reconcile::send_edit`;
+//!   a vault link's are `vault_link::outbound::append_blob` and
+//!   `upload_snapshot`. The same judgement runs once at connect
+//!   ([`check_remote`]), so a link to a remote that cannot read the store
+//!   neither reconciles nor subscribes.
+//! - **Receiving.** What the remote sends states its store's format (a
+//!   `storeChanged` notification, a `syncNodes` or `vaultFetch` answer);
+//!   the bytes are taken to be of that, never below the remote's `writes`
+//!   (`Formats::format_of`), and this store rises to it before merging
+//!   them. Receiving is never refused here: a remote judges what it sends
+//!   by what this side announced it reads.
+//!
+//! A link the gate stops (the remote reads less, or refuses this side with
+//! `-32012`) stays stopped until the store's link is started again: the app
+//! restarted, the store closed and opened, or its link set again
+//! (`setStoreSync`). Retrying on its own would only be refused again until
+//! somebody updates, and an older Pimble on the other side is not told when
+//! that happens. Nothing is written, merged or dropped on either side, and
+//! the link's state says whose Pimble must be updated.
 
 use pimble_client::{ClientError, PimbleClient};
 use pimble_core::format::Formats;
@@ -41,19 +56,17 @@ pub(crate) async fn remote_formats(client: &PimbleClient) -> anyhow::Result<Form
     }
 }
 
-/// Whether `remote` can read what this link would send it of store
-/// `store_id`: an error carrying [`UpdateRequired`] (`Remote`) when the
-/// store's gate format is above what the remote reads. Everything a link
-/// sends is either encoded by this build (a diff, a state, a blob it
-/// encrypts: this build's `writes`) or an update relayed as it came (at
-/// most the store's format), so a remote that reads less than this build
-/// writes is sent nothing, whatever the store's own format
-/// (`StoreManager::gate_format`). Receiving from an older remote is never
-/// judged here: what it sends is of a format this build reads.
-pub(crate) async fn require_remote_reads(handler: &RpcHandler, store_id: StoreId, remote: Formats) -> anyhow::Result<()> {
+/// The format to state on document bytes of store `store_id` about to be
+/// sent to `remote`, read after the bytes were: the store's gate format
+/// (everything a link sends is either encoded by this build, in its
+/// `writes`, or an update relayed as it came, of at most the store's
+/// format; `StoreManager::gate_format`). An error carrying
+/// [`UpdateRequired`] (`Remote`) when the remote reads less: nothing is
+/// sent, and the link stops.
+pub(crate) async fn outbound_format(handler: &RpcHandler, store_id: StoreId, remote: Formats) -> anyhow::Result<u32> {
     let format = handler.gate_format(store_id).await.unwrap_or(handler.formats().writes);
     if remote.can_read(format) {
-        return Ok(());
+        return Ok(format);
     }
     tracing::warn!("Link for store {}: the remote reads format {} and what this side sends is in {}; sending nothing", store_id, remote.reads, format);
     Err(UpdateRequired(UpdateBy::Remote).into())
@@ -63,7 +76,7 @@ pub(crate) async fn require_remote_reads(handler: &RpcHandler, store_id: StoreId
 /// the store. The link reconciles and sends only after this.
 pub(crate) async fn check_remote(handler: &RpcHandler, client: &PimbleClient, store_id: StoreId) -> anyhow::Result<Formats> {
     let remote = remote_formats(client).await?;
-    require_remote_reads(handler, store_id, remote).await?;
+    outbound_format(handler, store_id, remote).await?;
     Ok(remote)
 }
 

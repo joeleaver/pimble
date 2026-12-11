@@ -148,6 +148,12 @@ pub(super) async fn append_blob(
     let VaultDocId::Node(node_id) = doc_id else {
         return Err(anyhow::anyhow!("the tree document is retired; nothing is written to it"));
     };
+    // The one place a vault link appends document bytes: the store's gate
+    // format, read after the plaintext was (and before any key is made for
+    // it), is judged against what the remote reads (stopping the link when
+    // it reads less) and stated on every part, so the remote's store rises
+    // to it (docs/FORMAT_GATE_CONTRACT.md sections 3 and 4).
+    let format = crate::format_link::outbound_format(handler, store_id, progress.remote).await?;
     let (key_id, key, created) = match seal_plan(handler, client, store_id, &doc_id, key_id, progress).await? {
         Seal::With { key_id, key } => (key_id, key, None),
         Seal::Create { dek_id, dek, keys, new } => (dek_id, dek, Some((keys, new))),
@@ -183,6 +189,7 @@ pub(super) async fn append_blob(
                 keys: keys.clone(),
                 discussion: new.discussion_host.is_some(),
                 part: one.part,
+                format: Some(format),
             };
             answer = Some(client.vault_append_request(request).await?);
         }
@@ -226,7 +233,7 @@ pub(super) async fn append_blob(
             progress.waiting.hold(&doc_id, Side::Send, refusal_reason(&e));
             return Ok(Appended::Refused);
         }
-        Err(e) => return Err(anyhow::anyhow!("remote vaultAppend for {:?} failed: {}", doc_id, e)),
+        Err(e) => return Err(crate::format_link::refused(e, format_args!("remote vaultAppend for {doc_id:?} failed"))),
     };
     // A test's fault: the remote stored it, and the answer never came back.
     if handler.link_faults().is_some_and(|faults| faults.take_lost_answer()) {
@@ -460,15 +467,17 @@ pub(super) async fn upload_snapshot(handler: &RpcHandler, client: &PimbleClient,
     // In parts when it is larger than a part and the remote takes them: the
     // remote replaces the snapshot it holds only when the last part lands.
     let sealed = protocol::seal_parts(store_id, node_id, key_id, &key, &plaintext, progress.parts_ok);
+    // Judged and stated as an append's are (`append_blob`).
+    let format = crate::format_link::outbound_format(handler, store_id, progress.remote).await?;
     for one in &sealed {
-        let request = VaultSnapshotRequest { store_id, doc_id: doc_id.clone(), upto_seq, blob: one.blob.clone(), covers_prefix: true, part: one.part };
+        let request = VaultSnapshotRequest { store_id, doc_id: doc_id.clone(), upto_seq, blob: one.blob.clone(), covers_prefix: true, part: one.part, format: Some(format) };
         match client.vault_snapshot_request(request).await {
             Ok(()) => {}
             Err(e) if is_refusal(&e) || is_document_error(&e) => {
                 debug!("Vault link for store {} doc {:?}: snapshot refused ({}); the log keeps everything", store_id, doc_id, e);
                 return Ok(false);
             }
-            Err(e) => return Err(anyhow::anyhow!("remote vaultSnapshot for {:?} failed: {}", doc_id, e)),
+            Err(e) => return Err(crate::format_link::refused(e, format_args!("remote vaultSnapshot for {doc_id:?} failed"))),
         }
     }
     debug!("Vault link for store {} uploaded a snapshot for doc {:?} up to seq {} ({} part(s))", store_id, doc_id, upto_seq, sealed.len());

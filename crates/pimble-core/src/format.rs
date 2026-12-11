@@ -55,6 +55,16 @@ impl Formats {
     pub fn can_read(self, format: u32) -> bool {
         format <= self.reads
     }
+
+    /// The format of document bytes this peer sent, when it `stated` the
+    /// format of the store they came from (docs/FORMAT_GATE_CONTRACT.md
+    /// section 3): never less than what it writes, since what it encodes is
+    /// in that. A peer that states nothing (one from before the format
+    /// travelled with the bytes) sent bytes of its `writes`: such a peer
+    /// relays only what it was sent, and nothing above what it reads was.
+    pub fn format_of(self, stated: Option<u32>) -> u32 {
+        stated.unwrap_or(UNANNOUNCED).max(self.writes)
+    }
 }
 
 impl Default for Formats {
@@ -150,5 +160,14 @@ mod tests {
         assert!(Formats::THIS_BUILD.can_read(WRITES));
         assert!(Formats::THIS_BUILD.can_read(UNANNOUNCED));
         assert!(!Formats::UNANNOUNCED.can_read(FIRST_GATED_FORMAT));
+    }
+
+    #[test]
+    fn bytes_are_in_what_their_sender_stated_and_never_below_what_it_writes() {
+        let gate = Formats { reads: 2, writes: 1 };
+        assert_eq!(gate.format_of(None), 1, "nothing stated: what it writes");
+        assert_eq!(gate.format_of(Some(2)), 2, "relayed from a store of format 2");
+        assert_eq!(Formats { reads: 3, writes: 2 }.format_of(Some(1)), 2, "what it encodes is in its writes");
+        assert_eq!(Formats::UNANNOUNCED.format_of(None), 1);
     }
 }

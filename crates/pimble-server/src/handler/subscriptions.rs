@@ -300,6 +300,25 @@ impl SubscriptionRegistry {
         }
     }
 
+    /// End every subscription to `store_id` (and to its nodes) whose
+    /// subscriber reads less than `format`, as a delivery would
+    /// ([`SubscriptionRegistry::send_to`]). For a subscription registered
+    /// while the store rose past it: the notification that raised it went
+    /// before it was registered, and it is told now rather than at the next.
+    pub(super) fn end_below(&mut self, store_id: StoreId, format: u32) {
+        let node_lists = self.node_subs.iter_mut().filter(|((sid, _), _)| *sid == store_id).map(|(_, sinks)| sinks);
+        let lists = self.store_subs.get_mut(&store_id).into_iter().chain(node_lists);
+        for sinks in lists {
+            sinks.retain_mut(|scoped| {
+                if scoped.reads >= format {
+                    return true;
+                }
+                scoped.end(Ended::UpdateRequired { format, reads: scoped.reads });
+                false
+            });
+        }
+    }
+
     /// The store was closed: every subscription to it, and to its nodes,
     /// ends, and each subscriber is told ([`Subscribed::until_ended`]).
     pub(super) fn remove_store(&mut self, store_id: StoreId) {
@@ -434,6 +453,7 @@ impl RpcHandler {
         let reads = self.peer_reads(ext);
         let sink = pending.accept().await?;
         let subscribed = self.subscriptions.write().await.add_store_sub(store_id, sink, roots, reads, reports);
+        self.end_subscriptions_risen_past(store_id).await;
         subscribed.until_ended(store_id).await
     }
 
@@ -469,6 +489,16 @@ impl RpcHandler {
         let reads = self.peer_reads(ext);
         let sink = pending.accept().await?;
         let subscribed = self.subscriptions.write().await.add_node_sub(store_id, node_id, sink, roots, reads);
+        self.end_subscriptions_risen_past(store_id).await;
         subscribed.until_ended(store_id).await
+    }
+
+    /// After a subscription is registered: the store may have risen past
+    /// what it reads since the subscription was judged, with nothing sent to
+    /// it since (docs/FORMAT_GATE_CONTRACT.md section 4).
+    async fn end_subscriptions_risen_past(&self, store_id: StoreId) {
+        if let Some(format) = self.gate_format(store_id).await {
+            self.subscriptions.write().await.end_below(store_id, format);
+        }
     }
 }

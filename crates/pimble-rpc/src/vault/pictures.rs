@@ -226,6 +226,7 @@ mod tests {
             snapshot_seq: 0,
             keys,
             more: false,
+            format: None,
         };
         assert_eq!(open_picture(store_id, blob, &fetch(2, Some(keys.clone())), &scope), Ok(None), "not whole yet");
         assert_eq!(open_picture(store_id, blob, &fetch(3, Some(keys.clone())), &scope), Ok(Some(("image/png".to_string(), bytes.clone()))));

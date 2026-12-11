@@ -40,6 +40,12 @@ pub struct StoreChangedNotification {
     /// notification that took one; with an entry, `at == entry.version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<EntryVersion>,
+    /// The store's gate format as this was sent (docs/FORMAT_GATE_CONTRACT.md
+    /// section 3): `update` is of at most that format, and a replica merging
+    /// it rises to it first. Absent from a server from before the format
+    /// travelled with the bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<u32>,
 }
 
 /// Kind of store change. The server derives it from what an update changed
@@ -217,6 +223,7 @@ mod tests {
             update: None,
             entry: None,
             at: Some(at),
+            format: None,
         };
         let json = serde_json::to_value(&notification).unwrap();
         assert_eq!(json["change_kind"], "access_changed");

@@ -265,6 +265,7 @@ mod tests {
             snapshot_seq: 0,
             keys: None,
             more: false,
+            format: None,
         };
         let entries = fetched_entries(&fetched);
         assert_eq!(entries, vec![(Mark::Through(5), "s"), (Mark::One(7), "u")]);
@@ -291,6 +292,7 @@ mod tests {
             snapshot_seq: 0,
             keys: None,
             more: false,
+            format: None,
         };
         let units = fetched_units(&fetched);
         assert_eq!(units.len(), 1);
@@ -325,6 +327,7 @@ mod tests {
             snapshot_seq: 0,
             keys: None,
             more: false,
+            format: None,
         };
         let units = fetched_units(&fetched);
         assert_eq!(units.len(), 2);

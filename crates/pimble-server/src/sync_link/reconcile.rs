@@ -1,11 +1,14 @@
 //! The reconcile of a plain link (decision 5, per document): what the
 //! remote and this store each lack of the other, by state vectors, and the
-//! pushes that close the gap. Every push goes through [`push_update_remotely`],
-//! which sends nothing this replica may not write ([`crate::grant::may_push`])
-//! and leaves a document the remote refuses for a later connect.
+//! pushes that close the gap. Every send to the remote, here and live, goes
+//! through [`send_edit`], which sends nothing this replica may not write
+//! ([`crate::grant::may_push`]), nothing the remote cannot read (the format
+//! gate, `crate::format_link::outbound_format`, which stops the link), and
+//! leaves a document the remote refuses for a later connect.
 
 use base64::Engine;
 use pimble_client::PimbleClient;
+use pimble_core::format::Formats;
 use pimble_core::{NodeId, StoreId};
 use pimble_rpc::{EditOperation, MAX_SYNC_NODE_CONTENTS};
 use pimble_store::{Peeked, StoreError, StoreManager};
@@ -36,10 +39,16 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
         svs
     };
 
-    let (answers, unknown) = client
-        .sync_nodes(store_id, &local_svs, true)
+    let remote = channels.remote_formats;
+    let synced = client
+        .sync_nodes_stated(store_id, &local_svs, true)
         .await
-        .map_err(|e| anyhow::anyhow!("remote syncNodes failed: {}", e))?;
+        .map_err(|e| crate::format_link::refused(e, "remote syncNodes failed"))?;
+    // The diffs are of the format the remote stated (its store's, as it
+    // answered), never below what it writes: this store rises to it before
+    // they are merged and announced (docs/FORMAT_GATE_CONTRACT.md section 3).
+    let from = Writer { client_id: Some(link_id), format: remote.format_of(synced.format) };
+    let (answers, unknown) = (synced.answers, synced.unknown);
 
     // The pull always applies (decision 7's finding: a yrs v1 diff is never
     // actually empty — `[0, 0]` at minimum plus the sender's whole delete
@@ -51,8 +60,8 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
     for chunk in answers.chunks(MAX_SYNC_NODE_CONTENTS) {
         for (node_id, diff, remote_sv) in chunk {
             answered.insert(*node_id);
-            apply_update_locally(handler, store_id, *node_id, Writer { client_id: Some(link_id), format: channels.remote_formats.writes }, diff, Repair::Later).await?;
-            push_node_diff(handler, client, store_id, *node_id, link_id, remote_sv, diff).await?;
+            apply_update_locally(handler, store_id, *node_id, from, diff, Repair::Later).await?;
+            push_node_diff(handler, client, store_id, *node_id, link_id, remote, remote_sv, diff).await?;
         }
         channels.drain(handler, client, store_id, link_id).await?;
     }
@@ -62,12 +71,13 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
     let empty_sv = pimble_crdt::empty_state_vector();
     for chunk in unknown.chunks(MAX_SYNC_NODE_CONTENTS) {
         let wanted: Vec<(NodeId, Vec<u8>)> = chunk.iter().map(|id| (*id, empty_sv.clone())).collect();
-        let (fetched, _) = client
-            .sync_nodes(store_id, &wanted, false)
+        let fetched = client
+            .sync_nodes_stated(store_id, &wanted, false)
             .await
-            .map_err(|e| anyhow::anyhow!("remote syncNodes for unknown documents failed: {}", e))?;
-        for (node_id, diff, _) in fetched {
-            apply_update_locally(handler, store_id, node_id, Writer { client_id: Some(link_id), format: channels.remote_formats.writes }, &diff, Repair::Later).await?;
+            .map_err(|e| crate::format_link::refused(e, "remote syncNodes for unknown documents failed"))?;
+        let from = Writer { client_id: Some(link_id), format: remote.format_of(fetched.format) };
+        for (node_id, diff, _) in fetched.answers {
+            apply_update_locally(handler, store_id, node_id, from, &diff, Repair::Later).await?;
         }
         channels.drain(handler, client, store_id, link_id).await?;
     }
@@ -87,7 +97,7 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
                     None => continue,
                 }
             };
-            if push_update_remotely(handler, client, store_id, *node_id, link_id, &whole).await? {
+            if push_update_remotely(handler, client, store_id, *node_id, link_id, remote, &whole).await? {
                 debug!("Sync link for store {} pushed the whole document of node {} to the remote", store_id, node_id);
             }
         }
@@ -100,7 +110,7 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
 
 /// Reconcile one document with the remote (decision 5), the fallback for a
 /// notification about it that carried no bytes.
-pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, store_id: StoreId, node_id: NodeId, link_id: &str, remote_writes: u32) -> anyhow::Result<()> {
+pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, store_id: StoreId, node_id: NodeId, link_id: &str, remote: Formats) -> anyhow::Result<()> {
     let manager = handler.store_manager_handle();
 
     let local_sv = {
@@ -109,14 +119,18 @@ pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, 
         manager.node_state_vector(store_id, node_id).unwrap_or_else(|_| pimble_crdt::empty_state_vector())
     };
 
-    let (diff, remote_sv) = client
-        .sync_node_content(store_id, node_id, &local_sv)
+    let synced = client
+        .sync_nodes_stated(store_id, &[(node_id, local_sv)], false)
         .await
-        .map_err(|e| anyhow::anyhow!("remote syncNodes for node {} failed: {}", node_id, e))?;
+        .map_err(|e| crate::format_link::refused(e, format_args!("remote syncNodes for node {node_id} failed")))?;
+    let Some((_, diff, remote_sv)) = synced.answers.into_iter().find(|(id, _, _)| *id == node_id) else {
+        return Err(anyhow::anyhow!("remote syncNodes for node {} failed: Node not found: {}", node_id, node_id));
+    };
 
-    apply_update_locally(handler, store_id, node_id, Writer { client_id: Some(link_id), format: remote_writes }, &diff, Repair::Debounced).await?;
+    let from = Writer { client_id: Some(link_id), format: remote.format_of(synced.format) };
+    apply_update_locally(handler, store_id, node_id, from, &diff, Repair::Debounced).await?;
 
-    push_node_diff(handler, client, store_id, node_id, link_id, &remote_sv, &diff).await
+    push_node_diff(handler, client, store_id, node_id, link_id, remote, &remote_sv, &diff).await
 }
 
 /// Send the remote everything this node's local document has beyond
@@ -124,12 +138,14 @@ pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, 
 /// us, en route to `remote_sv`) is what `diff_if_peer_lacks_it` needs to
 /// tell "nothing new" apart from "carries the remote's whole delete set, as
 /// every yrs diff does" (decision 7).
+#[allow(clippy::too_many_arguments)]
 async fn push_node_diff(
     handler: &RpcHandler,
     client: &PimbleClient,
     store_id: StoreId,
     node_id: NodeId,
     link_id: &str,
+    remote: Formats,
     remote_sv: &[u8],
     remote_diff: &[u8],
 ) -> anyhow::Result<()> {
@@ -143,7 +159,7 @@ async fn push_node_diff(
     };
 
     if let Some(local_diff) = local_push {
-        if push_update_remotely(handler, client, store_id, node_id, link_id, &local_diff).await? {
+        if push_update_remotely(handler, client, store_id, node_id, link_id, remote, &local_diff).await? {
             debug!("Sync link for store {} pushed a diff for node {} to the remote", store_id, node_id);
         }
     }
@@ -174,35 +190,45 @@ async fn push_update_remotely(
     store_id: StoreId,
     node_id: NodeId,
     link_id: &str,
+    remote: Formats,
     update: &[u8],
 ) -> anyhow::Result<bool> {
-    send_edit(handler, client, store_id, node_id, link_id, base64::engine::general_purpose::STANDARD.encode(update)).await
+    send_edit(handler, client, store_id, node_id, link_id, remote, base64::engine::general_purpose::STANDARD.encode(update)).await
 }
 
-/// Send one document's update (`changes`, base64 yrs bytes) to the remote
-/// as an `applyEdit`, answering whether it went. Nothing goes for a document
-/// this replica may not write (a reader's, or a commenter's outside a
-/// discussion), and a document the remote refuses (out of the account's
-/// scope now, or under a root it only reads: `crate::vault_link::is_refusal`)
-/// is left for a later connect rather than taking the link down; any other
-/// failure does.
+/// Send one document's update (`changes`, base64 yrs bytes, read before
+/// this is called) to the remote as an `applyEdit`, answering whether it
+/// went: the one way a plain link sends document bytes. Nothing goes for a
+/// document this replica may not write (a reader's, or a commenter's
+/// outside a discussion). The store's gate format, read now and so covering
+/// the bytes, is judged against what the remote reads (an error carrying
+/// `UpdateRequired`, which stops the link, when it reads less) and stated on
+/// the edit, so the remote's store rises to it
+/// (docs/FORMAT_GATE_CONTRACT.md sections 3 and 4). A document the remote
+/// refuses (out of the account's scope now, or under a root it only reads:
+/// `crate::vault_link::is_refusal`) is left for a later connect rather than
+/// taking the link down; a remote refusing this side's format stops the
+/// link (`crate::format_link::refused`); any other failure takes it down.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn send_edit(
     handler: &RpcHandler,
     client: &PimbleClient,
     store_id: StoreId,
     node_id: NodeId,
     link_id: &str,
+    remote: Formats,
     changes: String,
 ) -> anyhow::Result<bool> {
     if !crate::grant::may_push(handler, store_id, node_id).await {
         return Ok(false);
     }
-    match client.apply_edit(store_id, node_id, link_id, EditOperation::IncrementalChanges { changes }).await {
+    let format = crate::format_link::outbound_format(handler, store_id, remote).await?;
+    match client.apply_edit_stated(store_id, node_id, link_id, EditOperation::IncrementalChanges { changes }, Some(format)).await {
         Ok(_) => Ok(true),
         Err(e) if crate::vault_link::is_refusal(&e) => {
             debug!("Sync link for store {}: the remote refused node {} ({}); left for a later connect", store_id, node_id, e);
             Ok(false)
         }
-        Err(e) => Err(anyhow::anyhow!("remote applyEdit for node {} failed: {}", node_id, e)),
+        Err(e) => Err(crate::format_link::refused(e, format_args!("remote applyEdit for node {node_id} failed"))),
     }
 }

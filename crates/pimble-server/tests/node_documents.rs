@@ -114,6 +114,7 @@ async fn send_edit(handler: &RpcHandler, store_id: StoreId, client_id: &str, edi
                 node_id: *node_id,
                 client_id: client_id.into(),
                 operation: EditOperation::IncrementalChanges { changes: b64(update) },
+                format: None,
             })
             .await
             .unwrap();
@@ -236,7 +237,7 @@ async fn a_tombstoned_node_is_gone_and_comes_back_on_undelete() {
     doc.set_tags(&["kept".to_string()], T0).unwrap();
     let changes = base64::engine::general_purpose::STANDARD.encode(doc.diff_since(&before).unwrap());
     handler
-        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id: inner, client_id: "tags".into(), operation: EditOperation::IncrementalChanges { changes } })
+        .apply_edit(&pimble_server::service_extensions(), ApplyEditRequest { store_id, node_id: inner, client_id: "tags".into(), operation: EditOperation::IncrementalChanges { changes }, format: None })
         .await
         .unwrap();
 
@@ -308,6 +309,7 @@ async fn an_empty_replica_adopts_its_root_from_the_documents_that_arrive() {
                 node_id: id,
                 client_id: "sync-link:test".into(),
                 operation: EditOperation::IncrementalChanges { changes: b64(&whole) },
+                format: None,
             })
             .await
             .unwrap();

@@ -112,6 +112,7 @@ impl RpcHandler {
             update: None,
             entry: None,
             at,
+            format: None,
         };
         self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
     }
@@ -132,6 +133,10 @@ impl RpcHandler {
             update: update_b64.clone(),
             at: entry.as_ref().map(|entry| entry.version),
             entry,
+            // The gate format as it is sent, read after the store rose to
+            // the update's (docs/FORMAT_GATE_CONTRACT.md section 3): a
+            // replica merging the bytes rises to it first.
+            format: delivery.format,
         };
         // Acquire lock once for both notification types
         let mut registry = self.subscriptions.write().await;
@@ -402,7 +407,13 @@ impl RpcHandler {
             Vec::new()
         };
 
-        Ok(SyncNodesResponse { nodes, unknown_ids, deferred })
+        drop(manager);
+        // Judged and stated after the diffs were read: they are of at most
+        // the store's format now (docs/FORMAT_GATE_CONTRACT.md section 4), so
+        // a store risen since the top of the call refuses the answer instead
+        // of sending it.
+        let format = self.stamp(ext, request.store_id).await?;
+        Ok(SyncNodesResponse { nodes, unknown_ids, deferred, format })
     }
 
     pub(super) async fn handle_apply_edit(
@@ -480,7 +491,7 @@ impl RpcHandler {
                 request.store_id,
                 request.node_id,
                 &bytes,
-                Writer { client_id: Some(&request.client_id), format: self.peer_writes(ext) },
+                Writer { client_id: Some(&request.client_id), format: self.sent_format(ext, request.format) },
                 Repair::Debounced,
                 placement,
             )

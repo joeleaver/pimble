@@ -76,9 +76,16 @@ online**, the format is recorded with the store, not only judged between live pe
   - to this build's `writes` when it writes a document file, whatever the update that
     changed the document was: flushing an older peer's update merged here writes the
     file in this build's format;
-  - to an update's own format when it is merged (`applyEdit`: the writing connection's
-    `writes`; a link's inbound update: the remote's `writes`), before the update is
-    announced to anyone.
+  - to an update's own format when it is merged, before the update is announced to
+    anyone. **The format travels with the bytes:** every message that carries document
+    bytes states the format of the store they came from (`applyEdit`, `vaultAppend` and
+    `vaultSnapshot` requests, `storeChanged` notifications, `syncNodes` and `vaultFetch`
+    answers carry `format`). The sender reads it after it read the bytes; formats only
+    rise, so it covers them. A receiver takes the bytes to be of the stated format, never
+    below the sender's `writes` (absent counts as 1: an app from before the gate states
+    nothing and writes 1). So bytes relayed unchanged through a chain of servers keep
+    their format at every hop: a server whose build writes 1 but whose store a newer
+    writer raised states 2 on what it relays, and the next store rises to 2 too.
   A store only *read* by a newer build (opened, listed, searched, nothing merged or
   written) stays at its format, and an older app that opens its folder keeps using it. The
   format never goes down: every path that writes the manifest (rename, root change, the
@@ -96,10 +103,10 @@ online**, the format is recorded with the store, not only judged between live pe
   Store. This build's sentence for a manifest it does not read is
   "This store was written by a newer Pimble. Update Pimble to open it."
 - **Hosted vault stores:** the hosted server keeps the same manifest for a vault store. It
-  cannot see what the ciphertext holds, so it raises `format` to the `writes` of the
-  connection that appends (`vaultAppend`) or stores a snapshot (`vaultSnapshot`), and it
-  trusts that number: a client lying about
-  its format only locks out older members, which it could also do by writing garbage.
+  cannot see what the ciphertext holds, so it raises `format` to what the connection that
+  appends (`vaultAppend`) or stores a snapshot (`vaultSnapshot`) states, never below its
+  `writes`, and it trusts that number: a client lying about its format only locks out
+  older members, which it could also do by writing garbage.
 - **Relayed stores:** the owner's relay twin is a local store with its own manifest, so the
   rule above applies to it; when the owner is offline a member is already plainly offline.
 - **The accounts service** records nothing new about stores (`HostedStore` stays as it is):
@@ -136,10 +143,15 @@ append raises it.
 - **Several stores at once:** `search` with no stores named and `matchNodes` leave out a
   store the connection does not read, as they leave out one it may not read.
 - **Client side (links):** a sync, vault or relay link whose store's gate format is above
-  the remote's `reads` does not reconcile or send, checked at connect and again before
-  each send; the link's state is `UpdateRequired { by:
-  Remote }` with "The other side runs an older Pimble that cannot read this store's
-  changes." This covers an old self-run server and an old owner's relay face.
+  the remote's `reads` does not reconcile or send. It is judged at connect and at every
+  send of document bytes, after the bytes were read, in the one place each link sends
+  them (a plain link's `applyEdit`, a vault link's `vaultAppend` and `vaultSnapshot`), so
+  a store that rises during a reconcile sends nothing more. The judged format is the one
+  stated on the send. The link's state is `UpdateRequired { by: Remote }` with "The other
+  side runs an older Pimble that cannot read this store's changes." This covers an old
+  self-run server and an old owner's relay face. Receiving is not judged by the link:
+  the remote judges what it sends by the `reads` this side announced, and the link
+  raises its store to the stated format before merging.
 - **Nothing is changed by a refusal**: no document is written, merged or dropped on either
   side; the refused side keeps everything it has, and syncs normally once it is updated.
 
@@ -278,14 +290,22 @@ devices, never store content.
 - Manifest: `format` (absent = 1), raised by `LocalStore::write_node` to the build's
   `writes` before a document file is written (a store created by a build writing 2 is of
   format 2 from its root's file: `LocalStore::create_on` takes the manager's `writes`),
-  and by `apply_node_update_from` to the update's format (`handler::Writer`: the
-  `applyEdit` connection's `writes`, or a link's remote's) before the merge is announced;
+  and by `apply_node_update_from` to the update's format (`handler::Writer`, from
+  `Formats::format_of`: the format the sender stated, never below its `writes`) before
+  the merge is announced;
   the first raise to 2 writes version 5; open takes 3, 4 and 5 and refuses a store above
   this build's `reads` with "This store was written by a newer Pimble. Update Pimble to
   open it." Every manifest write keeps the higher format and version
-  (`StoreManifest::keep_highest_format`). A vault store rises to the writing connection's
-  `writes` on `vaultAppend` and `vaultSnapshot`, before the entry is stored or announced.
-- Refusal: `handler::format_gate::require_readable` beside every store-scoped `authorize`,
+  (`StoreManifest::keep_highest_format`). A vault store rises to the stated format of a
+  `vaultAppend` or `vaultSnapshot` (never below the connection's `writes`), before the
+  entry is stored or announced.
+- Stated formats (`format: Option<u32>`, absent on the wire when `None`):
+  `ApplyEditRequest`, `VaultAppendRequest`, `VaultSnapshotRequest`,
+  `StoreChangedNotification`, `SyncNodesResponse`, `VaultFetchResponse`. A server states
+  the store's gate format: on a notification as it is delivered (`Delivery::format`), on a
+  `syncNodes` or `vaultFetch` answer after the bytes were read (`format_gate::stamp`, also
+  the judgement, run again then).
+- Refusal: `handler::format_gate::require_readable` (`stamp`) beside every store-scoped `authorize`,
   against the gate format (`StoreManager::gate_format`: a vault store's format, a local
   store's format or this build's `writes`, whichever is higher); -32012 with
   `{store_id, format, reads}`. Calls that do not cross the HTTP edge (the server's own,
@@ -293,13 +313,19 @@ devices, never store content.
   out the stores the caller does not read.
 - Subscriptions: each sink keeps its connection's `reads`; `Delivery::format` is the gate
   format as a notification is sent, and `SubscriptionRegistry::send_to` ends (with the
-  refusal's sentence) every sink that reads less, before sending it anything.
-- Links: read the remote's `serverInfo.formats` at connect, and judge before every send,
-  against the store's gate format (so a link of a build writing 2 sends nothing to a
-  remote reading 1, whatever the store's format); above the remote's `reads` they
-  reconcile and send nothing (`UpdateRequired { by: Remote }`); a remote's -32012 (or its
+  refusal's sentence) every sink that reads less, before sending it anything. A
+  subscription registered while the store rose (judged at 1, registered after the raise
+  was delivered) is ended at once (`end_subscriptions_risen_past`).
+- Links: read the remote's `serverInfo.formats` at connect (`format_link::check_remote`),
+  and judge every send in one place per link, `format_link::outbound_format`, called by
+  `sync_link::reconcile::send_edit` (every `applyEdit` a plain link makes, reconcile and
+  live) and `vault_link::outbound::append_blob` and `upload_snapshot`, after the bytes
+  were read: the store's gate format (so a link of a build writing 2 sends nothing to a
+  remote reading 1, whatever the store's format), stated on the send. Above the remote's
+  `reads` nothing is sent (`UpdateRequired { by: Remote }`); a remote's -32012 (or its
   ending the link's subscription with it, then refusing the reconnect) is
-  `UpdateRequired { by: This }`. Receiving from an older remote is not judged. Either way the link **stops** and does
+  `UpdateRequired { by: This }`. Inbound bytes (a notification, a `syncNodes` or
+  `vaultFetch` answer) are merged at `remote.format_of(stated)`. Either way the link **stops** and does
   not retry on its own: it starts again when the store's link is started again (the app
   restarting, the store reopened, `setStoreSync`). A stopped vault link keeps recording
   local changes for the next start. An older local server that will not hand over
@@ -309,8 +335,15 @@ devices, never store content.
   the header; a tunnel that did not say so still gets kind `1`.
 - Folder stores: `computers/<id>.json` carries `reads`/`writes`; a computer whose `reads` is
   below the store's format gets a sentence in the store's warnings.
-- Known limits: blob RPCs are not gated (opaque bytes, no document format). A vault
-  link's inbound blob is taken to be in its hosted server's `writes` (the hosted server
-  does not know an append's writer format once stored), an upper bound while the hosted
-  server is never older than a client.
+- Tests: `crates/pimble-server/tests/format_gate.rs`, among them a store that rises
+  while a reconcile pushes to a remote from before the gate, and a newer edit relayed
+  down a chain of two gate servers to an old subscriber.
+- Known limits: blob RPCs are not gated (opaque bytes, no document format). The answers
+  of other RPCs that carry document bytes to an app (`getNode`, `getNodes` and the like)
+  are judged at the start of the call and carry no stated format: a store that rises
+  between that judgement and the read can answer one old app's call with bytes of the
+  new format, after which its next call is refused and its subscription ended. Only apps
+  read those answers; links use `syncNodes` and `vaultFetch`, judged after the read. A
+  vault blob is taken to be of the format the hosted store held when it was sent, an
+  upper bound (the hosted server does not keep each append's own format).
 

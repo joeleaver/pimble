@@ -13,6 +13,20 @@ use pimble_rpc::{
 use super::{rpc_error, PimbleClient};
 use crate::error::{ClientError, Result};
 
+/// What `syncNodes` answered (see [`PimbleClient::sync_nodes_stated`]).
+#[derive(Debug, Default)]
+pub struct SyncedNodes {
+    /// `(node, diff, server state vector)`, in request order, for every
+    /// named node the server has.
+    pub answers: Vec<(NodeId, Vec<u8>, Vec<u8>)>,
+    /// With `list_unknown`: the ids the server holds that were not named.
+    pub unknown: Vec<NodeId>,
+    /// The highest format the server stated for its answers (the store's
+    /// gate format once it read them, docs/FORMAT_GATE_CONTRACT.md section
+    /// 3); `None` from a server that states none.
+    pub format: Option<u32>,
+}
+
 impl PimbleClient {
     // ========================================================================
     // Sync Operations
@@ -71,8 +85,22 @@ impl PimbleClient {
         nodes: &[(NodeId, Vec<u8>)],
         list_unknown: bool,
     ) -> Result<(Vec<(NodeId, Vec<u8>, Vec<u8>)>, Vec<NodeId>)> {
+        let synced = self.sync_nodes_stated(store_id, nodes, list_unknown).await?;
+        Ok((synced.answers, synced.unknown))
+    }
+
+    /// [`PimbleClient::sync_nodes`], with the format the server stated its
+    /// answers are in: what a replica merging them rises to first
+    /// (docs/FORMAT_GATE_CONTRACT.md section 3).
+    pub async fn sync_nodes_stated(
+        &self,
+        store_id: StoreId,
+        nodes: &[(NodeId, Vec<u8>)],
+        list_unknown: bool,
+    ) -> Result<SyncedNodes> {
         let mut answers = Vec::with_capacity(nodes.len());
         let mut unknown = Vec::new();
+        let mut format: Option<u32> = None;
         // One request even for an empty list, so `list_unknown` on nothing
         // still answers with everything.
         let chunks: Vec<&[(NodeId, Vec<u8>)]> = if nodes.is_empty() {
@@ -88,21 +116,29 @@ impl PimbleClient {
                     .sync_nodes_once(store_id, &pending, list)
                     .await
                 {
-                    Ok(answer) => answer,
+                    Ok(answer) => {
+                        format = format.max(answer.format);
+                        (answer.answers, answer.deferred, answer.unknown)
+                    }
                     Err(e) if e.is_too_big() => {
                         // Asked again one document at a time: the one too
                         // large is named.
                         let mut got = Vec::new();
                         let mut listed = Vec::new();
                         if list {
-                            listed = self.sync_nodes_once(store_id, &[], true).await?.2;
+                            let once = self.sync_nodes_once(store_id, &[], true).await?;
+                            format = format.max(once.format);
+                            listed = once.unknown;
                         }
                         for one in &pending {
                             match self
                                 .sync_nodes_once(store_id, std::slice::from_ref(one), false)
                                 .await
                             {
-                                Ok((mut g, _, _)) => got.append(&mut g),
+                                Ok(mut once) => {
+                                    format = format.max(once.format);
+                                    got.append(&mut once.answers);
+                                }
                                 Err(e) if e.is_too_big() => {
                                     return Err(ClientError::Server {
                                         code: crate::error::TOO_BIG_RESPONSE,
@@ -142,17 +178,17 @@ impl PimbleClient {
             unknown.retain(|id| !named.contains(id));
         }
 
-        Ok((answers, unknown))
+        Ok(SyncedNodes { answers, unknown, format })
     }
 
-    /// One `syncNodes` call: the answers, the ids deferred, the unknown ids.
-    #[allow(clippy::type_complexity)]
+    /// One `syncNodes` call: the answers, the ids deferred, the unknown ids
+    /// and the format stated.
     async fn sync_nodes_once(
         &self,
         store_id: StoreId,
         nodes: &[(NodeId, Vec<u8>)],
         list_unknown: bool,
-    ) -> Result<(Vec<(NodeId, Vec<u8>, Vec<u8>)>, Vec<NodeId>, Vec<NodeId>)> {
+    ) -> Result<SyncedOnce> {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let request = SyncNodesRequest {
@@ -178,7 +214,7 @@ impl PimbleClient {
                 .map_err(|e| ClientError::Rpc(format!("Invalid base64 state vector: {}", e)))?;
             answers.push((entry.node_id, diff, server_sv));
         }
-        Ok((answers, response.deferred, response.unknown_ids))
+        Ok(SyncedOnce { answers, deferred: response.deferred, unknown: response.unknown_ids, format: response.format })
     }
 
     // ========================================================================
@@ -612,4 +648,12 @@ impl PimbleClient {
 
         Ok(response.indexed)
     }
+}
+
+/// One `syncNodes` answer, decoded.
+struct SyncedOnce {
+    answers: Vec<(NodeId, Vec<u8>, Vec<u8>)>,
+    deferred: Vec<NodeId>,
+    unknown: Vec<NodeId>,
+    format: Option<u32>,
 }

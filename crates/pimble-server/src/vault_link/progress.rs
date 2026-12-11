@@ -150,11 +150,10 @@ pub(super) struct Progress {
     /// Each document's head as the remote last listed it (the reconcile, or
     /// the last [`recheck`]).
     pub(super) listed_heads: HashMap<String, u64>,
-    /// The format the remote writes, as its `serverInfo` said at this
-    /// connection: what it sends is in at most that format, and the store
-    /// rises to it before announcing it (docs/FORMAT_GATE_CONTRACT.md
-    /// section 3).
-    pub(super) remote_writes: u32,
+    /// What the remote reads and writes, as its `serverInfo` said at this
+    /// connection: nothing is sent it above what it reads, and what it sends
+    /// is never taken to be below what it writes (`crate::format_link`).
+    pub(super) remote: pimble_core::format::Formats,
 }
 
 
@@ -218,7 +217,7 @@ impl Progress {
             resent: HashMap::new(),
             caught_up: HashMap::new(),
             listed_heads: HashMap::new(),
-            remote_writes: pimble_core::format::UNANNOUNCED,
+            remote: pimble_core::format::Formats::UNANNOUNCED,
         }
     }
 

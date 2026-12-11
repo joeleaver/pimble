@@ -383,11 +383,26 @@ impl PimbleClient {
         client_id: &str,
         operation: EditOperation,
     ) -> Result<()> {
+        self.apply_edit_stated(store_id, node_id, client_id, operation, None).await
+    }
+
+    /// [`PimbleClient::apply_edit`] of an update relayed from a store of
+    /// `format` (`ApplyEditRequest::format`): the server's store rises to it
+    /// before announcing the update.
+    pub async fn apply_edit_stated(
+        &self,
+        store_id: StoreId,
+        node_id: NodeId,
+        client_id: &str,
+        operation: EditOperation,
+        format: Option<u32>,
+    ) -> Result<()> {
         let request = ApplyEditRequest {
             store_id,
             node_id,
             client_id: client_id.to_string(),
             operation,
+            format,
         };
 
         self.client.apply_edit(request).await.map_err(rpc_error)?;

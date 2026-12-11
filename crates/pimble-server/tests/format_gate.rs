@@ -9,6 +9,7 @@ mod isolated;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use isolated::TempServer;
@@ -393,4 +394,142 @@ async fn server_info_says_the_servers_formats() {
     assert_eq!(client.server_info().await.unwrap().formats(), NEXT);
     let (_server, client) = start_server(Formats::THIS_BUILD).await;
     assert_eq!(client.server_info().await.unwrap().formats(), Formats::THIS_BUILD);
+}
+
+/// A server from before the gate, as far as a link sees one: it says
+/// nothing of formats (no `serverInfo`), holds the store (at another path),
+/// answers every `syncNodes` with nothing, takes every subscription and
+/// records every `applyEdit`. The first edit is held until `go` says so,
+/// after telling `reached`: the moment a test raises the store mid-reconcile.
+struct PreGateRemote {
+    url: RemoteEndpoint,
+    edits: Arc<Mutex<Vec<pimble_rpc::ApplyEditRequest>>>,
+    reached: tokio::sync::mpsc::UnboundedReceiver<()>,
+    go: tokio::sync::watch::Sender<bool>,
+    _handle: jsonrpsee::server::ServerHandle,
+}
+
+struct PreGateState {
+    edits: Arc<Mutex<Vec<pimble_rpc::ApplyEditRequest>>>,
+    reached: tokio::sync::mpsc::UnboundedSender<()>,
+    go: tokio::sync::watch::Receiver<bool>,
+    store: serde_json::Value,
+}
+
+async fn pre_gate_remote(mut store: pimble_core::Store) -> PreGateRemote {
+    store.location = pimble_core::StoreLocation::Local { path: "/elsewhere/s.pimble".into() };
+    let edits = Arc::new(Mutex::new(Vec::new()));
+    let (reached_tx, reached) = tokio::sync::mpsc::unbounded_channel();
+    let (go, go_rx) = tokio::sync::watch::channel(false);
+    let state = PreGateState { edits: edits.clone(), reached: reached_tx, go: go_rx, store: serde_json::to_value(&store).unwrap() };
+    let mut module = jsonrpsee::RpcModule::new(state);
+    module.register_method("pimble_listStores", |_, state, _| serde_json::json!({ "stores": [state.store] })).unwrap();
+    module.register_method("pimble_syncNodes", |_, _, _| serde_json::json!({ "nodes": [], "unknown_ids": [] })).unwrap();
+    module
+        .register_async_method("pimble_applyEdit", |params, state, _| async move {
+            let request: pimble_rpc::ApplyEditRequest = params.one().expect("an applyEdit request");
+            let first = {
+                let mut edits = state.edits.lock().unwrap();
+                edits.push(request);
+                edits.len() == 1
+            };
+            if first {
+                let _ = state.reached.send(());
+                let mut go = state.go.clone();
+                let _ = go.wait_for(|go| *go).await;
+            }
+            serde_json::json!({})
+        })
+        .unwrap();
+    module
+        .register_subscription("pimble_subscribeStoreChanges", "pimble_storeChanged", "pimble_unsubscribeStoreChanges", |_, pending, _, _| async move {
+            let sink = pending.accept().await?;
+            sink.closed().await;
+            Ok(())
+        })
+        .unwrap();
+    let server = jsonrpsee::server::Server::builder().build("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let handle = server.start(module);
+    PreGateRemote { url: RemoteEndpoint { url: format!("http://{addr}").parse().unwrap(), auth: AuthMethod::None }, edits, reached, go, _handle: handle }
+}
+
+/// Whether an edit a remote was sent carries bytes holding `words`.
+fn carries_edit(request: &pimble_rpc::ApplyEditRequest, words: &[u8]) -> bool {
+    use base64::Engine;
+    let pimble_rpc::EditOperation::IncrementalChanges { changes } = &request.operation;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(changes).unwrap_or_default();
+    bytes.windows(words.len()).any(|window| window == words)
+}
+
+/// Section 4, the reconcile: a store that rises while a link's full
+/// reconcile is pushing to a remote from before the gate sends it nothing
+/// more. Every push is judged as it is sent, not once at connect.
+#[tokio::test]
+async fn a_reconcile_sends_nothing_more_once_the_store_rises_mid_way() {
+    let (server, client) = start_server(GATE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.pimble");
+    let (store_id, root) = client.create_store(&path, "S").await.unwrap();
+    let mut nodes = vec![root];
+    for title in ["One", "Two", "Three"] {
+        nodes.push(client.create_node(store_id, Some(root), "document", title).await.unwrap());
+    }
+    let store = client.list_stores().await.unwrap().into_iter().find(|store| store.id == store_id).unwrap();
+    let mut fake = pre_gate_remote(store).await;
+
+    client.set_store_sync(store_id, Some(fake.url.clone())).await.expect("linked to a remote from before the gate");
+    tokio::time::timeout(Duration::from_secs(10), fake.reached.recv()).await.expect("the reconcile pushes").unwrap();
+    // The first push is in flight, judged while the store was at 1; every
+    // document is now rewritten by a newer writer.
+    let newer = newer_client(&server).await;
+    for node in &nodes {
+        retitle(&newer, store_id, *node, WRITTEN_IN_TWO).await;
+    }
+    assert_eq!(manifest(&path).format, 2);
+    fake.go.send(true).unwrap();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || async {
+            matches!(state_of(&client, store_id).await, SyncState::UpdateRequired { by: UpdateBy::Remote })
+        })
+        .await,
+        "the link says the remote must be updated, not {:?}",
+        state_of(&client, store_id).await
+    );
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let edits = fake.edits.lock().unwrap();
+    assert!(edits.iter().all(|edit| !carries_edit(edit, WRITTEN_IN_TWO.as_bytes())), "the remote was sent bytes of format 2");
+    assert_eq!(edits.len(), 1, "nothing was sent after the store rose");
+}
+
+/// Section 3, through a chain: bytes a link receives are of the format its
+/// remote's store holds, not of what the remote's build writes. A server
+/// relaying a newer writer's edit from its own remote rises before
+/// announcing it, so its old subscriber is ended and never sent it.
+#[tokio::test]
+async fn a_newer_edit_relayed_down_a_chain_raises_every_store_it_reaches() {
+    let (far_server, far) = start_server(GATE).await;
+    let far_dir = tempfile::tempdir().unwrap();
+    let (store_id, root) = far.create_store(far_dir.path().join("h.pimble"), "H").await.unwrap();
+    let node = far.create_node(store_id, Some(root), "document", "Written in 1").await.unwrap();
+
+    let (near_server, near) = start_server(GATE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pimble");
+    near.add_remote_store(remote(&far_server), store_id, Some(path.clone())).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || async { matches!(state_of(&near, store_id).await, SyncState::Synced { .. }) }).await);
+    assert!(wait_until(Duration::from_secs(5), || async { near.get_node(store_id, node).await.is_ok() }).await);
+    let old = old_client(&near_server).await;
+    let mut old_sub = old.subscribe_store_changes(store_id).await.expect("an old client subscribes to the replica at format 1");
+
+    retitle(&newer_client(&far_server).await, store_id, node, WRITTEN_IN_TWO).await;
+    let (received, ended) = drain(&mut old_sub, Duration::from_secs(3)).await;
+    assert!(received.iter().all(|n| !carries(n, WRITTEN_IN_TWO.as_bytes())), "the old subscriber was sent the newer edit");
+    assert!(ended, "the old subscription is ended");
+    assert!(wait_for_format(&path, 2).await, "the replica rose to the format of what it received");
+    assert_eq!(title_of(&near, store_id, node).await, WRITTEN_IN_TWO, "and holds the edit");
+    let refused = old.list_entries(store_id, root).await.expect_err("the old client is refused the replica");
+    assert!(refused.is_update_required(), "{refused:?}");
+    assert!(matches!(state_of(&near, store_id).await, SyncState::Synced { .. }), "the link between the two readers goes on");
 }
