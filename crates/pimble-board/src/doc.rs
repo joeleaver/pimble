@@ -252,7 +252,9 @@ pub struct Board {
 
 impl Board {
     /// The board at `root[path[0]][path[1]]...` of `doc`. Intermediate maps
-    /// are made by [`BoardTxn::create`].
+    /// are made by [`BoardTxn::create`]. `root` must be a root-level map of
+    /// `doc` (as `NodeDoc::data_root` is): [`Board::watch`] observes it
+    /// with a `pimble_crdt::RootWatch`, which panics on a nested map.
     pub fn new(doc: Doc, root: MapRef, path: &[&str]) -> Self {
         assert!(!path.is_empty(), "a board lives under a key");
         Self { doc, root, path: path.iter().map(|k| Arc::from(*k)).collect(), origin: None }

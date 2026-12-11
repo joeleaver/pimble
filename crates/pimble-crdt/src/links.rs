@@ -459,6 +459,19 @@ mod tests {
         assert_eq!(doc.anchor_at(Spot { textblock: 2, offset: 0 }), None, "no such textblock");
     }
 
+    /// An anchor at the end of a text sticks to the character before it:
+    /// text typed after it later leaves it where it was. yrs 0.28's `After`
+    /// index at the end names the text itself and would follow its end.
+    #[test]
+    fn an_anchor_at_the_end_of_a_text_stays_put_when_text_is_added_after_it() {
+        let mut doc = NodeDoc::from_blocks(&[Block::plain("the end")]).unwrap();
+        let spot = Spot { textblock: 0, offset: 7 };
+        let anchor = doc.anchor_at(spot).unwrap();
+        assert_eq!(anchor.quote, "");
+        doc.replace_plain_text("the end, and more").unwrap();
+        assert_eq!(doc.resolve_anchor(&anchor), Some(Resolved::Sticky(spot)));
+    }
+
     #[test]
     fn a_list_items_paragraph_is_a_textblock_in_document_order() {
         let doc = NodeDoc::from_blocks(&[
