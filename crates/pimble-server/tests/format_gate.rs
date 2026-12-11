@@ -397,7 +397,8 @@ async fn server_info_says_the_servers_formats() {
 }
 
 /// A server from before the gate, as far as a link sees one: it says
-/// nothing of formats (no `serverInfo`), holds the store (at another path),
+/// nothing of formats (no `serverInfo`, which a link reads as 1/1: the test
+/// depends on that), holds the store (at another path),
 /// answers every `syncNodes` with nothing, takes every subscription and
 /// records every `applyEdit`. The first edit is held until `go` says so,
 /// after telling `reached`: the moment a test raises the store mid-reconcile.

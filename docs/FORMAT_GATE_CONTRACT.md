@@ -343,7 +343,15 @@ devices, never store content.
   are judged at the start of the call and carry no stated format: a store that rises
   between that judgement and the read can answer one old app's call with bytes of the
   new format, after which its next call is refused and its subscription ended. Only apps
-  read those answers; links use `syncNodes` and `vaultFetch`, judged after the read. A
+  read those answers; links use `syncNodes` and `vaultFetch`, judged after the read. It
+  can happen only where a server's own `writes` is below its store's format: in the
+  shipping release (reads 2, writes 2) every store's gate format is at least 2, so an old
+  app is refused at the start of every call. A future build that reads ahead of what it
+  writes must close it (state the format on those answers too).
+  `NodeContentChangedNotification` carries no format: only apps consume it, and their
+  subscription is ended when the store rises past them. A receiver takes a stated format
+  as given; one above its own `reads` cannot arrive while senders gate on what each side
+  announced, so it is not refused again on receipt. A
   vault blob is taken to be of the format the hosted store held when it was sent, an
   upper bound (the hosted server does not keep each append's own format).
 
