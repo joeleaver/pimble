@@ -79,6 +79,7 @@ mod vault;
 mod who_can_open;
 
 pub(crate) use entries::announced_entry;
+pub(crate) use format_gate::Writer;
 pub(crate) use indexer::index_events_for;
 pub(crate) use reach::{plain_scope, scope_set_of};
 pub(crate) use repair::{Placement, Repair};

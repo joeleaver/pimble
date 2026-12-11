@@ -200,6 +200,7 @@ pub(super) async fn connect_and_sync(
     // and a remote that refuses this side ends the link
     // (docs/FORMAT_GATE_CONTRACT.md section 4, `crate::format_link`).
     let remote_formats = crate::format_link::check_remote(handler, &client, store_id).await?;
+    progress.remote_writes = remote_formats.writes;
     let subscribed = if progress.reports_enabled { client.subscribe_store_changes_with_reports(store_id).await } else { client.subscribe_store_changes(store_id).await };
     let mut remote_sub = subscribed.map_err(|e| crate::format_link::refused(e, format_args!("subscribe to {} storeChanged failed", endpoint)))?;
 

@@ -173,7 +173,7 @@ use uuid::Uuid;
 
 use pimble_store::sync_state;
 
-use crate::handler::{LocalChange, Placement, Repair, RpcHandler};
+use crate::handler::{LocalChange, Placement, Repair, RpcHandler, Writer};
 use crate::share::{ShareCommand, Upkeep};
 
 /// How long a store shared from this computer waits, once its link has

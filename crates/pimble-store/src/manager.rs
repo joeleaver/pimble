@@ -265,7 +265,7 @@ impl StoreManager {
 
         let id = match kind {
             StoreKind::Plain => {
-                let store = LocalStore::create_on(&self.disk, &self.runtime, path, name, store_id, self.state_root.as_deref()).await?;
+                let store = LocalStore::create_on(&self.disk, &self.runtime, path, name, store_id, self.state_root.as_deref(), self.formats.writes).await?;
                 let id = store.id;
                 self.insert_local(id, store);
                 id

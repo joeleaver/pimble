@@ -1,6 +1,7 @@
 //! The format gate on a link's side (docs/FORMAT_GATE_CONTRACT.md section
 //! 4): a sync, vault or relay link reads what its remote reads before it
-//! reconciles, sends nothing to a remote that cannot read the store, and
+//! reconciles, sends nothing to a remote that cannot read what it would
+//! send (the store's gate format, `StoreManager::gate_format`), and
 //! stops, rather than retrying, when the remote refuses this side
 //! (`-32012`). Either way nothing is written, merged or dropped on either
 //! side, and the link's state says whose Pimble must be updated.
@@ -40,15 +41,21 @@ pub(crate) async fn remote_formats(client: &PimbleClient) -> anyhow::Result<Form
     }
 }
 
-/// Whether `remote` can read store `store_id` as it is here: an error
-/// carrying [`UpdateRequired`] (`Remote`) when the store's format is above
-/// what the remote reads.
+/// Whether `remote` can read what this link would send it of store
+/// `store_id`: an error carrying [`UpdateRequired`] (`Remote`) when the
+/// store's gate format is above what the remote reads. Everything a link
+/// sends is either encoded by this build (a diff, a state, a blob it
+/// encrypts: this build's `writes`) or an update relayed as it came (at
+/// most the store's format), so a remote that reads less than this build
+/// writes is sent nothing, whatever the store's own format
+/// (`StoreManager::gate_format`). Receiving from an older remote is never
+/// judged here: what it sends is of a format this build reads.
 pub(crate) async fn require_remote_reads(handler: &RpcHandler, store_id: StoreId, remote: Formats) -> anyhow::Result<()> {
-    let format = handler.store_format(store_id).await.unwrap_or(pimble_core::format::UNANNOUNCED);
+    let format = handler.gate_format(store_id).await.unwrap_or(handler.formats().writes);
     if remote.can_read(format) {
         return Ok(());
     }
-    tracing::warn!("Link for store {}: the remote reads format {} and the store is at {}; sending nothing", store_id, remote.reads, format);
+    tracing::warn!("Link for store {}: the remote reads format {} and what this side sends is in {}; sending nothing", store_id, remote.reads, format);
     Err(UpdateRequired(UpdateBy::Remote).into())
 }
 

@@ -245,7 +245,7 @@ pub(super) async fn pull_doc(handler: &RpcHandler, client: &PimbleClient, store_
         if let Some(seq) = unit.mark().and_then(|mark| mark.snapshot()) {
             progress.note_snapshot(doc_id, seq);
         }
-        match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, link_id, Repair::Later).await? {
+        match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, Writer { client_id: Some(link_id), format: progress.remote_writes }, Repair::Later).await? {
             Applying::Applied(update) => {
                 progress.advance(doc_id, &update);
                 if let Some(mark) = unit.mark() {
@@ -354,7 +354,7 @@ pub(super) async fn apply_unit_locally(
     store_id: StoreId,
     doc_id: &VaultDocId,
     unit: &Unit<'_>,
-    link_id: &str,
+    from: Writer<'_>,
     repair: Repair,
 ) -> anyhow::Result<Applying> {
     let VaultDocId::Node(node_id) = doc_id else {
@@ -375,7 +375,7 @@ pub(super) async fn apply_unit_locally(
         }
     };
 
-    if let Err(e) = handler.apply_node_update_from(store_id, *node_id, &plaintext, Some(link_id), repair, Placement::Relayed).await {
+    if let Err(e) = handler.apply_node_update_from(store_id, *node_id, &plaintext, from, repair, Placement::Relayed).await {
         // One document's update that will not merge holds back that
         // document, never the link.
         warn!("Vault link for store {} doc {:?}: the update would not apply: {}", store_id, doc_id, e.message());

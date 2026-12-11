@@ -12,7 +12,7 @@ use pimble_store::{Peeked, StoreError, StoreManager};
 use tracing::{debug, warn};
 
 use super::{apply_update_locally, Channels};
-use crate::handler::{Repair, RpcHandler};
+use crate::handler::{Repair, RpcHandler, Writer};
 
 /// A full reconcile over documents (decision 5): every held document's
 /// state vector goes to the remote in one `syncNodes` (batched by the
@@ -51,7 +51,7 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
     for chunk in answers.chunks(MAX_SYNC_NODE_CONTENTS) {
         for (node_id, diff, remote_sv) in chunk {
             answered.insert(*node_id);
-            apply_update_locally(handler, store_id, *node_id, link_id, diff, Repair::Later).await?;
+            apply_update_locally(handler, store_id, *node_id, Writer { client_id: Some(link_id), format: channels.remote_formats.writes }, diff, Repair::Later).await?;
             push_node_diff(handler, client, store_id, *node_id, link_id, remote_sv, diff).await?;
         }
         channels.drain(handler, client, store_id, link_id).await?;
@@ -67,7 +67,7 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
             .await
             .map_err(|e| anyhow::anyhow!("remote syncNodes for unknown documents failed: {}", e))?;
         for (node_id, diff, _) in fetched {
-            apply_update_locally(handler, store_id, node_id, link_id, &diff, Repair::Later).await?;
+            apply_update_locally(handler, store_id, node_id, Writer { client_id: Some(link_id), format: channels.remote_formats.writes }, &diff, Repair::Later).await?;
         }
         channels.drain(handler, client, store_id, link_id).await?;
     }
@@ -100,7 +100,7 @@ pub(super) async fn full_reconcile(handler: &RpcHandler, client: &PimbleClient, 
 
 /// Reconcile one document with the remote (decision 5), the fallback for a
 /// notification about it that carried no bytes.
-pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, store_id: StoreId, node_id: NodeId, link_id: &str) -> anyhow::Result<()> {
+pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, store_id: StoreId, node_id: NodeId, link_id: &str, remote_writes: u32) -> anyhow::Result<()> {
     let manager = handler.store_manager_handle();
 
     let local_sv = {
@@ -114,7 +114,7 @@ pub(super) async fn reconcile_node(handler: &RpcHandler, client: &PimbleClient, 
         .await
         .map_err(|e| anyhow::anyhow!("remote syncNodes for node {} failed: {}", node_id, e))?;
 
-    apply_update_locally(handler, store_id, node_id, link_id, &diff, Repair::Debounced).await?;
+    apply_update_locally(handler, store_id, node_id, Writer { client_id: Some(link_id), format: remote_writes }, &diff, Repair::Debounced).await?;
 
     push_node_diff(handler, client, store_id, node_id, link_id, &remote_sv, &diff).await
 }

@@ -1,8 +1,9 @@
 //! The format gate (docs/FORMAT_GATE_CONTRACT.md sections 2-4) between real
 //! servers over real WebSockets: a server running a build that writes
-//! format 2 stands in for the next release, one that reads and writes 1 for
-//! a release before the gate, and a client that announces nothing for an
-//! app from before it.
+//! format 2 stands in for the next release, one that reads 2 and writes 1
+//! for a build of the gate before the move, one that reads and writes 1 for
+//! a release from before the gate, and a client that announces nothing for
+//! an app from before it.
 
 mod isolated;
 
@@ -12,14 +13,19 @@ use std::time::Duration;
 
 use isolated::TempServer;
 use pimble_client::PimbleClient;
-use pimble_core::format::Formats;
-use pimble_core::{AuthMethod, RemoteEndpoint, StoreId, StoreManifest, SyncState, UpdateBy};
+use pimble_core::format::{Formats, PeerFormat};
+use pimble_core::{AuthMethod, NodeId, RemoteEndpoint, StoreId, StoreManifest, SyncState, UpdateBy};
+use pimble_rpc::StoreChangedNotification;
 use pimble_server::ServerConfig;
 
 /// A build that reads and writes format 2: the release after the gate's.
 const NEXT: Formats = Formats { reads: 2, writes: 2 };
+/// A build that reads format 2 and writes 1: the gate before the move.
+const GATE: Formats = Formats { reads: 2, writes: 1 };
 /// A build that reads and writes format 1: a release from before the gate.
 const OLD: Formats = Formats { reads: 1, writes: 1 };
+
+const WRITTEN_IN_TWO: &str = "Written in 2";
 
 async fn wait_until<F, Fut>(timeout: Duration, mut cond: F) -> bool
 where
@@ -52,6 +58,18 @@ async fn old_client(server: &TempServer) -> PimbleClient {
     PimbleClient::connect_announcing(format!("http://{}", server.addr()), &AuthMethod::None, None).await.expect("an old client connects")
 }
 
+/// A client of the release after the gate: it writes format 2.
+async fn newer_client(server: &TempServer) -> PimbleClient {
+    let writes_two = PeerFormat { formats: NEXT, app: Some("0.39.0".into()) };
+    PimbleClient::connect_announcing(format!("http://{}", server.addr()), &AuthMethod::None, Some(&writes_two)).await.expect("a newer client connects")
+}
+
+/// `client`'s own edit of `node`'s title, sent as an `applyEdit` in the
+/// format its connection announced.
+async fn retitle(client: &PimbleClient, store_id: StoreId, node: NodeId, title: &str) {
+    client.edit_node(store_id, node, "test", |doc, now| doc.set_title(title, now)).await.expect("the edit applies");
+}
+
 fn manifest(path: &Path) -> StoreManifest {
     serde_json::from_str(&std::fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap()
 }
@@ -79,22 +97,54 @@ async fn state_of(client: &PimbleClient, store_id: StoreId) -> SyncState {
     client.get_store_sync(store_id).await.unwrap().1
 }
 
+async fn title_of(client: &PimbleClient, store_id: StoreId, node: NodeId) -> String {
+    client.get_node(store_id, node).await.unwrap().metadata.title
+}
+
+/// Whether a notification carries bytes holding `words` (a yrs update
+/// holds a string it sets as its UTF-8 bytes; a vault blob is opaque bytes).
+fn carries(notification: &StoreChangedNotification, words: &[u8]) -> bool {
+    use base64::Engine;
+    let Some(update) = &notification.update else { return false };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(update)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(update))
+        .unwrap_or_default();
+    bytes.windows(words.len()).any(|window| window == words)
+}
+
+/// Everything a subscription says for `within`, and whether it ended in
+/// that time (an error closing it, or its end).
+async fn drain(subscription: &mut jsonrpsee::core::client::Subscription<StoreChangedNotification>, within: Duration) -> (Vec<StoreChangedNotification>, bool) {
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        match tokio::time::timeout_at(deadline, subscription.next()).await {
+            Ok(Some(Ok(notification))) => received.push(notification),
+            Ok(Some(Err(_))) | Ok(None) => return (received, true),
+            Err(_) => return (received, false),
+        }
+    }
+}
+
 /// Section 4: a store is refused to a connection that reads less than its
-/// format, and only once it holds that format. Nothing is written by the
-/// refusal; a connection that reads it is let through.
+/// format, and only once it holds that format: a newer writer's edit raises
+/// it at once. Nothing is written by the refusal; a connection that reads it
+/// is let through.
 #[tokio::test]
 async fn an_old_client_is_refused_once_the_store_holds_a_newer_format() {
-    let (server, client) = start_server(NEXT).await;
+    let (server, client) = start_server(GATE).await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.pimble");
     let (store_id, root) = client.create_store(&path, "S").await.unwrap();
+    let node = client.create_node(store_id, Some(root), "document", "Written in 1").await.unwrap();
     let old = old_client(&server).await;
 
-    assert_eq!(manifest(&path).format, 1, "a new store holds format 1 until a document is written in 2");
+    assert_eq!(manifest(&path).format, 1, "a build that writes 1 keeps the store at 1");
     old.list_entries(store_id, root).await.expect("an old client works on a store of format 1");
 
-    client.create_node(store_id, Some(root), "document", "Written in 2").await.unwrap();
-    assert!(wait_for_format(&path, 2).await, "the first document written raises the store to 2");
+    retitle(&newer_client(&server).await, store_id, node, WRITTEN_IN_TWO).await;
+    assert_eq!(manifest(&path).format, 2, "the merge of a newer writer's edit raises the store before it is answered");
     assert_eq!(manifest(&path).version, StoreManifest::GATED_VERSION);
     // Every write settled (the flush debounce), so anything on disk that
     // changes after this is the refusal's doing.
@@ -111,35 +161,108 @@ async fn an_old_client_is_refused_once_the_store_holds_a_newer_format() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(store_files(&path), before, "a refusal writes nothing");
 
-    let entries = client.list_entries(store_id, root).await.expect("this build reads format 2");
-    assert_eq!(entries.entries.len(), 1, "only the node this build wrote is there");
+    assert_eq!(title_of(&client, store_id, node).await, WRITTEN_IN_TWO, "this build reads format 2");
+    assert_eq!(client.list_entries(store_id, root).await.unwrap().entries.len(), 1, "only the node written before is there");
 }
 
-/// Section 4, the link's side: a store risen above what its remote reads
-/// is not reconciled or sent to it, and the link says the remote must be
-/// updated.
+/// Sections 3 and 4: a build that writes 2 encodes every byte it sends in
+/// 2, so an old client is refused even a store of format 1; the store,
+/// only read by it, stays at 1. A store it creates is of format 2 from its
+/// first document.
 #[tokio::test]
-async fn a_link_sends_nothing_to_a_remote_that_cannot_read_the_store() {
+async fn a_server_writing_a_newer_format_refuses_an_old_client_on_any_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.pimble");
+    let (_gate_server, gate) = start_server(GATE).await;
+    let (store_id, root) = gate.create_store(&path, "S").await.unwrap();
+    gate.close_store(store_id).await.unwrap();
+
+    let (server, client) = start_server(NEXT).await;
+    client.open_store(&path).await.expect("a newer build opens a store of format 1");
+    client.list_entries(store_id, root).await.unwrap();
+    let old = old_client(&server).await;
+    let refused = old.list_entries(store_id, root).await.expect_err("an old client would be sent bytes of format 2");
+    assert!(refused.is_update_required(), "{refused:?}");
+    assert!(old.subscribe_store_changes(store_id).await.is_err(), "and is not subscribed");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(manifest(&path).format, 1, "a store only read by a newer build stays at format 1");
+
+    let new_path = dir.path().join("new.pimble");
+    client.create_store(&new_path, "New").await.unwrap();
+    assert_eq!((manifest(&new_path).format, manifest(&new_path).version), (2, StoreManifest::GATED_VERSION), "its root is a document written in 2");
+}
+
+/// Section 1: a subscription opened while the store was of format 1 is
+/// ended, before it is sent anything, once a newer writer's edit raises the
+/// store; a subscriber that reads it keeps receiving.
+#[tokio::test]
+async fn an_old_subscriber_is_sent_nothing_a_newer_writer_wrote() {
+    let (server, client) = start_server(GATE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store_id, root) = client.create_store(dir.path().join("s.pimble"), "S").await.unwrap();
+    let node = client.create_node(store_id, Some(root), "document", "Written in 1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let old = old_client(&server).await;
+    let mut old_sub = old.subscribe_store_changes(store_id).await.expect("an old client subscribes to a store of format 1");
+    let mut new_sub = client.subscribe_store_changes(store_id).await.unwrap();
+
+    retitle(&newer_client(&server).await, store_id, node, WRITTEN_IN_TWO).await;
+
+    let (received, ended) = drain(&mut old_sub, Duration::from_secs(3)).await;
+    assert!(received.iter().all(|n| !carries(n, WRITTEN_IN_TWO.as_bytes())), "the old subscriber was sent the newer edit");
+    assert!(ended, "the old subscription is ended");
+    let (received, _) = drain(&mut new_sub, Duration::from_secs(2)).await;
+    assert!(received.iter().any(|n| carries(n, WRITTEN_IN_TWO.as_bytes())), "a subscriber that reads it receives the edit");
+}
+
+/// Sections 3 and 4 on a hosted vault store: an old subscriber is ended
+/// before a newer writer's append reaches it; a snapshot raises the store
+/// as an append does.
+#[tokio::test]
+async fn an_old_subscriber_of_a_vault_store_is_sent_no_newer_append() {
+    use base64::Engine;
+    let (server, client) = start_server(NEXT).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v.pimble");
+    let (store_id, _) = client.create_store_with(&path, "V", pimble_core::StoreKind::Vault, None).await.unwrap();
+    let blob = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+
+    let old = old_client(&server).await;
+    old.vault_append(store_id, pimble_rpc::VaultDocId::Tree, blob(b"from the old app")).await.expect("an old writer appends");
+    let mut old_sub = old.subscribe_store_changes(store_id).await.expect("an old client subscribes to a vault store of format 1");
+    let newer = newer_client(&server).await;
+    let mut new_sub = newer.subscribe_store_changes(store_id).await.unwrap();
+
+    newer.vault_append(store_id, pimble_rpc::VaultDocId::Tree, blob(WRITTEN_IN_TWO.as_bytes())).await.unwrap();
+    let (received, ended) = drain(&mut old_sub, Duration::from_secs(3)).await;
+    assert!(received.iter().all(|n| !carries(n, WRITTEN_IN_TWO.as_bytes())), "the old subscriber was sent the newer append");
+    assert!(ended, "the old subscription is ended");
+    let (received, _) = drain(&mut new_sub, Duration::from_secs(2)).await;
+    assert!(received.iter().any(|n| carries(n, WRITTEN_IN_TWO.as_bytes())), "a subscriber that reads it receives the append");
+
+    let snapshot_path = dir.path().join("w.pimble");
+    let (snapshot_store, _) = client.create_store_with(&snapshot_path, "W", pimble_core::StoreKind::Vault, None).await.unwrap();
+    let seq = old.vault_append(snapshot_store, pimble_rpc::VaultDocId::Tree, blob(b"one")).await.unwrap();
+    assert_eq!(manifest(&snapshot_path).format, 1);
+    newer.vault_snapshot(snapshot_store, pimble_rpc::VaultDocId::Tree, seq, blob(b"whole")).await.unwrap();
+    assert_eq!(manifest(&snapshot_path).format, 2, "a snapshot is in its writer's format too");
+}
+
+/// Section 4, the link's side: a link sends nothing to a remote that reads
+/// less than this build writes, whatever the store's format, and says the
+/// remote must be updated.
+#[tokio::test]
+async fn a_link_sends_nothing_to_a_remote_that_reads_less_than_this_build_writes() {
     let (old_server, old_side) = start_server(OLD).await;
     let old_dir = tempfile::tempdir().unwrap();
     let (store_id, root) = old_side.create_store(old_dir.path().join("b.pimble"), "B").await.unwrap();
     old_side.create_node(store_id, Some(root), "document", "From the old side").await.unwrap();
+    let held_before: Vec<NodeId> = old_side.list_entries(store_id, root).await.unwrap().entries.iter().map(|entry| entry.id).collect();
 
     let (_server, client) = start_server(NEXT).await;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.pimble");
-    client.add_remote_store(remote(&old_server), store_id, Some(path.clone())).await.expect("a newer server replicates an older one's store");
-    assert!(
-        wait_until(Duration::from_secs(5), || async { matches!(state_of(&client, store_id).await, SyncState::Synced { .. }) }).await,
-        "synced while the store is at format 1"
-    );
-
-    // Written here in format 2, with the link stopped so nothing races it.
-    client.set_store_sync(store_id, None).await.unwrap();
-    let newer = client.create_node(store_id, Some(root), "document", "Written in 2").await.unwrap();
-    assert!(wait_for_format(&path, 2).await);
-
-    client.set_store_sync(store_id, Some(remote(&old_server))).await.unwrap();
+    client.add_remote_store(remote(&old_server), store_id, Some(dir.path().join("a.pimble"))).await.unwrap();
     assert!(
         wait_until(Duration::from_secs(5), || async {
             matches!(state_of(&client, store_id).await, SyncState::UpdateRequired { by: UpdateBy::Remote })
@@ -149,29 +272,78 @@ async fn a_link_sends_nothing_to_a_remote_that_cannot_read_the_store() {
         state_of(&client, store_id).await
     );
     tokio::time::sleep(Duration::from_millis(1000)).await;
-    let held = old_side.list_entries(store_id, root).await.unwrap();
-    assert!(held.entries.iter().all(|entry| entry.id != newer), "nothing of format 2 reached the older server");
+    let held: Vec<NodeId> = old_side.list_entries(store_id, root).await.unwrap().entries.iter().map(|entry| entry.id).collect();
+    assert_eq!(held, held_before, "nothing reached the older server");
     assert!(matches!(state_of(&client, store_id).await, SyncState::UpdateRequired { by: UpdateBy::Remote }), "and it stays stopped");
 }
 
+/// Section 4, live: a link that is running when a newer writer's edit
+/// raises the store stops before forwarding it.
+#[tokio::test]
+async fn a_running_link_stops_before_sending_a_newer_writers_edit() {
+    let (old_server, old_side) = start_server(OLD).await;
+    let old_dir = tempfile::tempdir().unwrap();
+    let (store_id, root) = old_side.create_store(old_dir.path().join("b.pimble"), "B").await.unwrap();
+
+    let (server, client) = start_server(GATE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.pimble");
+    client.add_remote_store(remote(&old_server), store_id, Some(path.clone())).await.expect("a gate build replicates an older one's store");
+    assert!(
+        wait_until(Duration::from_secs(5), || async { matches!(state_of(&client, store_id).await, SyncState::Synced { .. }) }).await,
+        "synced while the store is at format 1"
+    );
+    let node = client.create_node(store_id, Some(root), "document", "Written in 1").await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || async { old_side.get_node(store_id, node).await.is_ok() }).await,
+        "what this build writes in 1 reaches the older server"
+    );
+
+    // The link stays on while a newer writer's edit lands here.
+    retitle(&newer_client(&server).await, store_id, node, WRITTEN_IN_TWO).await;
+    assert!(wait_for_format(&path, 2).await);
+    assert!(
+        wait_until(Duration::from_secs(5), || async {
+            matches!(state_of(&client, store_id).await, SyncState::UpdateRequired { by: UpdateBy::Remote })
+        })
+        .await,
+        "the link says the remote must be updated, not {:?}",
+        state_of(&client, store_id).await
+    );
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(title_of(&old_side, store_id, node).await, "Written in 1", "nothing of format 2 reached the older server");
+}
+
 /// Section 4: a link the remote refuses with -32012 stops, saying this
-/// side must be updated, and does not try again on its own.
+/// side must be updated, and does not try again on its own. Its
+/// subscription was ended before the newer edit reached it.
 #[tokio::test]
 async fn a_link_the_remote_refuses_stops_until_started_again() {
-    let (newer_server, newer_side) = start_server(NEXT).await;
+    let (newer_server, newer_side) = start_server(GATE).await;
     let newer_dir = tempfile::tempdir().unwrap();
     let newer_path = newer_dir.path().join("b.pimble");
     let (store_id, root) = newer_side.create_store(&newer_path, "B").await.unwrap();
+    let node = newer_side.create_node(store_id, Some(root), "document", "Written in 1").await.unwrap();
 
     let (_server, old_side) = start_server(OLD).await;
     let dir = tempfile::tempdir().unwrap();
     old_side.add_remote_store(remote(&newer_server), store_id, Some(dir.path().join("a.pimble"))).await.expect("replicated at format 1");
     assert!(wait_until(Duration::from_secs(5), || async { matches!(state_of(&old_side, store_id).await, SyncState::Synced { .. }) }).await);
+    assert!(wait_until(Duration::from_secs(5), || async { old_side.get_node(store_id, node).await.is_ok() }).await);
 
-    newer_side.create_node(store_id, Some(root), "document", "Written in 2").await.unwrap();
+    retitle(&newer_client(&newer_server).await, store_id, node, WRITTEN_IN_TWO).await;
     assert!(wait_for_format(&newer_path, 2).await);
+    assert!(
+        wait_until(Duration::from_secs(5), || async {
+            matches!(state_of(&old_side, store_id).await, SyncState::UpdateRequired { by: UpdateBy::This })
+        })
+        .await,
+        "the link says this side must be updated, not {:?}",
+        state_of(&old_side, store_id).await
+    );
+    assert_eq!(title_of(&old_side, store_id, node).await, "Written in 1", "the older side never received the newer edit");
 
-    // Connecting again is where the refusal is met.
+    // Started again, it is refused again; nothing goes either way.
     old_side.set_store_sync(store_id, None).await.unwrap();
     let from_old = old_side.create_node(store_id, Some(root), "document", "Made on the old side").await.unwrap();
     old_side.set_store_sync(store_id, Some(remote(&newer_server))).await.unwrap();
@@ -188,6 +360,7 @@ async fn a_link_the_remote_refuses_stops_until_started_again() {
     assert!(matches!(state_of(&old_side, store_id).await, SyncState::UpdateRequired { by: UpdateBy::This }), "no retry");
     let held = newer_side.list_entries(store_id, root).await.unwrap();
     assert!(held.entries.iter().all(|entry| entry.id != from_old), "nothing was sent from the refused side");
+    assert_eq!(title_of(&old_side, store_id, node).await, "Written in 1", "and nothing reached it");
 }
 
 /// Section 3: what a connection appends to a hosted vault store is in its
@@ -204,9 +377,7 @@ async fn a_vault_append_raises_the_hosted_store_to_the_writers_format() {
     old.vault_append(store_id, pimble_rpc::VaultDocId::Tree, blob()).await.expect("an old writer appends");
     assert_eq!(manifest(&path).format, 1, "in format 1");
 
-    // This build writes 1 today; a writer of 2 is a client announcing it.
-    let writes_two = pimble_core::format::PeerFormat { formats: NEXT, app: Some("0.39.0".into()) };
-    let newer = PimbleClient::connect_announcing(format!("http://{}", server.addr()), &AuthMethod::None, Some(&writes_two)).await.unwrap();
+    let newer = newer_client(&server).await;
     newer.vault_append(store_id, pimble_rpc::VaultDocId::Tree, blob()).await.expect("a newer writer appends");
     assert_eq!((manifest(&path).format, manifest(&path).version), (2, StoreManifest::GATED_VERSION), "the hosted manifest rose");
 

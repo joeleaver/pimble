@@ -168,10 +168,7 @@ impl RpcHandler {
         // it before the entry is stored (docs/FORMAT_GATE_CONTRACT.md
         // section 3).
         if lands {
-            let writes = self.peer_writes(ext);
-            if writes >= pimble_core::format::FIRST_GATED_FORMAT {
-                manager.vault_raise_format(request.store_id, writes).await.map_err(to_rpc_error)?;
-            }
+            manager.raise_format(request.store_id, self.peer_writes(ext)).await.map_err(to_rpc_error)?;
         }
         let doc = request.doc_id.as_str();
         // Each entry that landed, with the part it is.
@@ -341,15 +338,19 @@ impl RpcHandler {
 
         let mut manager = self.store_manager.write().await;
         self.require_vault_doc_in_scope(&manager, &principal, request.store_id, &request.doc_id, Access::Write)?;
+        if request.part.as_ref().is_some_and(|part| !part.is_valid()) {
+            return Err(invalid_params("A part's index must be below its count, and the count at least 1 and at most 4096."));
+        }
+        // A snapshot is the writer's encoding of the whole document, in its
+        // format: the store rises to it before it is stored, as with an
+        // append (docs/FORMAT_GATE_CONTRACT.md section 3).
+        manager.raise_format(request.store_id, self.peer_writes(ext)).await.map_err(to_rpc_error)?;
         match request.part {
             None => manager
                 .vault_snapshot(request.store_id, &request.doc_id.as_str(), request.upto_seq, blob)
                 .await
                 .map_err(to_rpc_error)?,
             Some(part) => {
-                if !part.is_valid() {
-                    return Err(invalid_params("A part's index must be below its count, and the count at least 1 and at most 4096."));
-                }
                 let part = pimble_store::PartMeta { index: part.index, count: part.count, group: part.group };
                 manager
                     .vault_snapshot_part(request.store_id, &request.doc_id.as_str(), request.upto_seq, part, blob)

@@ -78,7 +78,7 @@ pub(super) async fn handle_remote_notification(
         Some((mark, parts)) => (*mark, Unit::Parts { mark: *mark, parts: parts.iter().map(|(p, b)| (*p, b.as_str())).collect() }),
         None => (protocol::Mark::One(*seq), Unit::Whole { mark: protocol::Mark::One(*seq), blob: blob.as_str() }),
     };
-    match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, link_id, Repair::Debounced).await? {
+    match apply_unit_locally(handler, &mut progress.keyring, store_id, doc_id, &unit, Writer { client_id: Some(link_id), format: progress.remote_writes }, Repair::Debounced).await? {
         Applying::Applied(update) => {
             progress.advance(doc_id, &update);
             mark.apply(progress.cursor(doc_id));

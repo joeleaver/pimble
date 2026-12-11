@@ -37,7 +37,7 @@ use pimble_host::{Runtime, Task};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::handler::{LocalChange, Placement, Repair, RpcHandler};
+use crate::handler::{LocalChange, Placement, Repair, RpcHandler, Writer};
 
 mod account;
 mod reconcile;
@@ -385,7 +385,7 @@ async fn connect_and_sync(
             item = channels.remote_sub.next() => {
                 match item {
                     Some(Ok(notif)) => {
-                        handle_remote_notification(handler, store_id, link_id, notif, &channels.debouncer, &channels.reconcile_tx, Repair::Debounced).await?;
+                        handle_remote_notification(handler, store_id, Writer { client_id: Some(link_id), format: channels.remote_formats.writes }, notif, &channels.debouncer, &channels.reconcile_tx, Repair::Debounced).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     Some(Err(e)) => return Err(anyhow::anyhow!("remote notification decode error: {}", e)),
@@ -430,14 +430,14 @@ async fn connect_and_sync(
             // (`SyncLinkHandle::reconcile_again`).
             Some(node_id) = again_rx.recv() => {
                 crate::format_link::require_remote_reads(handler, store_id, channels.remote_formats).await?;
-                reconcile::reconcile_node(handler, &client, store_id, node_id, link_id).await?;
+                reconcile::reconcile_node(handler, &client, store_id, node_id, link_id, channels.remote_formats.writes).await?;
                 set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
             }
             trigger = reconcile_rx.recv() => {
                 match trigger {
                     Some(node_id) => {
                         crate::format_link::require_remote_reads(handler, store_id, channels.remote_formats).await?;
-                        reconcile::reconcile_node(handler, &client, store_id, node_id, link_id).await?;
+                        reconcile::reconcile_node(handler, &client, store_id, node_id, link_id, channels.remote_formats.writes).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     None => return Err(anyhow::anyhow!("internal reconcile channel closed")),
@@ -490,7 +490,7 @@ impl Channels {
             // is pending, which is the non-blocking read it has no method for.
             match handler.runtime().timeout(Duration::ZERO, self.remote_sub.next()).await {
                 Ok(Some(Ok(notif))) => {
-                    handle_remote_notification(handler, store_id, link_id, notif, &self.debouncer, &self.reconcile_tx, Repair::Later).await?;
+                    handle_remote_notification(handler, store_id, Writer { client_id: Some(link_id), format: self.remote_formats.writes }, notif, &self.debouncer, &self.reconcile_tx, Repair::Later).await?;
                 }
                 Ok(Some(Err(e))) => return Err(anyhow::anyhow!("remote notification decode error: {}", e)),
                 Ok(None) => return Err(anyhow::anyhow!("remote subscription closed")),
@@ -531,11 +531,13 @@ fn document_of(kind: &StoreChangeKind) -> Option<NodeId> {
 /// Apply one notification received from the remote's `storeChanged`
 /// subscription (decision 2, first bullet): its bytes are merged into the
 /// document it names. A document notification with no bytes (an older peer)
-/// reconciles that one document instead, after a debounce.
+/// reconciles that one document instead, after a debounce. `from` is this
+/// link (its id, which the remote's echo of this side's own changes
+/// carries) and the format its remote writes.
 async fn handle_remote_notification(
     handler: &RpcHandler,
     store_id: StoreId,
-    link_id: &str,
+    from: Writer<'_>,
     notif: StoreChangedNotification,
     debouncer: &Arc<ReconcileDebouncer>,
     reconcile_tx: &mpsc::UnboundedSender<NodeId>,
@@ -543,7 +545,7 @@ async fn handle_remote_notification(
 ) -> anyhow::Result<()> {
     // Skip our own echo: a change we forwarded to the remote comes back to
     // us via our own subscription to its broadcast.
-    if notif.source_client_id.as_deref() == Some(link_id) {
+    if notif.source_client_id.is_some() && notif.source_client_id.as_deref() == from.client_id {
         return Ok(());
     }
     let Some(node_id) = document_of(&notif.change_kind) else {
@@ -552,7 +554,7 @@ async fn handle_remote_notification(
     match &notif.update {
         Some(update_b64) => {
             let bytes = base64::engine::general_purpose::STANDARD.decode(update_b64)?;
-            apply_update_locally(handler, store_id, node_id, link_id, &bytes, repair).await?;
+            apply_update_locally(handler, store_id, node_id, from, &bytes, repair).await?;
             debug!("Sync link for store {} applied a remote update to node {}", store_id, node_id);
         }
         None => schedule_node_reconcile(debouncer, reconcile_tx, node_id),
@@ -618,8 +620,12 @@ async fn forward_local_change(
 /// and is skipped with a warning naming it: that document's trouble, never
 /// the link's (docs/DOCS_AT_REST_CONTRACT.md section 5). The remote sends it
 /// again at a later reconcile, once the file is back.
-pub(super) async fn apply_update_locally(handler: &RpcHandler, store_id: StoreId, node_id: NodeId, link_id: &str, update: &[u8], repair: Repair) -> anyhow::Result<()> {
-    match handler.apply_node_update_from(store_id, node_id, update, Some(link_id), repair, Placement::Relayed).await {
+///
+/// `from` is this link and its remote's `writes`: what the remote sends is
+/// in at most that format, and the store rises to it before announcing it
+/// (docs/FORMAT_GATE_CONTRACT.md section 3).
+pub(super) async fn apply_update_locally(handler: &RpcHandler, store_id: StoreId, node_id: NodeId, from: Writer<'_>, update: &[u8], repair: Repair) -> anyhow::Result<()> {
+    match handler.apply_node_update_from(store_id, node_id, update, from, repair, Placement::Relayed).await {
         Ok(_) => Ok(()),
         Err(e) if pimble_store::StoreError::is_unreadable_message(e.message()) => {
             warn!("Sync link for store {}: node {} not merged: {}", store_id, node_id, e.message());
