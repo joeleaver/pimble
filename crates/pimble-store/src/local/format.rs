@@ -48,7 +48,7 @@ mod tests {
     async fn writing_a_document_raises_the_format_first() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("s.pimble");
-        drop(LocalStore::create(&path, "Formats").await.unwrap());
+        drop(store_of_format_one(&path).await);
         let writes_two = Formats { reads: 2, writes: 2 };
         let mut store = LocalStore::open_on(&Disk::default(), &Runtime::default(), &path, None, writes_two).await.unwrap();
         assert_eq!(manifest_on_disk(&path).format, 1, "opening writes nothing");
@@ -67,6 +67,23 @@ mod tests {
     use crate::error::StoreError;
     use crate::local::LocalStore;
 
+    /// A store created by a build that writes format 1 (the gate's build,
+    /// before the move to yrs 0.28): format 1, manifest version 4.
+    async fn store_of_format_one(path: &std::path::Path) -> LocalStore {
+        LocalStore::create_on(&Disk::default(), &Runtime::default(), path, "Formats", None, None, 1).await.unwrap()
+    }
+
+    /// A store created by this build is of format 2 from its root's file.
+    #[tokio::test]
+    async fn a_store_this_build_creates_is_of_format_two() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.pimble");
+        let store = LocalStore::create(&path, "Formats").await.unwrap();
+        assert_eq!(store.format(), Formats::THIS_BUILD.writes);
+        let manifest = manifest_on_disk(&path);
+        assert_eq!((manifest.format, manifest.version), (2, StoreManifest::GATED_VERSION));
+    }
+
     fn manifest_on_disk(path: &std::path::Path) -> StoreManifest {
         serde_json::from_str(&std::fs::read_to_string(path.join("manifest.json")).unwrap()).unwrap()
     }
@@ -75,7 +92,7 @@ mod tests {
     async fn a_store_of_format_two_is_opened_by_this_build_and_refused_by_one_that_reads_one() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("s.pimble");
-        let mut store = LocalStore::create(&path, "Formats").await.unwrap();
+        let mut store = store_of_format_one(&path).await;
         assert!(!store.raise_format(1).await.unwrap(), "format 1 changes nothing");
         assert!(manifest_on_disk(&path).format == 1 && manifest_on_disk(&path).version == 4);
         assert!(store.raise_format(2).await.unwrap());
@@ -132,7 +149,7 @@ mod tests {
     async fn a_store_from_before_the_gate_opens_at_format_one() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("s.pimble");
-        drop(LocalStore::create(&path, "Plain").await.unwrap());
+        drop(store_of_format_one(&path).await);
         let store = LocalStore::open(&path).await.unwrap();
         assert_eq!((store.format(), store.manifest().version), (1, 4));
     }

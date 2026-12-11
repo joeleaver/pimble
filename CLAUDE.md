@@ -165,8 +165,8 @@ Tests run at a zero budget (`pimble-store` feature `test-budget`;
 ### Format gate (server side built 2026-12-11)
 
 Contract: `docs/FORMAT_GATE_CONTRACT.md`. A build reads and writes document formats
-(`pimble_core::format`: `READS = 2`, `WRITES = 1` until the yrs 0.28 move). Every
-connection announces its own in `X-Pimble-Format` (`reads=2; writes=1; app=<version>`) or
+(`pimble_core::format`: `READS = 2`, `WRITES = 2` since the move to yrs 0.28). Every
+connection announces its own in `X-Pimble-Format` (`reads=2; writes=2; app=<version>`) or
 the `pimble_format` query parameter (the browser); none is 1/1. `serverInfo` answers
 `formats`. A store's manifest holds `format` (absent = 1), raised when this server writes a
 document file, and before announcing a merged update or a vault append or snapshot from a

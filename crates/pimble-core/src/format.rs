@@ -10,7 +10,7 @@
 //!
 //! Carried on every connection as the `X-Pimble-Format` header
 //! ([`HEADER`]) or the `pimble_format` query parameter ([`QUERY_PARAMETER`]),
-//! whose value is `reads=2; writes=1; app=0.38.0` ([`PeerFormat`]).
+//! whose value is `reads=2; writes=2; app=0.38.0` ([`PeerFormat`]).
 
 use std::fmt;
 
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 pub const READS: u32 = 2;
 
 /// The format of what this build writes.
-pub const WRITES: u32 = 1;
+pub const WRITES: u32 = 2;
 
 /// The format of a store, a peer or a server that says nothing about it:
 /// every build before the gate.
@@ -98,7 +98,7 @@ impl PeerFormat {
         PeerFormat { formats: Formats::UNANNOUNCED, app: None }
     }
 
-    /// Read a header or query value, `reads=2; writes=1; app=0.38.0`. A
+    /// Read a header or query value, `reads=2; writes=2; app=0.38.0`. A
     /// value that is absent, or whose `reads` or `writes` is missing or not
     /// a whole number of at least 1, counts as `1/1` (section 2): a gap
     /// refuses, never lets through. Keys this build does not know are
@@ -124,7 +124,7 @@ impl PeerFormat {
 }
 
 impl fmt::Display for PeerFormat {
-    /// The header value: `reads=2; writes=1; app=0.38.0` (`app` left out
+    /// The header value: `reads=2; writes=2; app=0.38.0` (`app` left out
     /// when unknown).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "reads={}; writes={}", self.formats.reads, self.formats.writes)?;

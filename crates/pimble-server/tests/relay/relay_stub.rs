@@ -7,12 +7,16 @@ use super::*;
 // `pimble-cloud`'s `src/relay.rs`, as small as it can be and still be the
 // same wire: session auth and no `Origin` for the tunnel, `serve`/`serving`,
 // `[conn u32 BE][kind u8][payload]` frames, a member's token that must name
-// this store and no other, 4404 `owner offline`. Nothing is kept: a message
+// this store and no other, its announced formats passed on with kind 4 to a
+// tunnel that said `"formats": true`, 4404 `owner offline`. Nothing is kept: a message
 // is in a channel or it is nowhere.
 
 pub(crate) const KIND_OPEN: u8 = 1;
 pub(crate) const KIND_TEXT: u8 = 2;
 pub(crate) const KIND_CLOSE: u8 = 3;
+/// `open` carrying the member's formats: `format\ntoken`
+/// (docs/FORMAT_GATE_CONTRACT.md, relay).
+pub(crate) const KIND_OPEN_FORMAT: u8 = 4;
 pub(crate) const CLOSE_OWNER_OFFLINE: u16 = 4404;
 
 pub(crate) type ServerSocket = WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
@@ -25,6 +29,9 @@ pub(crate) enum ToMember {
 pub(crate) struct TunnelStub {
     pub(crate) out: mpsc::Sender<Message>,
     pub(crate) conns: Mutex<HashMap<u32, mpsc::Sender<ToMember>>>,
+    /// The tunnel's last `serve` said `"formats": true`: it reads
+    /// [`KIND_OPEN_FORMAT`].
+    pub(crate) formats: std::sync::atomic::AtomicBool,
 }
 
 impl TunnelStub {
@@ -128,7 +135,7 @@ pub(crate) async fn stub_owner_tunnel(State(state): State<StubState>, request: R
 pub(crate) async fn run_tunnel(state: StubState, user_id: String, socket: ServerSocket) {
     let (mut sink, mut stream) = socket.split();
     let (out, mut out_rx) = mpsc::channel::<Message>(8);
-    let tunnel = Arc::new(TunnelStub { out, conns: Mutex::new(HashMap::new()) });
+    let tunnel = Arc::new(TunnelStub { out, conns: Mutex::new(HashMap::new()), formats: Default::default() });
     let writer = tokio::spawn(async move {
         while let Some(message) = out_rx.recv().await {
             if sink.send(message).await.is_err() {
@@ -142,6 +149,7 @@ pub(crate) async fn run_tunnel(state: StubState, user_id: String, socket: Server
             // Each `serve` is the whole set from now on.
             Message::Text(text) => {
                 let Ok(serve) = serde_json::from_str::<serde_json::Value>(&text) else { break };
+                tunnel.formats.store(serve["formats"].as_bool().unwrap_or(false), Ordering::SeqCst);
                 let announced: Vec<String> = serve["serve"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
                 let serving: Vec<String> = {
                     let s = state.inner.lock().unwrap();
@@ -190,7 +198,12 @@ pub(crate) async fn run_tunnel(state: StubState, user_id: String, socket: Server
 
 /// `GET /api/v1/relay/<store id>`: a member's connection. Its token is the
 /// stub's own, and names this store and no other.
-pub(crate) async fn stub_member_connection(State(state): State<StubState>, AxPath(store_id): AxPath<String>, request: Request) -> Response {
+pub(crate) async fn stub_member_connection(
+    State(state): State<StubState>,
+    AxPath(store_id): AxPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    request: Request,
+) -> Response {
     let Some(token) = session_of(request.headers()).map(str::to_string) else { return StatusCode::UNAUTHORIZED.into_response() };
     let named = {
         let s = state.inner.lock().unwrap();
@@ -201,10 +214,16 @@ pub(crate) async fn stub_member_connection(State(state): State<StubState>, AxPat
         state.relay.wrong_token.fetch_add(1, Ordering::SeqCst);
         return StatusCode::FORBIDDEN.into_response();
     }
-    upgrade(request, move |socket| run_member(state, store_id, token, socket))
+    // The member's formats as it announced them: the header, else the query.
+    let format = match request.headers().get(pimble_core::format::HEADER) {
+        Some(value) => value.to_str().ok().map(str::to_string),
+        None => query.get(pimble_core::format::QUERY_PARAMETER).cloned(),
+    }
+    .filter(|value| !value.contains(['\n', '\r']));
+    upgrade(request, move |socket| run_member(state, store_id, token, format, socket))
 }
 
-pub(crate) async fn run_member(state: StubState, store_id: String, token: String, mut socket: ServerSocket) {
+pub(crate) async fn run_member(state: StubState, store_id: String, token: String, format: Option<String>, mut socket: ServerSocket) {
     let tunnel = state.relay.by_store.lock().unwrap().get(&store_id).cloned();
     let Some(tunnel) = tunnel else {
         state.relay.owner_offline.fetch_add(1, Ordering::SeqCst);
@@ -219,7 +238,12 @@ pub(crate) async fn run_member(state: StubState, store_id: String, token: String
     let (to_member, mut from_owner) = mpsc::channel::<ToMember>(2);
     tunnel.conns.lock().unwrap().insert(conn, to_member);
     let mut owner_knows = false;
-    if tunnel.out.send(frame(conn, KIND_OPEN, token.as_bytes())).await.is_ok() {
+    let open = if tunnel.formats.load(Ordering::SeqCst) {
+        frame(conn, KIND_OPEN_FORMAT, format!("{}\n{}", format.as_deref().unwrap_or(""), token).as_bytes())
+    } else {
+        frame(conn, KIND_OPEN, token.as_bytes())
+    };
+    if tunnel.out.send(open).await.is_ok() {
         loop {
             tokio::select! {
                 incoming = socket.next() => match incoming {

@@ -508,7 +508,8 @@ mod tests {
         assert!(tfs::exists(&store_path.join("nodes")));
         assert!(tfs::exists(&node_file(&store_path, store.root_node_id())), "the root is a document");
         assert!(!tfs::exists(&store_path.join("store.yrs")), "no tree document");
-        assert_eq!(store.manifest().version, StoreManifest::CURRENT_VERSION);
+        // Its root is a document this build wrote (docs/FORMAT_GATE_CONTRACT.md section 3).
+        assert_eq!((store.format(), store.manifest().version), (pimble_core::format::WRITES, StoreManifest::GATED_VERSION));
     }
 
     #[tokio::test]
