@@ -20,7 +20,7 @@
 # this Pimble runs, it replaces this build on its own. A build at the library's
 # version or later is left alone.
 #
-# The build runs under scripts/guarded.sh (a shared machine: memory-capped, low
+# The build (scripts/plugins/build.sh) runs under scripts/guarded.sh (a shared machine: memory-capped, low
 # priority, CARGO_BUILD_JOBS jobs, 4 by default here).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -38,12 +38,9 @@ else
 fi
 dest="$data/pimble/plugins"
 
-packages=()
-for p in "${plugins[@]}"; do
-  packages+=(-p "$p")
-done
-(cd "$here/plugins" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" "$here/scripts/guarded.sh" \
-  cargo build --release --target wasm32-wasip1 "${packages[@]}")
+# Built as they ship (scripts/plugins/build.sh: cargo, then wasm-opt).
+CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" "$here/scripts/guarded.sh" \
+  "$here/scripts/plugins/build.sh" "${plugins[@]}"
 
 mkdir -p "$dest"
 for p in "${plugins[@]}"; do
@@ -51,7 +48,7 @@ for p in "${plugins[@]}"; do
   file="$p.wasm"
   # Copied beside it and renamed over it, so a running Pimble never reads
   # half a plugin.
-  cp "$here/plugins/target/wasm32-wasip1/release/$built" "$dest/$file.partial"
+  cp "$here/plugins/target/wasm32-wasip1/optimized/$built" "$dest/$file.partial"
   mv "$dest/$file.partial" "$dest/$file"
   # The name this script used before: a second file of the same plugin.
   if [ "$built" != "$file" ] && [ -e "$dest/$built" ]; then

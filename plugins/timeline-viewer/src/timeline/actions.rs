@@ -137,10 +137,7 @@ impl Timeline {
         let field = (fields.date.clone(), cal.write(Moment { at, precision }));
         let t = self.clone();
         spawn_local(async move {
-            let init = match pimble_api::recipes::document("", None) {
-                Ok(init) => init,
-                Err(e) => return t.say(e.sentence()),
-            };
+            let init = pimble_api::recipes::document("");
             let made = match t.api.create(lane.unwrap_or(t.metanode), Place::Last, init).await {
                 Ok(made) => made,
                 Err(e) => return t.say(e.sentence()),

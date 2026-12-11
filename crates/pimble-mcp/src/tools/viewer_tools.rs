@@ -504,9 +504,9 @@ mod against_a_server {
         let dir = tempfile::tempdir().unwrap();
         let plugins = dir.path().join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
-        // The real plugin, whose checks run: built by `cd plugins && cargo
-        // build --release --target wasm32-wasip1`.
-        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/target/wasm32-wasip1/release/timeline_viewer.wasm");
+        // The real plugin as it ships, whose checks run: built by
+        // `scripts/plugins/build.sh`.
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/target/wasm32-wasip1/optimized/timeline_viewer.wasm");
         if !built.is_file() {
             eprintln!("skipped: build the plugins first; no {}", built.display());
             return;

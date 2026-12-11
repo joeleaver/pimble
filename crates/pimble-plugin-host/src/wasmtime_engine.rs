@@ -27,13 +27,19 @@ const TICK: Duration = Duration::from_millis(10);
 /// The most memory one plugin instance may grow to.
 const MEMORY_LIMIT: usize = 256 << 20;
 
+/// The engine's configuration. Public for the measurements that compile a
+/// module as the app does (`examples/compile_cost.rs`).
+pub fn config() -> Config {
+    let mut config = Config::new();
+    config.epoch_interruption(true);
+    config
+}
+
 /// The one engine: compiled code is shared, and one thread advances its epoch.
 fn engine() -> &'static Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let mut config = Config::new();
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config).expect("wasmtime starts with epoch interruption");
+        let engine = Engine::new(&config()).expect("wasmtime starts with epoch interruption");
         let ticking = engine.clone();
         std::thread::Builder::new()
             .name("pimble-plugin-epoch".into())

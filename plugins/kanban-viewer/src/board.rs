@@ -130,11 +130,11 @@ fn columns_of(forest: &Forest, skip: &[Addr], label: &impl Fn(&NodeEntry) -> Str
 }
 
 /// The board a metanode's forest draws, with `lanes`: for each top that is a
-/// kanban, the top's address on the board and that kanban's own forest, in
-/// the tops' order. `label` names a node as the explorer does
+/// kanban, the top's address and entry on the board and that kanban's own
+/// forest, in the tops' order. `label` names a node as the explorer does
 /// (`pimble_plugin_sdk::entry_label`).
-pub fn board_of(forest: &Forest, lanes: &[(Addr, Forest)], label: impl Fn(&NodeEntry) -> String) -> Board {
-    let tops: Vec<Addr> = lanes.iter().map(|(top, _)| *top).collect();
+pub fn board_of(forest: &Forest, lanes: &[(Addr, NodeEntry, Forest)], label: impl Fn(&NodeEntry) -> String) -> Board {
+    let tops: Vec<Addr> = lanes.iter().map(|(top, _, _)| *top).collect();
     let unnamed = columns_of(forest, &tops, &label);
     let mut out = Vec::new();
     // The unnamed lane: the whole board without lanes, and with them only
@@ -142,14 +142,13 @@ pub fn board_of(forest: &Forest, lanes: &[(Addr, Forest)], label: impl Fn(&NodeE
     if lanes.is_empty() || !unnamed.is_empty() {
         out.push(Lane { metanode: forest.metanode, node: None, label: None, color: None, writable: forest.node.access.allows_write(), columns: unnamed });
     }
-    for (top, lane) in lanes {
+    for (top, on_board, lane) in lanes {
         // The lane's name and color are its node's on the board (the mount's
         // label for a mounted lane, as the explorer shows it).
-        let on_board = forest.get(*top).map_or_else(|| pimble_plugin_sdk::pimble_crdt::entry_of_node(&lane.node), |e| e.node.clone());
         out.push(Lane {
             metanode: lane.metanode,
             node: Some(*top),
-            label: Some(label(&on_board)),
+            label: Some(label(on_board)),
             color: on_board.metadata.color().map(str::to_string),
             writable: lane.node.access.allows_write(),
             columns: columns_of(lane, &[], &label),

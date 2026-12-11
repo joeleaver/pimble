@@ -360,7 +360,8 @@ first plugin.
    metanode is one from its first edit), app 206 (a pane and what its plugin view is on
    are one person; the presence and appearance tests moved to `pimble-ui`).
    **Install:** `scripts/plugins/install.sh [plugin ...]` builds the plugins workspace
-   for wasm32-wasip1 (guarded) and copies each `.wasm` into `<data dir>/pimble/plugins/`
+   for wasm32-wasip1 and puts each module through `wasm-opt -Oz` (`scripts/plugins/build.sh`,
+   guarded) and copies each `.wasm` into `<data dir>/pimble/plugins/`
    (`PIMBLE_DATA_DIR` names a scratch one); the app loads the folder at start.
 3. **The browser host**: the same plugin running in the web app.
 

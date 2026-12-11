@@ -30,8 +30,10 @@
 //! pimble_plugin_sdk::plugin!(describe: describe, view: view);
 //! ```
 //!
-//! Build it with `cargo build --release --target wasm32-wasip1` as a `cdylib`, and
-//! put the `.wasm` in the plugins folder of Pimble's data directory.
+//! Build it with `cargo build --release --target wasm32-wasip1` as a `cdylib`, put
+//! it through binaryen's `wasm-opt -Oz` (Pimble's own plugins go through
+//! `scripts/plugins/build.sh`, which does both), and put the `.wasm` in the
+//! plugins folder of Pimble's data directory.
 //!
 //! A plugin reads and writes through `mount.api`, a `pimble_api::Pimble` over
 //! [`GuestBackend`]: the same API the app uses, allowed what the person approved

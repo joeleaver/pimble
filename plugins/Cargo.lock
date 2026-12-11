@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "kanban-viewer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pimble-plugin-sdk",
  "serde_json",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "timeline-viewer"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "pimble-plugin-sdk",
  "serde",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "todo-viewer"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "pimble-plugin-sdk",

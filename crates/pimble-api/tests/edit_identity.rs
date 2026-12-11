@@ -43,7 +43,7 @@ async fn an_agents_edits_of_a_node_are_one_client() {
     let (store, root) = service.create_store(dir.path().join("work.pimble"), "Work").await.unwrap();
     let api = Pimble::new(RpcBackend::over(PimbleClient::connect(&url).await.unwrap()), "test:edit-identity");
 
-    let addr = api.create(Addr::new(store, root), Place::Last, recipes::document("Plans", Some("# Plans\n\nFirst")).unwrap()).await.unwrap();
+    let addr = api.create(Addr::new(store, root), Place::Last, recipes::document_from_markdown("Plans", "# Plans\n\nFirst").unwrap()).await.unwrap();
     let made = clients(&service, addr).await;
 
     // The first edit adds the agent's client; the next ones add none.

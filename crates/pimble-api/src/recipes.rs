@@ -24,20 +24,27 @@ fn icon(name: &str) -> (String, serde_json::Value) {
     (custom_keys::ICON.to_string(), serde_json::json!(name))
 }
 
-/// A text document titled `title`, its content `markdown` when given
-/// (checked first: what Markdown Pimble cannot hold is refused, and nothing
-/// is made).
-pub fn document(title: &str, markdown: Option<&str>) -> Result<NodeInit, ApiError> {
-    let content = match markdown.filter(|md| !md.trim().is_empty()) {
-        Some(md) => {
-            pimble_crdt::markdown::check(md)?;
-            let mut doc = NodeDoc::new();
-            doc.write_markdown(md)?;
-            Some(doc.save())
-        }
-        None => None,
-    };
-    Ok(NodeInit { node_type: node_types::DOCUMENT.to_string(), title: title.to_string(), content, custom: vec![explicit()] })
+/// An empty text document titled `title`.
+///
+/// Apart from [`document_from_markdown`] so that what never writes Markdown
+/// (the plugins' new cards and rows) does not carry the Markdown reader: in a
+/// plugin it was about a fifth of the module (docs/EFFICIENCY_STUDY.md,
+/// "Smaller plugins").
+pub fn document(title: &str) -> NodeInit {
+    NodeInit { node_type: node_types::DOCUMENT.to_string(), title: title.to_string(), content: None, custom: vec![explicit()] }
+}
+
+/// A text document titled `title` whose content is `markdown` (checked first:
+/// what Markdown Pimble cannot hold is refused, and nothing is made). Blank
+/// Markdown makes an empty document, as [`document`] does.
+pub fn document_from_markdown(title: &str, markdown: &str) -> Result<NodeInit, ApiError> {
+    if markdown.trim().is_empty() {
+        return Ok(document(title));
+    }
+    pimble_crdt::markdown::check(markdown)?;
+    let mut doc = NodeDoc::new();
+    doc.write_markdown(markdown)?;
+    Ok(NodeInit { content: Some(doc.save()), ..document(title) })
 }
 
 /// A sheet node: `content` its tables (a caller that built them), or the
@@ -154,12 +161,16 @@ mod tests {
 
     #[test]
     fn a_document_is_its_content_and_refuses_what_markdown_cannot_hold() {
-        let init = document("Plans", Some("# Plans\n\nFirst")).unwrap();
+        let init = document_from_markdown("Plans", "# Plans\n\nFirst").unwrap();
         let doc = NodeDoc::load(init.content.as_deref().unwrap()).unwrap();
         assert_eq!(doc.textblock_texts(), vec!["Plans".to_string(), "First".to_string()]);
         assert!(init.custom.iter().any(|(k, _)| k == custom_keys::EXPLICIT_TITLE));
-        assert!(document("Empty", Some("  ")).unwrap().content.is_none());
-        assert!(matches!(document("Tasks", Some("- [ ] a task")), Err(ApiError::Refused { .. })));
+        assert!(document_from_markdown("Empty", "  ").unwrap().content.is_none());
+        assert!(matches!(document_from_markdown("Tasks", "- [ ] a task"), Err(ApiError::Refused { .. })));
+        let empty = document("Empty");
+        assert!(empty.content.is_none());
+        assert_eq!(empty.node_type, node_types::DOCUMENT);
+        assert!(empty.custom.iter().any(|(k, _)| k == custom_keys::EXPLICIT_TITLE));
     }
 
     #[test]

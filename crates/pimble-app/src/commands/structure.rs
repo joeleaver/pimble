@@ -42,10 +42,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
             };
             show_after(ctx, store_id, created(node_id, parent_id)).await;
             for title in &recipe.children {
-                let child = match pimble_api::recipes::document(title, None) {
-                    Ok(init) => init,
-                    Err(e) => return Ok(failed(e)),
-                };
+                let child = pimble_api::recipes::document(title);
                 match api.backend().create_node(store_id, node_id, child, pimble_core::Place::Last).await {
                     Ok(child_id) => show_after(ctx, store_id, created(child_id, node_id)).await,
                     Err(e) => return Ok(failed(e)),

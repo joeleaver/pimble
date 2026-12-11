@@ -78,7 +78,7 @@ The browser already does this (`place::add`, `place::remove` in
 ## 4. The library (wave 2)
 
 **What CI publishes.** The Release workflow, on every `v*` tag, builds the `plugins/`
-workspace (`wasm32-wasip1`, release) and attaches to the release, for each plugin:
+workspace (`wasm32-wasip1`, release, then `wasm-opt -Oz`: `scripts/plugins/build.sh`) and attaches to the release, for each plugin:
 
 - `<id>-<version>.wasm`
 - `<id>-<version>.wasm.sig`, its Ed25519 signature

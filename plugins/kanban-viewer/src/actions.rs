@@ -48,7 +48,7 @@ impl Kanban {
         // The tops that are kanbans are lanes: a kanban itself, or a
         // mount of one (read from its source).
         let tops: Vec<(Addr, pimble_plugin_sdk::pimble_core::NodeEntry)> = forest.tops().map(|t| (t.addr, t.node.clone())).collect();
-        let mut lanes: Vec<(Addr, Forest)> = Vec::new();
+        let mut lanes: Vec<(Addr, pimble_plugin_sdk::pimble_core::NodeEntry, Forest)> = Vec::new();
         for (top, node) in tops {
             let source = if is_kanban(&node.metadata) {
                 Some(top)
@@ -60,13 +60,13 @@ impl Kanban {
             };
             let Some(source) = source else { continue };
             match self.api.metanode_source(source).await {
-                Ok(lane) => lanes.push((top, lane)),
+                Ok(lane) => lanes.push((top, node, lane)),
                 Err(e) => self.status.set(e.sentence()),
             }
         }
         let board = board_of(&forest, &lanes, entry_label);
         let mut forests = vec![forest];
-        forests.extend(lanes.into_iter().map(|(_, lane)| lane));
+        forests.extend(lanes.into_iter().map(|(_, _, lane)| lane));
         Ok((board, forests))
     }
 
@@ -184,10 +184,7 @@ impl Kanban {
     pub(crate) fn add(&self, under: Addr, card: bool) {
         let k = self.clone();
         spawn_local(async move {
-            let init = match pimble_api::recipes::document("", None) {
-                Ok(init) => init,
-                Err(e) => return k.say(e.sentence()),
-            };
+            let init = pimble_api::recipes::document("");
             match k.api.create(under, Place::Last, init).await {
                 Ok(made) => {
                     k.say("");
@@ -207,10 +204,7 @@ impl Kanban {
         spawn_local(async move {
             let mut first = None;
             for lane in lanes {
-                let made = match pimble_api::recipes::document("", None) {
-                    Ok(init) => k.api.create(lane, Place::Last, init).await,
-                    Err(e) => Err(e),
-                };
+                let made = k.api.create(lane, Place::Last, pimble_api::recipes::document("")).await;
                 match made {
                     Ok(made) => {
                         first.get_or_insert(made);
@@ -245,10 +239,7 @@ impl Kanban {
                 Err(e) => return k.say(e.sentence()),
             };
             for name in names {
-                let made = match pimble_api::recipes::document(&name, None) {
-                    Ok(init) => k.api.create(lane, Place::Last, init).await.map(|_| ()),
-                    Err(e) => Err(e),
-                };
+                let made = k.api.create(lane, Place::Last, pimble_api::recipes::document(&name)).await.map(|_| ());
                 if let Err(e) = made {
                     k.say(e.sentence());
                     break;
