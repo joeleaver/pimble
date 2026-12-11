@@ -27,15 +27,16 @@ use rinch_core::dom::mock::MockDomDocument;
 use rinch_core::dom::{DomContent, DomDocument, DomTree, NodeId as DomId};
 use rinch_core::events::{dispatch_event, dispatch_input_event, set_input_context, EventHandlerId, InputContext};
 
-/// A plugin as `plugins/` builds it (`hello_viewer`, `kanban_viewer`), when it
-/// has been built.
+/// A plugin as it ships (`hello_viewer`, `kanban_viewer`): built by
+/// `scripts/plugins/build.sh`, cargo's build put through wasm-opt, when it has
+/// been built.
 pub fn built_plugin(file: &str) -> Option<PathBuf> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/target/wasm32-wasip1/release/{file}.wasm"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/target/wasm32-wasip1/optimized/{file}.wasm"));
     if path.is_file() {
         Some(path)
     } else {
         eprintln!(
-            "skipped: build the plugins first (cd plugins && cargo build --release --target wasm32-wasip1); no {}",
+            "skipped: build the plugins first (scripts/plugins/build.sh); no {}",
             path.display()
         );
         None

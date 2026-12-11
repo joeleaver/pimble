@@ -150,15 +150,16 @@ jobs:
             . -> target
             plugins -> target
 
+      # Cargo's build, then the pinned wasm-opt -Oz over each module
+      # (docs/EFFICIENCY_STUDY.md, "Smaller plugins").
       - name: Build the plugins
-        working-directory: plugins
-        run: cargo build --release --target wasm32-wasip1
+        run: scripts/plugins/build.sh
 
       - name: Write the library
         run: |
           cargo metadata --manifest-path plugins/Cargo.toml --no-deps --format-version 1 > plugins-metadata.json
           cargo run --release -p pimble-plugin-host --features index-tool --bin pimble-plugin-index -- \
-            plugins-metadata.json plugins/target/wasm32-wasip1/release dist/plugins
+            plugins-metadata.json plugins/target/wasm32-wasip1/optimized dist/plugins
           cat dist/plugins/plugins.json
 
       - uses: actions/upload-artifact@v4

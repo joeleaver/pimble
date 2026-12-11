@@ -81,3 +81,14 @@ wat = "1"
 name = "compile_process"
 harness = false
 required-features = ["wasm-host"]
+
+# Measurements of the desktop engine (docs/EFFICIENCY_STUDY.md): what loading
+# plugins costs ("Startup, measured") and what compiling one costs ("Smaller
+# plugins").
+[[example]]
+name = "compile_memory"
+required-features = ["wasm-host"]
+
+[[example]]
+name = "compile_cost"
+required-features = ["wasm-host"]

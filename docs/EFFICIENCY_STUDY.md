@@ -823,3 +823,113 @@ Ways to go further, not built (Joe's call):
 - **Ship precompiled, signed `.cwasm` modules from the library.** Nothing is compiled on the
   device, but each build is tied to the wasmtime version and engine configuration, and a
   module is not verified when it is loaded.
+
+# Smaller plugins, measured (2026-12-10)
+
+The Winch study found the cost of compiling a viewer is its function count: about 13,000
+functions per viewer, and a compile peak near 200 MB. Joe agreed to make the viewers smaller.
+They are now about 4,000 functions and 3.1 to 3.4 MB each, from 12,600 to 13,300 functions
+and 7.8 to 8.3 MB. That is two source fixes plus binaryen's `wasm-opt -Oz` in the build.
+
+## Where the size came from
+
+Measured on the kanban viewer as `cargo build --release` made it (8,400,817 bytes, 12,974
+functions). Attribution used a dominator tree over the module's call graph, with indirect
+calls resolved through the vtables in its data segment. A function belongs to the export or
+function that alone reaches it.
+
+- **The names section: 2.38 MB, 28% of the file.** Function names for debuggers. Nothing
+  Pimble logs reads them: the host logs a trap's kind, and the SDK's panic hook logs the
+  panic's message and place.
+- **Read-only data: 2.0 MB.** About 940 KB is every Tabler icon's SVG path
+  (`pimble_ui::appearance::icon_by_name`, `ALL_ICONS`). It stays, because a node's icon may be
+  any Tabler name and the viewers draw nodes' icons. About 500 KB was Unicode tables for
+  `regex` and `idna`, pulled in by the Markdown path below.
+- **`pimble_api::recipes::document` held 2,423 functions.** The viewers create empty notes
+  with it, but it always went through `document_from_markdown`: the Markdown reader
+  (pulldown-cmark), the editor schema, `regex` and its Unicode tables. Fix: `document(title)`
+  is now its own recipe, an empty document with no content. `document_from_markdown` is the
+  Markdown one, and it answers `document` for empty Markdown. The app, the MCP and the
+  viewers call whichever they mean.
+- **The kanban viewer decoded each lane's document to get its entry.** That took about 900
+  functions (`pimble_crdt::entry_of_node`, yrs decoding). Its lanes' entries were already in
+  the forest it had read, so it takes them from there now.
+- **Decoding the API's answers: about 1,900 functions.** These are serde's buffering of the
+  internally tagged `ApiReply` (`#[serde(tag = "reply")]`) and the deserializers of every type
+  an answer can carry (nodes, metanodes, errors, dates, URLs with `idna`). It is the breadth of
+  the ABI, so it stays. One experiment made `ApiReply` externally tagged, and that saved 534
+  functions (6%) in the kanban viewer. It changes the ABI, so it wasn't done (Joe's call; it
+  would go with the next ABI bump).
+- **yrs's own commit and apply** stay, because the viewers write edits as yrs updates.
+- **What a plugin starts with:** `hello-viewer`, which draws one line, has 6,797 functions
+  before wasm-opt (the SDK, rinch's DOM, serde_json, the ABI types). After wasm-opt it is
+  1.7 MB.
+
+## The build
+
+Every plugin now goes through `scripts/plugins/build.sh`. It runs cargo's release build for
+`wasm32-wasip1`, then binaryen `wasm-opt -Oz` over each module, written to
+`plugins/target/wasm32-wasip1/optimized/`. The wasm-opt is binaryen `version_133`, fetched
+and checked against pinned sha256s by `scripts/plugins/wasm-opt.sh`, into the user's cache.
+`install.sh`, the Release workflow's library and the host's tests all take their modules
+from there. wasm-opt inlines and merges cargo's many small functions and drops the names
+section. The custom sections Pimble reads (`pimble-guide`) are kept.
+
+Rust's `opt-level` and wasm-opt's level were tried together. Sizes are in bytes and functions,
+for the kanban viewer after the two fixes. "Serial" is the compile on one thread.
+
+| build | file | functions | serial compile | serial peak over start | parallel peak over start | compiled copy |
+|---|---|---|---|---|---|---|
+| `s` (as before), no wasm-opt | 5.47 MB | 8,323 | 1.82 s | 99.7 MB | 125 MB | 11.5 MB |
+| `s`, `-Oz` (chosen) | 3.39 MB | 3,965 | 1.41 s | 66.6 MB | 132 MB | 7.7 MB |
+| `s`, `-O3` | 3.46 MB | 3,742 | 1.46 s | 67.1 MB | 139 MB | 7.9 MB |
+| `z`, `-Oz` | 3.10 MB | 5,439 | 1.24 s | 71.4 MB | 124 MB | 7.4 MB |
+| `3`, `-Oz` | 3.84 MB | 2,858 | 1.76 s | 68.8 MB | 181 MB | 8.8 MB |
+
+`opt-level = "s"` with `-Oz` gives the lowest serial peak and nearly the fewest functions, so
+the profile stays as it was.
+
+## Before and after
+
+Measured with `cargo run --release -p pimble-plugin-host --features wasm-host --example
+compile_cost -- [--serial] <module.wasm>`. It compiles one module with the app's engine
+configuration and the app's allocator tuning, and reads the process's peak (VmHWM). "Before"
+is this change's base, 3c56f3c. The parallel figure is wasmtime's default, which is what the compiler
+child process runs.
+
+| viewer | file | functions | serial compile | serial peak over start | parallel compile | parallel peak over start | compiled copy |
+|---|---|---|---|---|---|---|---|
+| kanban, before | 8.40 MB | 12,974 | 3.12 s | 153 MB | 0.38 to 0.40 s | 199 to 201 MB | 18.7 MB |
+| kanban, after | 3.39 MB | 3,965 | 1.44 s | 66 MB | 0.16 to 0.18 s | 140 to 143 MB | 7.7 MB |
+| timeline, before | 8.71 MB | 13,318 | 3.19 s | 157 MB | 0.38 to 0.41 s | 199 MB | 19.4 MB |
+| timeline, after | 3.61 MB | 4,222 | 1.54 s | 73 MB | 0.18 s | 154 to 157 MB | 8.4 MB |
+| todo, before | 8.19 MB | 12,604 | 2.87 s | 149 MB | 0.38 to 0.40 s | 192 to 193 MB | 18.1 MB |
+| todo, after | 3.29 MB | 3,776 | 1.37 s | 64 MB | 0.16 s | 128 to 130 MB | 7.4 MB |
+
+- **Functions fell by 70%, and the file by 60%.** The two source fixes took the kanban viewer
+  from 12,974 to 8,323 functions, and wasm-opt took it to 3,965.
+- **Compiling on one thread now peaks at under half** (153 → 66 MB) and takes under half the
+  time. The cached compiled module is 60% smaller, and the app maps it on every start.
+- **The parallel peak fell less** (about 200 → 130 to 157 MB). wasm-opt's inlining makes fewer
+  but larger functions, and a parallel compile holds the largest functions on many threads at
+  once. This peak is paid in the compiler child process, which exits when it's done.
+
+## Runtime
+
+`tests/viewer_runtime.rs`, three runs each with one cache. The first run compiles, and later
+runs load from the cache.
+
+| viewer (items) | first render, compiling, before → after | first render, cached, before → after | click median, before → after |
+|---|---|---|---|
+| kanban (300) | 316 → 162 ms | 37 to 38 → 34 to 35 ms | 1.55 → 1.44 ms |
+| timeline (300) | 315 → 177 ms | 33 to 34 → 32 ms | 1.64 → 1.54 ms |
+| todo (246) | 363 → 218 ms | 94 to 101 → 92 to 94 ms | 1.52 → 1.36 ms |
+
+Nothing got slower. A click is 5 to 10% faster, and a first render that has to compile takes
+about 150 ms less.
+
+## Still possible (not done)
+
+- `ApiReply` externally tagged, at the next ABI bump: about 6% fewer functions.
+- The Tabler icon table (940 KB of data) could be sent by the host instead of compiled into
+  every plugin. That needs an ABI call.

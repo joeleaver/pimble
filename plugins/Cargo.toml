@@ -3,9 +3,10 @@
 # Its own workspace, not a part of the main one: plugins build for wasm32-wasip1
 # with their own lock and target directory. Both workspaces track rinch main
 # (the wasip1 gating, joeleaver/rinch#2088, merged on 2026-11-02); each lock pins
-# its own revision. Build every plugin with
+# its own revision. Build every plugin as it ships (cargo's release build for
+# wasm32-wasip1, then wasm-opt -Oz into target/wasm32-wasip1/optimized/) with
 #
-#   cargo build --release --target wasm32-wasip1
+#   scripts/plugins/build.sh
 #
 # and test the SDK natively with `cargo test -p pimble-plugin-sdk`. To build and
 # install them into this device's plugins folder: scripts/plugins/install.sh.
