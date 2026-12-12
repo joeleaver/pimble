@@ -257,7 +257,7 @@ manager's write lock), and no reader can see a document and its entry disagree.
 `NodeDoc::edit` is `pub(crate)` (`node_doc/transactions.rs:30`), but that is not the only
 way to write: `NodeDoc::ydoc()` and `data_root()` (`node_doc/data.rs:93,98`) hand out the
 yrs document and the `data` root through `&NodeDoc`, and `pimble-board`
-(`doc.rs:263,269`), `pimble-sheet` (`doc.rs:218`) and `pimble-discussion` (`doc.rs:218`)
+(`doc/board.rs:27,33`), `pimble-sheet` (`doc/sheets.rs:19`) and `pimble-discussion` (`doc.rs:218`)
 clone that `Doc` and write through it whenever they like, guard or no guard. So a held
 document's yrs handles must not be reachable at all:
 
