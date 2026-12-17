@@ -17,6 +17,36 @@ Wave 1 built 2026-11-24 on branch `worktree-agent-a964be6c8bb927ecf`, not merged
   another like plain Markdown. They are **shared**: a theme applied to a tree is part of
   that tree, and everyone who opens it sees it the same way.
 
+## In brief: document themes as built (wave 1 2026-11-24, wave 2 2026-11-25; merged and shipped) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/THEMES_CONTRACT.md` (wave 1 in section 13, "Built" at the end). A node
+names a theme in `custom["theme"]` (`custom_keys::THEME`, `NodeMetadata::theme`), written
+through `SetNodeAppearance` like an icon; the theme in force is the node's or its nearest
+ancestor's, looked up and never copied (`themes::resolve`, `pimble_themes::in_force`; a
+missing ancestor is fetched once with `GetThemeChain`). With none, a note whose
+paragraphs were spaced before themes reads in Document, every other in Default;
+`custom["paragraphs"]` is only read now and Edit > "Compact Paragraphs" is gone. A mount
+reads as its source does. Each pane's `.pimble-editor__content-wrap` carries the theme
+drawn (`themes::pane_drawn`): `--pd-*` custom properties inline and modifier classes,
+which `styles/document_theme.css` reads with the look before themes as every fallback,
+so Default and Document draw exactly as before. A measure makes the editor a centered
+column, never the blocks' margins (rinch writes each text block's indent as an inline
+`margin-left`, and a heading's `em` is not the body's); no calc() there mixes in a
+percentage (rinch drops it against a pane's width, which it cannot prove definite). The nine built-ins (Default,
+Document, Book, Manuscript, Code, Markdown, Report, Journal, Compact), and theme nodes since
+wave 2 ("Built: wave 2" below). Fonts: Inter,
+Source Serif 4, EB Garamond, JetBrains Mono, Atkinson Hyperlegible in `assets/fonts/`
+(OFL), registered with `App::fonts` on the desktop and served as `@font-face` from
+`/app/fonts/` in the browser. A row's "Theme..." (beside "Appearance..."), Node >
+"Theme..." in the menu bar (the Node menu holds what acts on the selected node: New,
+Discuss, Appearance, Theme, Cut, Copy, Paste, Delete; docs/MENUS_CONTRACT.md section 11),
+the Properties panel's Theme line and the Appearance picker's Theme row open the picker: the themes on the left,
+a live preview on the right of the node's own text in the theme under the pointer
+(`themes::preview` reads the editor's blocks, `app/theme_preview.rs` draws them in a wrap
+of its own so the same rules apply). App themes, shares and MCP are the later waves
+(section 13).
+
+
 ## 1. What exists today
 
 - **The scheme.** `app/theme.rs`: `theme_props(dark_mode)` gives rinch a primary color
@@ -30,7 +60,7 @@ Wave 1 built 2026-11-24 on branch `worktree-agent-a964be6c8bb927ecf`, not merged
   General holds it and View > "Toggle Dark Mode" is its shortcut.
 - **The app's stylesheets** (`crates/pimble-app/src/styles/*.css`, 4,600 lines) use rinch's
   semantic variables and Pimble's `--pimble-*` ones, never the dark palette directly
-  (CLAUDE.md "Tree appearance"). An app theme can therefore restyle the chrome by
+  (docs/TREE_CONTRACT.md, "In brief: tree appearance"). An app theme can therefore restyle the chrome by
   redefining variables, which is exactly how the light scheme was made on 2026-10-20.
 - **Editor content** is styled by `styles/editor_content.css` under the pane's wrapper,
   `.pimble-editor__content-wrap > [data-pm-editor] ...`: 15px, line height 1.7, heading
@@ -670,7 +700,7 @@ cut or add.
    theme access choice.
 5. **MCP** tools, and "Update from original".
 
-### Built: wave 1 (2026-11-24, not merged)
+### Built: wave 1 (2026-11-24; merged and shipped since)
 
 - **`crates/pimble-themes`**: the document tokens of section 2.1 with their checks, the
   nine built-ins of section 11 (`builtins()`), resolution over a chain (`in_force`: the
@@ -721,7 +751,7 @@ cut or add.
   different); each built-in was looked at in a pane and in the picker's preview. Not yet:
   `--cpu`, and the browser side by side.
 
-### Built: wave 2 (2026-11-25, not merged)
+### Built: wave 2 (2026-11-25; merged and shipped since)
 
 - **Theme nodes** (`node_types::THEME`): a theme's base, the tokens it sets and, for a
   copy, `copied_from { store, node, at }` are the keys of its node document's `data.theme`

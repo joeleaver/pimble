@@ -85,7 +85,7 @@ first plugin.
   inside the plugin's area of the window.
 - **Host slots**: the guest renders a placeholder (`data-pimble-slot="editor:<link>"`,
   later `node-picker`, ...) and the host mounts the real component there: the collaborating
-  `Editor` for a node, with every invariant of CLAUDE.md "Collaboration shape". A plugin
+  `Editor` for a node, with every invariant of docs/COLLABORATION.md. A plugin
   never runs its own Editor over a node's text.
 
 ### 3.3 Mount points
