@@ -47,7 +47,7 @@ fn store_and_commands() -> (AppStore, crossbeam_channel::Receiver<BackendCommand
     let store = AppStore::new();
     let (cmd_tx, cmd_rx) = crossbeam_channel::bounded::<BackendCommand>(16);
     let (_event_tx, event_rx) = crossbeam_channel::bounded(1);
-    store.backend.set(Some(crate::protocol::BackendHandle { cmd_tx, event_rx }));
+    store.backend.set(Some(crate::protocol::BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
     (store, cmd_rx)
 }
 

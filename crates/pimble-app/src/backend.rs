@@ -17,7 +17,7 @@
 use std::sync::{Arc, Weak};
 use std::thread;
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::Receiver;
 use pimble_api::rpc::{Connector, RpcBackend};
 use pimble_api::{ApiError, Pimble};
 use pimble_client::PimbleClient;
@@ -26,7 +26,7 @@ use pimble_server::PimbleServer;
 use tokio::runtime::Runtime;
 
 use crate::commands::{change_events, process_command, Context};
-use crate::protocol::{BackendCommand, BackendEvent, BackendHandle};
+use crate::protocol::{channels, BackendCommand, BackendEvent, BackendHandle, BackendSide, EventSender};
 
 impl BackendHandle {
     /// Spawn the backend thread and return a handle.
@@ -36,15 +36,14 @@ impl BackendHandle {
     /// starts) the embedded server and then runs the command loop. The web app
     /// builds the same pair of channels around a `spawn_local` task instead.
     pub fn spawn(signal_ui: impl Fn() + Send + Sync + 'static) -> Self {
-        let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(100);
-        let (event_tx, event_rx) = bounded::<BackendEvent>(1000);
+        let (handle, BackendSide { commands, events }) = channels();
 
         thread::spawn(move || {
             let rt = Runtime::new().expect("Failed to create tokio runtime");
-            rt.block_on(backend_loop(cmd_rx, event_tx, signal_ui));
+            rt.block_on(backend_loop(commands, events, signal_ui));
         });
 
-        Self { cmd_tx, event_rx }
+        handle
     }
 }
 
@@ -56,7 +55,7 @@ impl BackendHandle {
 /// `Disconnected`.
 pub(crate) struct Local {
     inner: tokio::sync::Mutex<Inner>,
-    event_tx: Sender<BackendEvent>,
+    event_tx: EventSender,
     signal_ui: Arc<dyn Fn() + Send + Sync>,
     client_id: String,
     /// Set when the app quits: a connection that closes then is not made
@@ -76,7 +75,7 @@ struct Inner {
 }
 
 impl Local {
-    fn new(event_tx: Sender<BackendEvent>, signal_ui: Arc<dyn Fn() + Send + Sync>, client_id: String) -> Arc<Self> {
+    fn new(event_tx: EventSender, signal_ui: Arc<dyn Fn() + Send + Sync>, client_id: String) -> Arc<Self> {
         Arc::new_cyclic(|me| Local {
             inner: tokio::sync::Mutex::new(Inner { client: None, owned: None, ever: false }),
             event_tx,
@@ -88,7 +87,7 @@ impl Local {
     }
 
     fn emit(&self, event: BackendEvent) {
-        let _ = self.event_tx.try_send(event);
+        self.event_tx.send(event);
         (self.signal_ui)();
     }
 
@@ -239,7 +238,7 @@ impl Connector for LocalConnector {
     }
 }
 
-async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>, signal_ui: impl Fn() + Send + Sync + 'static) {
+async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender, signal_ui: impl Fn() + Send + Sync + 'static) {
     let signal_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(signal_ui);
 
     let client_id = uuid::Uuid::new_v4().to_string();
@@ -258,9 +257,7 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<Backend
             let mut last = None;
             while let Some(change) = api.next_change().await {
                 for event in change_events(&api, change, &client_id, &mut last).await {
-                    if let Err(e) = event_tx.try_send(event) {
-                        tracing::warn!("A change was dropped, the event channel is full: {e}");
-                    }
+                    event_tx.send(event);
                 }
                 signal_ui();
             }
@@ -294,7 +291,7 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<Backend
                 let started = std::time::Instant::now();
                 let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id: &client_id };
                 if let Some(event) = process_command(&ctx, cmd).await {
-                    let _ = event_tx.try_send(event);
+                    event_tx.send(event);
                     signal_ui();
                 }
                 said_if_slow(&name, started, None);
@@ -318,7 +315,7 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<Backend
             cmd => process_command(&ctx, cmd).await,
         };
         if let Some(event) = event {
-            let _ = event_tx.try_send(event);
+            event_tx.send(event);
             signal_ui();
         }
         said_if_slow(&name, started, Some(waiting));
@@ -445,7 +442,7 @@ mod import_tests {
         let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
         let parent = c.create_node(store_id, Some(root), "document", "Inbox").await.unwrap();
 
-        let (event_tx, _event_rx) = crossbeam_channel::unbounded();
+        let (_ui, BackendSide { events: event_tx, .. }) = channels();
         let signal: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
         let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap()), "test"));
         let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };
@@ -530,7 +527,7 @@ mod import_tests {
         server.start().await.unwrap();
         let c = Arc::new(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap());
         let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
-        let (event_tx, _event_rx) = crossbeam_channel::unbounded();
+        let (_ui, crate::protocol::BackendSide { events: event_tx, .. }) = crate::protocol::channels();
         let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap()), "test"));
         let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };

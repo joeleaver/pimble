@@ -10,7 +10,7 @@
 //! `sync` (a store's link), `cloud` (the account, hosting, sharing), `view`
 //! (what the tree shows) and `links` (following links, restoring panes).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use rinch::prelude::*;
 
@@ -33,13 +33,22 @@ use links::restore_resolved;
 use view::{apply_view, take_node};
 
 thread_local! {
-    pub(crate) static EVENT_PROCESSOR: RefCell<Option<Box<dyn Fn()>>> = RefCell::new(None);
+    /// Handles one turn's events; whether more wait ([`process_backend_events`]).
+    pub(crate) static EVENT_PROCESSOR: RefCell<Option<Box<dyn Fn() -> bool>>> = RefCell::new(None);
+    /// Whether events past a turn's share wait for the next turn, which is
+    /// already asked for ([`pump_backend_events`]).
+    static MORE_WAIT: Cell<bool> = const { Cell::new(false) };
     /// The timer that clears the status bar's notice again (see [`show_notice`]).
     static NOTICE_TIMEOUT: RefCell<Option<TimeoutHandle>> = const { RefCell::new(None) };
 }
 
 /// How long a refusal stays in the status bar before it clears itself.
 const NOTICE_MS: u32 = 8000;
+
+/// How many events the UI handles before it lets input and painting have a
+/// turn. The queue has no end of its own (`protocol::channels`), and a window
+/// that took a long one whole would stand still meanwhile.
+const EVENTS_A_TURN: usize = 1000;
 
 /// Show a sentence in the status bar for a few seconds.
 ///
@@ -71,38 +80,45 @@ pub(crate) fn show_notice_for(store: AppStore, message: String, ms: u32) {
 }
 
 
-/// Drain whatever the backend has posted into the UI, from a backend that has
-/// just put something there.
+/// Handle what the backend has posted, from a backend that has just put
+/// something there: a turn's share of it now ([`EVENTS_A_TURN`]), the rest in
+/// the turns after, in order.
 ///
 /// `app::build_view` registers the processor; a backend calls this (through
 /// `run_on_main_thread`, so it never runs while the backend's own borrow is
 /// live) every time it emits an event. Doing nothing is correct before the UI
-/// has been built and after it is gone.
+/// has been built and after it is gone, and while the rest of a long queue
+/// waits for its turn: a backend that posts thousands of events asks this
+/// many times before the window can draw once.
 pub fn pump_backend_events() {
-    EVENT_PROCESSOR.with(|cell| {
-        if let Some(f) = cell.borrow().as_ref() {
-            f();
-        }
-    });
+    if !MORE_WAIT.get() {
+        take_a_turn();
+    }
 }
 
+fn take_a_turn() {
+    let more = EVENT_PROCESSOR.with(|cell| cell.borrow().as_ref().is_some_and(|handle| handle()));
+    MORE_WAIT.set(more);
+    if more {
+        // Owned by no component, whose end would cancel it.
+        rinch::core::reactive::unowned(|| rinch::core::yield_now(take_a_turn));
+    }
+}
 
-/// Process backend events and update store signals directly.
+/// Process backend events and update store signals directly: at most
+/// [`EVENTS_A_TURN`] of them, answering whether more wait.
 ///
 /// Per-entity signals are updated individually. `tree_structure_version` is
 /// bumped only for structural changes so the tree rebuilds minimally.
-pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn) {
-    let events: Vec<BackendEvent> = store.backend.with(|b| {
-        let Some(backend) = b else { return Vec::new() };
-        let mut events = Vec::new();
-        while let Some(event) = backend.try_recv() {
-            events.push(event);
-        }
-        events
+pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn) -> bool {
+    let (events, more) = store.backend.with(|b| {
+        let Some(backend) = b else { return (Vec::new(), false) };
+        let events: Vec<BackendEvent> = std::iter::from_fn(|| backend.try_recv()).take(EVENTS_A_TURN).collect();
+        (events, !backend.event_rx.is_empty())
     });
 
     if events.is_empty() {
-        return;
+        return false;
     }
 
     for event in &events {
@@ -450,6 +466,7 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
         }
     }
     crate::startup::check(store);
+    more
 }
 
 #[cfg(test)]

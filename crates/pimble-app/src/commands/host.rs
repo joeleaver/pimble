@@ -161,7 +161,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
                     };
                     // Report the new store before the mount, so the tree has
                     // it registered by the time `MountCreated` lands.
-                    let _ = ctx.event_tx.try_send(BackendEvent::StoreOpened { store: added.clone() });
+                    ctx.event_tx.send(BackendEvent::StoreOpened { store: added.clone() });
                     (ctx.signal_ui)();
                     added
                 }

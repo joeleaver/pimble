@@ -21,11 +21,10 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crossbeam_channel::Sender;
 use pimble_core::BlobUrl;
 
 use crate::panes::PaneId;
-use crate::protocol::BackendCommand;
+use crate::protocol::{BackendCommand, CommandSender};
 use crate::state::AppStore;
 
 /// How many bytes of pictures the cache keeps before it lets the least
@@ -36,9 +35,9 @@ const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// How long an asked picture counts as on its way, and how long a picture
 /// that just arrived is kept for those who waited on it. An answer is always
-/// sent, but the backend's event queue is bounded and drops what does not
-/// fit (holding every answer would hold every picture's bytes, which is what
-/// the bound is for); past this the retry pass asks again.
+/// sent, but one behind a long event queue is dropped (`protocol::channels`:
+/// holding every answer would hold every picture's bytes); past this the
+/// retry pass asks again.
 const ASK_TIMEOUT_MS: f64 = 60_000.0;
 
 /// What [`want`] answers.
@@ -91,7 +90,7 @@ struct Shown {
     missing: HashSet<BlobUrl>,
     /// Where `GetBlob` goes. rinch's loader asks from a thread of its own
     /// on the desktop, where the app's state cannot be reached.
-    backend: Option<Sender<BackendCommand>>,
+    backend: Option<CommandSender>,
 }
 
 impl Shown {
@@ -118,14 +117,14 @@ impl Shown {
     }
 
     /// Send `GetBlob` for `url`: when it went, or `None` when the command
-    /// queue was full (the retry pass sends it then).
-    fn send(backend: Option<&Sender<BackendCommand>>, url: BlobUrl, now: f64) -> Option<f64> {
-        let sent = backend.is_some_and(|backend| backend.try_send(BackendCommand::GetBlob { url }).is_ok());
+    /// queue was too long to add to (the retry pass sends it then).
+    fn send(backend: Option<&CommandSender>, url: BlobUrl, now: f64) -> Option<f64> {
+        let sent = backend.is_some_and(|backend| backend.send(BackendCommand::GetBlob { url }));
         sent.then_some(now)
     }
 
     /// The retry pass over what is asked: every ask that never left, or
-    /// whose answer has not come in a timeout (lost on a full event queue),
+    /// whose answer has not come in a timeout (dropped behind a long event queue),
     /// is sent again, whoever waits on it; its answer reaches every waiter
     /// ([`loaded`]: canvases in text, boards). Answers
     /// whether any ask is still outstanding, so the timer runs again.
@@ -351,7 +350,7 @@ mod tests {
         let store = AppStore::new();
         let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(capacity);
         let (_event_tx, event_rx) = bounded::<BackendEvent>(1);
-        store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+        store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
         connect(store);
         (store, cmd_rx)
     }
@@ -412,7 +411,7 @@ mod tests {
         assert_eq!(asked(&commands, url), 0, "held, so never fetched again");
     }
 
-    /// A `GetBlob` that could not be sent (the command queue was full) is
+    /// A `GetBlob` that could not be sent (the command queue was long) is
     /// not waited on: the next look sends it. One that was sent is waited
     /// on until it has been on its way too long to still come.
     #[test]
@@ -435,8 +434,8 @@ mod tests {
     }
 
     /// Nobody has to look again for a picture to come: an ask whose
-    /// `GetBlob` could not be sent, or whose answer was lost on a full event
-    /// queue, is sent again by the retry pass, and the timer runs while any
+    /// `GetBlob` could not be sent, or whose answer was dropped behind a long
+    /// event queue, is sent again by the retry pass, and the timer runs while any
     /// ask is outstanding. The answer then reaches every waiter (canvases
     /// and boards hear `BlobLoaded`).
     #[test]

@@ -147,7 +147,7 @@ mod tests {
         let store = crate::state::AppStore::new();
         let (cmd_tx, commands) = crossbeam_channel::bounded::<BackendCommand>(4);
         let (_event_tx, event_rx) = crossbeam_channel::bounded(1);
-        store.backend.set(Some(crate::protocol::BackendHandle { cmd_tx, event_rx }));
+        store.backend.set(Some(crate::protocol::BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
         let link = "pimble:6f1c2b1e-8d3a-4f63-9a54-2c0f5a1e7b90/0b7e7c4d-1f2a-4c1b-8e3d-5a6b7c8d9e0f";
         super::handed_while(store, false, link, Some("token"), Some(7));
         assert!(commands.try_iter().next().is_none(), "no appLinkTaken, nothing asked");

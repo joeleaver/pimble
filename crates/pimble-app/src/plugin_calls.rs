@@ -10,13 +10,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crossbeam_channel::Sender;
 use futures::future::AbortHandle;
 use pimble_api::{Backend, MaybeSend, MaybeSync, Pimble, Router};
 use pimble_plugin_host::abi::api::{ApiCall, ApiReply};
 use pimble_plugin_host::bridge;
 
-use crate::protocol::{BackendCommand, BackendEvent};
+use crate::protocol::{BackendCommand, BackendEvent, EventSender};
 
 /// What a plugin's calls are made through: the window's own API, or a router.
 pub trait CallsThrough: MaybeSend + MaybeSync + 'static {
@@ -46,14 +45,14 @@ impl PluginCalls {
         &self,
         cmd: BackendCommand,
         through: &Arc<T>,
-        event_tx: &Sender<BackendEvent>,
+        event_tx: &EventSender,
         signal_ui: &Arc<dyn Fn() + Send + Sync>,
     ) -> Option<BackendCommand> {
         match cmd {
             BackendCommand::PluginCall { instance, plugin_id, plugin_name, approval, call_id, call } => {
                 let (through, event_tx, signal_ui, calls) = (through.clone(), event_tx.clone(), signal_ui.clone(), self.clone());
                 let emit = move |event: BackendEvent| {
-                    let _ = event_tx.try_send(event);
+                    event_tx.send(event);
                     signal_ui();
                 };
                 let answered = emit.clone();
