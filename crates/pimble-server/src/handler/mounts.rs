@@ -160,8 +160,12 @@ impl RpcHandler {
         let source_here = {
             let manager = self.store_manager.read().await;
             let here = manager.tree(source).map_or(true, |tree| tree.is_held(source_node));
-            if !here && !manager.awaited_roots(source).is_empty() {
-                return MountState::Connecting;
+            if !here {
+                // A share that ended before its root came brings nothing more.
+                let ended = manager.ended_roots(source);
+                if manager.awaited_roots(source).iter().any(|root| !ended.contains(root)) {
+                    return MountState::Connecting;
+                }
             }
             here
         };

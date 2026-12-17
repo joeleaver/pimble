@@ -155,11 +155,18 @@ pub(super) fn apply_view(store: AppStore, view: &pimble_api::View) {
         if shown {
             structural |= take_entry(store, store_id, node);
         }
-        // A mount left expanded whose source node is here after all: it may
-        // have been asked for before it was, and refused.
+        // A mount whose source node is here after all. One still said to be
+        // waiting for it asks for its state, which nothing else may announce
+        // (the source's link and roots need not change when a folder
+        // arrives), and the answer opens it. One left expanded may have been
+        // asked for before the node was here, and refused.
         for (mount_store, mount_node) in store.mounts_sourced_from_node(store_id, node.id) {
+            if store.mount_awaits_source(mount_store, mount_node) {
+                store.send(BackendCommand::GetMountState { store_id: mount_store, node_id: mount_node });
+                continue;
+            }
             let wanted = store.is_expanded(mount_store, mount_node) && !store.has_children_loaded(mount_store, mount_node);
-            if wanted && !store.mount_awaits_source(mount_store, mount_node) && !store.children_on_their_way(mount_store, mount_node) {
+            if wanted && !store.children_on_their_way(mount_store, mount_node) {
                 load_quietly(store, mount_store, mount_node);
             }
         }

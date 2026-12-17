@@ -30,6 +30,17 @@ fn asks_children(c: &BackendCommand, node: NodeId) -> bool {
     }
 }
 
+/// Whether `c` asks for `node`'s children as a listing nobody pressed for,
+/// whose refusal says nothing (`GetChildren`'s shows a notice).
+fn asks_quietly(c: &BackendCommand, node: NodeId) -> bool {
+    matches!(c, BackendCommand::LoadChildren { nodes, .. } if nodes.contains(&node))
+}
+
+/// Whether `c` asks what state the mount `node` is in.
+fn asks_mount_state(c: &BackendCommand, node: NodeId) -> bool {
+    matches!(c, BackendCommand::GetMountState { node_id, .. } if *node_id == node)
+}
+
 fn pump(store: AppStore) {
     process_backend_events(store, UseTreeReturn::new(UseTreeOptions::default()));
 }

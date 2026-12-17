@@ -146,7 +146,7 @@ fn a_share_the_link_found_itself_is_shown_once_it_arrives() {
 
     events.send(says(Vec::new())).unwrap();
     pump(store);
-    assert!(commands.try_iter().any(|c| asks_children(&c, second)));
+    assert!(commands.try_iter().any(|c| asks_quietly(&c, second)));
     assert_eq!(row(store).children.len(), 2);
 }
 
@@ -174,7 +174,7 @@ fn a_remembered_folder_opens_when_the_root_arrives() {
     events.send(syncing(store_id, Vec::new(), root)).unwrap();
     events.send(BackendEvent::ChildrenLoaded { store_id, parent_id: root, children_store_id: store_id, children: vec![crate::state::row_entry(&folder)] }).unwrap();
     pump(store);
-    assert!(commands.try_iter().any(|c| asks_children(&c, folder.id)), "the folder opens");
+    assert!(commands.try_iter().any(|c| asks_quietly(&c, folder.id)), "the folder opens");
 }
 
 /// A mount left expanded whose source is still arriving is not asked for its
@@ -204,8 +204,16 @@ fn an_expanded_mount_waits_for_its_source() {
     assert!(!commands.try_iter().any(|c| asks_children(&c, mount.id)), "there is nothing to list yet");
     crate::events::row_expanded(store, store_id, mount.id);
     let pressed: Vec<BackendCommand> = commands.try_iter().collect();
-    assert!(pressed.iter().any(|c| matches!(c, BackendCommand::GetMountState { node_id, .. } if *node_id == mount.id)), "opening its row tries the source again");
+    assert!(pressed.iter().any(|c| asks_mount_state(c, mount.id)), "opening its row tries the source again");
     assert!(!pressed.iter().any(|c| asks_children(c, mount.id)));
+
+    // Its source arrives, and nothing says the mount's state changed.
+    let mut source = Node::document("Trips");
+    source.id = source_node;
+    let arrives = || BackendEvent::Shown { view: pimble_api::View { store: source_store, nodes: vec![crate::state::row_entry(&source)], lists: Vec::new(), gone: Vec::new() } };
+    events.send(arrives()).unwrap();
+    pump(store);
+    assert!(commands.try_iter().any(|c| asks_mount_state(&c, mount.id)), "its state is asked for when its source arrives");
 
     events
         .send(BackendEvent::RemoteStoreChange {
@@ -215,16 +223,12 @@ fn an_expanded_mount_waits_for_its_source() {
         })
         .unwrap();
     pump(store);
-    assert!(commands.try_iter().any(|c| asks_children(&c, mount.id)), "and it opens once there is");
+    assert!(commands.try_iter().any(|c| asks_quietly(&c, mount.id)), "and it opens once there is");
 
     // Refused after all (the source folder was not here): nothing is said,
     // and it is asked for again when that folder arrives.
     events.send(BackendEvent::ChildrenNotLoaded { store_id, parent_id: mount.id }).unwrap();
-    let mut source = Node::document("Trips");
-    source.id = source_node;
-    let view = pimble_api::View { store: source_store, nodes: vec![crate::state::row_entry(&source)], lists: Vec::new(), gone: Vec::new() };
-    events.send(BackendEvent::Shown { view }).unwrap();
+    events.send(arrives()).unwrap();
     pump(store);
-    assert!(untracked(|| store.notice.get()).is_empty(), "nothing was asked for by a person");
-    assert!(commands.try_iter().any(|c| asks_children(&c, mount.id)), "it opens when its source arrives");
+    assert!(commands.try_iter().any(|c| asks_quietly(&c, mount.id)), "it opens when its source arrives");
 }
