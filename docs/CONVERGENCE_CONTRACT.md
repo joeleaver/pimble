@@ -488,8 +488,8 @@ an append and a report) therefore ended its own connection, and so did a device'
 one, by overrunning the server's in-process broadcast of local changes (1024 too) with its own
 applies. Now a task of its own reads the subscription for the whole connection
 (`vault_link/inbox.rs`): it drops the link's own echoes and holds up to 8 MiB of what others
-said; past that it lets go, and the link runs `recheck` at once instead of dropping. And whatever
-the link waits for, it keeps hearing what changes here (`vault_link/local_changes.rs`), sends each
+said; past that it lets go, and the link runs `recheck` at once instead of dropping. And while
+a connected link waits for its remote, it keeps hearing what changes here (`vault_link/local_changes.rs`), sends each
 document that changed once afterwards, and when the connection ends first marks them on the disk
 for the next reconcile. `tests/vault_first_sync.rs` syncs 1,500 documents up and down over one
 connection each, then deletes them all at once.
