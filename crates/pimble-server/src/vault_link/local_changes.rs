@@ -122,8 +122,7 @@ impl LocalChanges {
 
     /// The connection is gone: what was to be sent is for the next one's
     /// reconcile. Written down at once: the wait for that connection can be
-    /// long, and a new document of a share's member whose mark was lost with
-    /// the process is never offered again.
+    /// long, and the process can end during it.
     pub(super) async fn leave_to_reconcile(&mut self, progress: &mut Progress) {
         while let Some(doc_id) = self.next_to_send() {
             progress.mark_dirty(&doc_id);

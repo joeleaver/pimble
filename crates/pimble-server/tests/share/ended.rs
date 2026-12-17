@@ -254,11 +254,11 @@ async fn a_share_granted_again_is_added_again_to_the_replica_that_kept_it() {
 /// Found by the browser's own server (docs/ONE_CODEBASE_CONTRACT.md wave 4,
 /// a note made with no network, the page reloaded before the network came
 /// back): a member's create made while the link was down reached nobody,
-/// ever. To a member, a document the remote never listed is offered only when
-/// the link marked it changed here, and the link wrote its marks only at the
-/// end of each backoff wait: a device stopped inside one (a tab reloaded, a
-/// crash, a quit: a stop aborts the link) forgot the create, and every later
-/// reconcile passed over it.
+/// ever. The link wrote down what changed only at the end of each backoff
+/// wait, so a device stopped inside one (a tab reloaded, a crash, a quit: a
+/// stop aborts the link) forgot it. A create goes out without that mark since
+/// (`unsent.rs`); a deletion within a document may have nothing else, so the
+/// mark itself is checked too.
 #[tokio::test]
 async fn a_members_create_made_while_down_reaches_the_owner_after_a_stop_inside_the_wait() {
     let env = spawn_env().await;
@@ -283,6 +283,10 @@ async fn a_members_create_made_while_down_reaches_the_owner_after_a_stop_inside_
     // Stopped inside the wait: the documents are written, the link aborted.
     b.stop().await.unwrap();
     drop(bob);
+    let record = tfs::read(&b_dir.path().join("stores").join(store_id.to_string()).join("sync-state.json")).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    let marks = record["vault"]["dirty"].as_array().cloned().unwrap_or_default();
+    assert!(marks.contains(&serde_json::json!(made.to_string())), "marked on the disk during the wait: {marks:?}");
     env.relay.restore();
 
     let (mut b, bob) = start_device_in(b_dir.path()).await;

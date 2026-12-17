@@ -23,6 +23,9 @@
 //! server starts inside itself, the tunnel client, the vault links, the
 //! share upkeep, and the JWT verification between all of them.
 
+#[path = "../common/device_disk.rs"]
+#[allow(dead_code)]
+mod device_disk;
 #[path = "../common/settle.rs"]
 mod settle;
 
@@ -37,6 +40,7 @@ mod large;
 mod pictures;
 mod sharing;
 mod twin;
+mod unsent;
 
 use accounts_stub::*;
 use env::*;
