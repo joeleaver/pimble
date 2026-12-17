@@ -75,6 +75,7 @@ pub mod discussions;
 pub mod doc_session;
 pub mod personal;
 pub mod places;
+mod plain_words;
 pub mod properties;
 pub mod views;
 pub mod startup;

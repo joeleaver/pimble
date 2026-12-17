@@ -28,6 +28,7 @@ mod view;
 
 pub(crate) use links::{follow_resolution, reveal_in_tree};
 pub(crate) use panes::rejudge_panes;
+pub(crate) use view::row_expanded;
 use links::restore_resolved;
 use view::{apply_view, take_node};
 
@@ -123,6 +124,8 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
 
             BackendEvent::Failed { asked, message } => connection::failed(store, asked, message),
 
+            BackendEvent::ConnectionFailed { message } => connection::connection_failed(store, message),
+
             BackendEvent::Error { message } => connection::error(store, message),
 
             BackendEvent::StoreOpened { store: opened_store } => stores::store_opened(store, tree_state, opened_store),
@@ -130,6 +133,8 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
             BackendEvent::StoreCreated { store_id, root_node_id } => stores::store_created(store, store_id, root_node_id),
 
             BackendEvent::StoresListed { stores } => stores::stores_listed(store, tree_state, stores),
+
+            BackendEvent::ChildrenNotLoaded { store_id, parent_id } => nodes::children_not_loaded(store, *store_id, *parent_id),
 
             BackendEvent::ChildrenLoaded { store_id, parent_id, children_store_id, children } => {
                 nodes::children_loaded(store, store_id, parent_id, children_store_id, children);
@@ -175,8 +180,12 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
                 crate::metanodes::parent_not_loaded(*store_id, *node_id);
                 // A pane waiting for it says so, and asks again when it can
                 // succeed (`pane_view::opening::retry`).
-                crate::pane_view::opening::failed(store, *store_id, *node_id, message);
-                connection::error(store, message);
+                let sentence = crate::plain_words::plain_words(message);
+                if crate::pane_view::opening::failed(store, *store_id, *node_id, &sentence) {
+                    tracing::warn!("A pane's document could not be opened: {}", crate::protocol::unquoted(&message));
+                } else {
+                    connection::error(store, message);
+                }
             }
 
             BackendEvent::Shown { view } => {
@@ -349,8 +358,8 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
 
             BackendEvent::RemoteStoresListed { url, result } => sync::remote_stores_listed(store, url, result),
 
-            BackendEvent::StoreSyncChanged { store_id, remote, state, sync_mode, access, read_only_roots, ended_roots, relay, owner_offline, waiting, out_of_step } => {
-                let changed = sync::SyncChanged { store_id, remote, state, sync_mode, access, read_only_roots, ended_roots, relay, owner_offline, waiting, out_of_step };
+            BackendEvent::StoreSyncChanged { store_id, remote, state, sync_mode, access, read_only_roots, ended_roots, awaited_roots, root_node_id, roots, relay, owner_offline, waiting, out_of_step } => {
+                let changed = sync::SyncChanged { store_id, remote, state, sync_mode, access, read_only_roots, ended_roots, awaited_roots, root_node_id, roots, relay, owner_offline, waiting, out_of_step };
                 sync::store_sync_changed(store, tree_state, changed)
             }
 

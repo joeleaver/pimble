@@ -124,7 +124,7 @@ impl Local {
                 // the banner for it is the app's update UI
                 // (docs/FORMAT_GATE_CONTRACT.md section 5).
                 let message = if inner.ever { format!("Reconnection failed: {e}") } else { format!("Failed to connect: {e}") };
-                self.emit(BackendEvent::Error { message });
+                self.emit(BackendEvent::ConnectionFailed { message });
                 return Err(e.sentence);
             }
         };

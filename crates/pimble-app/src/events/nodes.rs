@@ -30,6 +30,13 @@ pub(super) fn children_loaded(
     store.bump_tree_structure();
 }
 
+/// `BackendEvent::ChildrenNotLoaded`: no longer waited for, so the row's
+/// spinner goes and the next need asks again.
+pub(super) fn children_not_loaded(store: AppStore, store_id: StoreId, parent_id: NodeId) {
+    store.children_arrived(store_id, parent_id);
+    store.bump_tree_structure();
+}
+
 /// `BackendEvent::NodeMoved`.
 pub(super) fn node_moved(
     store: AppStore,
@@ -104,9 +111,9 @@ pub(super) fn node_created(
         crate::discussions::created(store, *request, *store_id, *node_id, None);
     }
     tracing::info!("Node created: {:?}/{:?} under {:?}", store_id, node_id, parent_id);
-    let parent = parent_id.unwrap_or_else(|| {
-        store.root_node_id(*store_id).unwrap()
-    });
+    // Made under a root this device has not been told of: the store's next
+    // listing shows it.
+    let Some(parent) = parent_id.or_else(|| store.root_node_id(*store_id)) else { return };
     // A node the explorer made (a text or a query metanode): the cursor
     // goes to it, it opens in the focused pane (a metanode shows its
     // setup), and its row starts renaming once drawn. Opening leaves the
@@ -250,6 +257,13 @@ pub(super) fn store_changed(
             // Carries only the state — keep whatever remote endpoint
             // is already known (decision 6, docs/SYNC_CONTRACT.md).
             store.update_sync_state(*store_id, state.clone());
+            // Said again as a root still on its way arrives, whatever the
+            // state is (`Store::awaited_roots`).
+            let awaits_roots = store.awaits_roots(*store_id);
+            if awaits_roots {
+                // The row's spinner follows the state.
+                store.bump_tree_structure();
+            }
             crate::update_required::link_state(store, state);
             // A link reads how the account holds the store each
             // time it connects, and connects again when the grant
@@ -261,7 +275,7 @@ pub(super) fn store_changed(
             // on `Syncing`, which a link announces before it has
             // read anything: the `Synced` or `Offline` that
             // follows is the one that knows.
-            if !matches!(state, pimble_core::SyncState::Syncing) {
+            if awaits_roots || !matches!(state, pimble_core::SyncState::Syncing) {
                 store.send(BackendCommand::GetStoreSync { store_id: *store_id });
             }
         }

@@ -164,6 +164,19 @@ impl LocalStore {
         awaited.into_iter().collect()
     }
 
+    /// The roots this store does not hold (`pimble_core::Store::awaited_roots`):
+    /// a replica's, until its pull brings them. A whole replica's is the
+    /// manifest's root, which for an encrypted store is a placeholder no
+    /// document will ever have: the real root is put in its place when it
+    /// arrives (`StoreManager::set_root_node_id`), and nothing is awaited
+    /// from then on.
+    pub fn awaited_roots(&self) -> Vec<NodeId> {
+        let held = |root: &NodeId| self.tree.entry(*root).is_some_and(|held| held.fields.is_some());
+        let whole = [self.manifest.root_node_id];
+        let roots: &[NodeId] = if self.is_partial() { &self.manifest.scope_roots } else { &whole };
+        roots.iter().copied().filter(|root| !held(root)).collect()
+    }
+
     /// Add a scope root to a partial replica (a second share of the same
     /// store reaching this device). The first root stays the tree's root;
     /// adding one already present changes nothing. Answers the `seq` the

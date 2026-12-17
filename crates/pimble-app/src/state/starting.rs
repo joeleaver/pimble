@@ -97,6 +97,7 @@ impl AppStore {
             opening_stores: Signal::new(Vec::new()),
             slow_children: Signal::new(HashSet::new()),
             children_pending: Signal::new(HashSet::new()),
+            mounts_to_ask: Signal::new(HashSet::new()),
             cloud_url: Signal::new(String::new()),
             settings: Signal::new(None),
             account_modal_url: Signal::new(String::new()),

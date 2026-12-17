@@ -91,6 +91,12 @@ impl StoreManager {
 
             self.open_registered_store(current_store).await?;
 
+            // A replica's root still on its way has nothing under it to walk
+            // yet (`Store::awaited_roots`); the mount shows it when it lands.
+            if self.awaited_roots(current_store).contains(&current_node) {
+                continue;
+            }
+
             let node = self.local(current_store)?.get_node_without_content(current_node)?;
 
             if node.is_mount() {

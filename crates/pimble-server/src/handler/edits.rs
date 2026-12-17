@@ -219,8 +219,9 @@ impl RpcHandler {
         placement: Placement,
     ) -> Result<NodeUpdateEffect, ErrorObjectOwned> {
         let source = writer.client_id;
-        let (effect, kinds, released, entry) = {
+        let (effect, kinds, released, entry, awaited_roots) = {
             let mut manager = self.store_manager.write().await;
+            let awaited_roots = manager.awaited_roots(store_id);
             if placement == Placement::Judged {
                 manager.judge_placement(store_id, node_id, update).await.map_err(to_rpc_error)?;
             }
@@ -283,7 +284,7 @@ impl RpcHandler {
             // vault client makes too (`pimble_crdt::derive_changes`).
             let kinds: Vec<StoreChangeKind> =
                 derive_changes(node_id, tree.root(), before.as_ref(), after.as_ref(), effect).into_iter().map(StoreChangeKind::from).collect();
-            (effect, kinds, released, announced_entry(node_id, before.as_ref(), after.as_ref()))
+            (effect, kinds, released, announced_entry(node_id, before.as_ref(), after.as_ref()), awaited_roots)
         };
 
         self.schedule_content_flush(store_id);
@@ -298,8 +299,9 @@ impl RpcHandler {
 
         if effect.structure {
             // A replica created around a placeholder root (a vault twin's)
-            // learns its real root from the documents as they arrive.
-            self.adopt_document_root(store_id).await;
+            // learns its real root from the documents as they arrive, and
+            // whoever shows the store learns that a root has.
+            self.settle_roots(store_id, &awaited_roots).await;
             match repair {
                 Repair::Debounced => self.schedule_repair(store_id),
                 Repair::Later => {}

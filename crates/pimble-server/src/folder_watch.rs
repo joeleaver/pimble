@@ -218,7 +218,7 @@ impl RpcHandler {
     /// Announce what merges from the folder changed, as `apply_node_update_from`
     /// announces a peer's update.
     pub(crate) async fn announce_folder_merges(&self, store_id: StoreId) {
-        let (merges, root, regressed) = {
+        let (merges, root, regressed, awaited) = {
             let manager = self.store_manager_handle();
             if !manager.read().await.has_folder_merges(store_id) {
                 return;
@@ -227,8 +227,14 @@ impl RpcHandler {
             let merges = manager.take_folder_merges(store_id);
             // Every regressed document came with a folder merge of its own.
             let regressed = manager.take_regressed(store_id);
+            // The roots that were still on their way before these merges.
+            let mut awaited = manager.awaited_roots(store_id);
+            if let Ok(store) = manager.get_store_info(store_id) {
+                let held = store.held_roots();
+                awaited.extend(merges.iter().filter(|merge| merge.before.is_none()).map(|merge| merge.node_id).filter(|id| held.contains(id)));
+            }
             let Ok(tree) = manager.tree(store_id) else { return };
-            (merges, tree.root(), regressed)
+            (merges, tree.root(), regressed, awaited)
         };
         if !regressed.is_empty() {
             self.restore_regressed(store_id, &regressed).await;
@@ -249,7 +255,7 @@ impl RpcHandler {
             }
         }
         if structure {
-            self.adopt_document_root(store_id).await;
+            self.settle_roots(store_id, &awaited).await;
             self.schedule_repair(store_id);
         }
     }
