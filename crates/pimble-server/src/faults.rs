@@ -19,6 +19,9 @@
 //!   rather than every 200, so snapshots land while another device reads.
 //! - [`LinkFaults::set_page_bytes`]: the link reads logs in pages this small,
 //!   so a read spans many pages and a snapshot can land between two.
+//! - [`LinkFaults::set_inbox_bytes`]: the link's inbox holds this little of
+//!   what the remote says before it lets go and asks again
+//!   (`crate::vault_link`, `Inbox`).
 //! - [`LinkFaults::set_report_debounce`]: reports go this soon after a change
 //!   rather than 5 s, so a test settles in seconds.
 //! - [`LinkFaults::set_deaf_to_reports`]: the link answers no other device's
@@ -47,6 +50,9 @@ pub struct LinkFaults {
     drop_notifications: AtomicU32,
     snapshot_every: AtomicU64,
     page_bytes: AtomicU64,
+    inbox_bytes: AtomicU64,
+    /// Times a link asked again because its inbox had let go.
+    asked_again: AtomicU32,
     report_debounce_ms: AtomicU64,
     deaf_to_reports: AtomicBool,
     /// How many of each fault actually happened, for a test to say what it
@@ -88,6 +94,21 @@ impl LinkFaults {
     /// Logs are read in pages of at most `bytes` (0: the usual).
     pub fn set_page_bytes(&self, bytes: u64) {
         self.page_bytes.store(bytes, Ordering::SeqCst);
+    }
+
+    /// The inbox holds at most `bytes` of notifications (0: the usual).
+    pub fn set_inbox_bytes(&self, bytes: u64) {
+        self.inbox_bytes.store(bytes, Ordering::SeqCst);
+    }
+
+    /// How many times the link's inbox let go and the link asked the remote
+    /// for what it had held.
+    pub fn asked_again(&self) -> u32 {
+        self.asked_again.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn note_asked_again(&self) {
+        self.asked_again.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Reports go `after` a change (zero: the usual 5 s).
@@ -141,6 +162,10 @@ impl LinkFaults {
 
     pub(crate) fn page_bytes(&self) -> Option<u64> {
         Some(self.page_bytes.load(Ordering::SeqCst)).filter(|n| *n > 0)
+    }
+
+    pub(crate) fn inbox_bytes(&self) -> Option<usize> {
+        Some(self.inbox_bytes.load(Ordering::SeqCst)).filter(|n| *n > 0).map(|n| n as usize)
     }
 
     pub(crate) fn report_debounce(&self) -> Option<Duration> {

@@ -481,6 +481,18 @@ two by default; `PIMBLE_LINK_PARALLEL=4` runs four at a time.
 
 The five seeds replayed pass with both fixes, and the sweep below.
 
+**The link no longer loses notifications by being busy** (2026-12-17). The client closes a
+subscription once 1024 of its notifications wait unread, and a link read its own only between
+pieces of work. The first upload of a store of more than about 500 documents (each comes back as
+an append and a report) therefore ended its own connection, and so did a device's first read of
+one, by overrunning the server's in-process broadcast of local changes (1024 too) with its own
+applies. Now a task of its own reads the subscription for the whole connection
+(`vault_link/inbox.rs`): it drops the link's own echoes and holds up to 8 MiB of what others
+said; past that it lets go, and the link runs `recheck` at once instead of dropping. And while a
+link does something long it keeps hearing what changes here (`vault_link/local_changes.rs`), and
+sends each document that changed once after it. `tests/vault_first_sync.rs` syncs 1,200 documents
+up and down over one connection each.
+
 Found beside it, running the web crate's tests: `pimble_crdt::advance_state_vector` encoded in
 yrs's map order, so an advanced `known_sv`/`pushed_sv` and a document's own (canonical, wave 2)
 vector could hold the same clocks and differ as bytes (`a_new_epoch_makes_the_page_forget_what_it_read`

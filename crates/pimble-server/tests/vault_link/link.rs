@@ -488,6 +488,21 @@ async fn wait_children_nonempty(client: &PimbleClient, store_id: StoreId, node_i
     }
 }
 
+/// Type into `doc_id` until its hosted log holds `head` entries, answering
+/// the last edit's text. Not one entry per edit: edits made while the link is
+/// busy with something long go as one (`LocalChanges`).
+async fn type_until_head(env: &Env, client: &PimbleClient, store_id: StoreId, doc_id: NodeId, head: u64) -> String {
+    let mut last = String::new();
+    for i in 0..2000 {
+        last = format!("edit {i}.");
+        seed_content(client, store_id, doc_id, "editor", &last).await;
+        if i % 10 == 9 && env.h_admin.vault_fetch(store_id, VaultDocId::Node(doc_id), 0).await.unwrap().head >= head {
+            return last;
+        }
+    }
+    panic!("2000 edits left the hosted log under {head} entries");
+}
+
 #[tokio::test]
 async fn a_snapshot_is_uploaded_after_200_updates_and_a_fresh_server_reads_it() {
     let env = spawn_env().await;
@@ -500,11 +515,8 @@ async fn a_snapshot_is_uploaded_after_200_updates_and_a_fresh_server_reads_it() 
     let seeded = wait_until(Duration::from_secs(10), || async { env.h_admin.vault_list_docs(store_id).await.map(|d| !d.is_empty()).unwrap_or(false) }).await;
     assert!(seeded, "hosting must seed at least the tree document");
 
-    // 200 more appends to the node document (the seed above was already
-    // one). Small, distinct texts so a merge failure would be obvious.
-    for i in 0..200 {
-        seed_content(&client_a, store_id, doc_id, "editor", &format!("edit {i}")).await;
-    }
+    // Small, distinct texts so a merge failure would be obvious.
+    let last_edit = type_until_head(&env, &client_a, store_id, doc_id, 200).await;
 
     let doc_key = VaultDocId::Node(doc_id);
     let snapshotted = wait_until(Duration::from_secs(20), || async {
@@ -526,7 +538,7 @@ async fn a_snapshot_is_uploaded_after_200_updates_and_a_fresh_server_reads_it() 
     assert_eq!(c_children.len(), 1);
     let c_doc_id = c_children[0].id;
 
-    let has_last_edit = wait_until(Duration::from_secs(10), || async { node_text(&client_c, store_id, c_doc_id).await.contains("edit 199") }).await;
+    let has_last_edit = wait_until(Duration::from_secs(10), || async { node_text(&client_c, store_id, c_doc_id).await.contains(&last_edit) }).await;
     assert!(has_last_edit, "a fresh server must recover the full content via the snapshot");
 
     a.stop().await.unwrap();
@@ -566,14 +578,7 @@ async fn a_snapshot_never_covers_an_entry_this_device_did_not_apply() {
         .await
         .expect("the other device's append is taken");
 
-    for i in 0..210 {
-        seed_content(&client_a, store_id, doc_id, "editor", &format!("edit {i}")).await;
-    }
-    let pushed = wait_until(Duration::from_secs(30), || async {
-        env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.map(|f| f.head >= foreign_seq + 210).unwrap_or(false)
-    })
-    .await;
-    assert!(pushed, "A's edits reach the hosted log");
+    type_until_head(&env, &client_a, store_id, doc_id, foreign_seq + 210).await;
     // Long enough for a snapshot upload to have happened if one were coming.
     tokio::time::sleep(Duration::from_millis(500)).await;
 

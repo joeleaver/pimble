@@ -17,7 +17,7 @@ impl std::error::Error for OwnerOffline {}
 
 /// Wait out a backoff, recording which documents change locally meanwhile.
 pub(super) async fn note_local_changes_for(
-    local_rx: &mut broadcast::Receiver<LocalChange>,
+    local: &mut LocalChanges,
     progress: &mut Progress,
     store_id: StoreId,
     link_id: &str,
@@ -27,7 +27,7 @@ pub(super) async fn note_local_changes_for(
     loop {
         tokio::select! {
             _ = &mut deadline => break,
-            change = local_rx.recv() => match change {
+            change = local.recv() => match change {
                 // On the disk at once, not at the end of the wait: a device
                 // stopped in it (a browser tab closed, a crash) must still
                 // know at its next start what changed here. Only a document
@@ -162,7 +162,7 @@ pub(super) async fn connect_and_sync(
     key_id: Uuid,
     link_id: &str,
     link: &LinkState,
-    local_rx: &mut broadcast::Receiver<LocalChange>,
+    local: &mut LocalChanges,
     progress: &mut Progress,
     reached_synced: &mut bool,
     reached: &mut Option<Reached>,
@@ -202,14 +202,17 @@ pub(super) async fn connect_and_sync(
     let remote_formats = crate::format_link::check_remote(handler, &client, store_id).await?;
     progress.remote = remote_formats;
     let subscribed = if progress.reports_enabled { client.subscribe_store_changes_with_reports(store_id).await } else { client.subscribe_store_changes(store_id).await };
-    let mut remote_sub = subscribed.map_err(|e| crate::format_link::refused(e, format_args!("subscribe to {} storeChanged failed", endpoint)))?;
+    let remote_sub = subscribed.map_err(|e| crate::format_link::refused(e, format_args!("subscribe to {} storeChanged failed", endpoint)))?;
+
+    // Read from here on by a task of its own, whatever this one is busy with.
+    let inbox = Inbox::reading(handler, remote_sub, link_id, &progress.device);
 
     // Whatever changed locally while no connection was up is not pushed as
     // the deltas it arrived as (the link was not there to push them in
     // order); the documents are marked and the reconcile pushes what the
     // remote lacks of each.
     loop {
-        match local_rx.try_recv() {
+        match local.try_recv() {
             Ok(change) => progress.note(store_id, link_id, &change),
             Err(broadcast::error::TryRecvError::Lagged(_)) => progress.mark_all_dirty(),
             Err(_) => break,
@@ -217,7 +220,8 @@ pub(super) async fn connect_and_sync(
     }
 
     let echoes = Arc::new(EchoTracker::new());
-    full_reconcile(handler, &client, store_id, key_id, link_id, progress, &echoes).await?;
+    local.during(store_id, link_id, full_reconcile(handler, &client, store_id, key_id, link_id, progress, &echoes)).await?;
+    send_changed(handler, &client, store_id, key_id, link_id, &echoes, progress, local).await?;
 
     let runtime = handler.runtime().clone();
     let mut save_tick = runtime.interval(PROGRESS_SAVE_EVERY);
@@ -260,7 +264,8 @@ pub(super) async fn connect_and_sync(
 
     // What the other devices say they hold, answered, and then what this one
     // holds, said (docs/CONVERGENCE_CONTRACT.md sections 1-2).
-    compare_at_connect(handler, &client, store_id, key_id, link_id, &echoes, progress).await?;
+    local.reporting_all();
+    local.during(store_id, link_id, compare_at_connect(handler, &client, store_id, key_id, link_id, &echoes, progress)).await?;
 
     let steps_every = steps_every(handler.out_of_step_after());
     let mut steps_tick = runtime.interval_at(runtime.now() + steps_every, steps_every);
@@ -275,10 +280,20 @@ pub(super) async fn connect_and_sync(
     let mut recheck_tick = runtime.interval_at(runtime.now() + recheck_every, recheck_every);
 
     loop {
+        // What changed here while the last turn was busy with something long.
+        local.hand_over(store_id, &mut shares.upkeep, progress);
+        let missed = local.take_missed();
+        if missed > 0 {
+            return Err(missed_local_changes(missed, progress).await);
+        }
+        send_changed(handler, &client, store_id, key_id, link_id, &echoes, progress, local).await?;
         flush_waiting(handler, link, progress).await;
         let next_report = progress.next_report_due();
         let cursor_save = progress.cursor_save_due;
         tokio::select! {
+            // More changed while those were sent: round again, the other
+            // branches getting their turns in between.
+            () = std::future::ready(()), if local.has_more() => {}
             // Read positions, a moment after they moved, behind their
             // documents (`Progress::save_if_unsaved`).
             _ = runtime.sleep_until(cursor_save.unwrap_or_else(|| runtime.now())), if cursor_save.is_some() => {
@@ -292,7 +307,7 @@ pub(super) async fn connect_and_sync(
             }
             _ = runtime.sleep_until(next_report.unwrap_or_else(|| runtime.now())), if next_report.is_some() => {
                 let due = progress.take_due_reports();
-                send_reports(handler, &client, store_id, key_id, due, progress).await?;
+                local.during(store_id, link_id, send_reports(handler, &client, store_id, key_id, due, progress)).await?;
             }
             _ = announce_check.tick(), if announce_by.is_some() => {
                 let waited_out = announce_by.is_some_and(|by| runtime.now() >= by);
@@ -302,7 +317,7 @@ pub(super) async fn connect_and_sync(
                 }
             }
             _ = recheck_tick.tick() => {
-                recheck(handler, &client, store_id, key_id, link_id, &echoes, progress).await?;
+                local.during(store_id, link_id, recheck(handler, &client, store_id, key_id, link_id, &echoes, progress)).await?;
             }
             _ = fault_tick.tick(), if faults_on => {
                 if handler.link_faults().is_some_and(|faults| faults.is_offline()) {
@@ -310,20 +325,26 @@ pub(super) async fn connect_and_sync(
                     return Err(anyhow::anyhow!("this device lost its network (a fault the test injected)"));
                 }
             }
-            item = remote_sub.next() => {
-                match item {
-                    Some(Ok(_)) if handler.link_faults().is_some_and(|faults| faults.take_dropped_notification()) => {
+            arrival = inbox.next() => {
+                match arrival {
+                    Arrival::Notification(_) if handler.link_faults().is_some_and(|faults| faults.take_dropped_notification()) => {
                         debug!("Vault link for store {}: a notification from the remote was lost (a fault the test injected)", store_id);
                     }
-                    Some(Ok(notif)) => {
-                        handle_remote_notification(handler, &client, store_id, key_id, link_id, notif, &echoes, progress).await?;
+                    Arrival::Notification(notif) => {
+                        handle_remote_notification(handler, &client, store_id, key_id, link_id, *notif, &echoes, progress).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
-                    Some(Err(e)) => return Err(anyhow::anyhow!("remote notification decode error: {}", e)),
-                    None => return Err(anyhow::anyhow!("remote subscription closed")),
+                    Arrival::Behind => {
+                        info!("Vault link for store {}: more came from the remote than this link holds at once; asking what it missed", store_id);
+                        local.during(store_id, link_id, recheck(handler, &client, store_id, key_id, link_id, &echoes, progress)).await?;
+                        if let Some(faults) = handler.link_faults() {
+                            faults.note_asked_again();
+                        }
+                    }
+                    Arrival::Ended(reason) => return Err(anyhow::anyhow!(reason)),
                 }
             }
-            change = local_rx.recv() => {
+            change = local.recv() => {
                 match change {
                     Ok(local_change) => {
                         // Whoever made it, this link's own applies included:
@@ -347,9 +368,7 @@ pub(super) async fn connect_and_sync(
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
-                        progress.mark_all_dirty();
-                        progress.save_if_unsaved().await;
-                        return Err(anyhow::anyhow!("missed {} local notifications (broadcast lag); reconnecting to reconcile", n));
+                        return Err(missed_local_changes(n, progress).await);
                     }
                     Err(broadcast::error::RecvError::Closed) => {
                         return Err(anyhow::anyhow!("local change broadcast closed"));
@@ -378,14 +397,14 @@ pub(super) async fn connect_and_sync(
             // branches above.
             _ = crate::share::until(&runtime, shares.upkeep.due()) => {
                 let mut session = LinkSession { handler, client: &client, store_id, link_key_id: key_id, progress: &mut *progress, calls: 0 };
-                if let Err(e) = shares.upkeep.run(&mut session, &shares.sweep_kick).await {
+                if let Err(e) = local.during(store_id, link_id, shares.upkeep.run(&mut session, &shares.sweep_kick)).await {
                     warn!("Vault link for store {}: share upkeep failed ({}); trying again shortly", store_id, e);
                     shares.upkeep.retry_later();
                 }
             }
             command = shares.next_command() => {
                 if let ShareCommand::ReadAgain(ids) = command {
-                    read_again(handler, &client, store_id, link_id, &ids, progress).await?;
+                    local.during(store_id, link_id, read_again(handler, &client, store_id, link_id, &ids, progress)).await?;
                     continue;
                 }
                 if let ShareCommand::Resend(ids) = command {
@@ -406,7 +425,7 @@ pub(super) async fn connect_and_sync(
                             debug!("Vault link for store {}: node {} was sent again whole as it is now already; not again", store_id, id);
                             continue;
                         }
-                        match push_full(handler, &client, store_id, doc_id.clone(), key_id, link_id, &echoes, progress).await {
+                        match local.during(store_id, link_id, push_full(handler, &client, store_id, doc_id.clone(), key_id, link_id, &echoes, progress)).await {
                             Ok(()) => {
                                 if let Some(state) = state {
                                     progress.resent.insert(doc_id.as_str(), state);
@@ -418,7 +437,7 @@ pub(super) async fn connect_and_sync(
                     continue;
                 }
                 let mut session = LinkSession { handler, client: &client, store_id, link_key_id: key_id, progress: &mut *progress, calls: 0 };
-                if let Err(e) = shares.upkeep.command(&mut session, command, &shares.sweep_kick).await {
+                if let Err(e) = local.during(store_id, link_id, shares.upkeep.command(&mut session, command, &shares.sweep_kick)).await {
                     warn!("Vault link for store {}: share upkeep failed ({}); trying again shortly", store_id, e);
                     shares.upkeep.retry_later();
                 }
@@ -426,12 +445,20 @@ pub(super) async fn connect_and_sync(
             _ = &mut awaited_poll => {
                 // Quiet again the moment nothing is awaited; slower while
                 // what is awaited stays away.
-                let pulled = pull_pending(handler, &client, store_id, link_id, progress).await?;
+                let pulled = local.during(store_id, link_id, pull_pending(handler, &client, store_id, link_id, progress)).await?;
                 awaited_wait = if pulled { AWAITED_POLL } else { (awaited_wait * 2).min(MAX_AWAITED_POLL) };
                 awaited_poll.reset(runtime.now() + awaited_wait);
             }
         }
     }
+}
+
+/// `missed` changes made here went by unread: which documents they were of is
+/// not known, so every one is offered at the next connect.
+async fn missed_local_changes(missed: u64, progress: &mut Progress) -> anyhow::Error {
+    progress.mark_all_dirty();
+    progress.save_if_unsaved().await;
+    anyhow::anyhow!("missed {} local notifications (broadcast lag); reconnecting to reconcile", missed)
 }
 
 /// Ask the accounts service again who is who in the store's shares
