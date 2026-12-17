@@ -35,6 +35,9 @@ pub struct Unsaved {
     /// Which question the next answer is to; an answer to an older one (the
     /// person dismissed the dialog, or asked again) changes nothing.
     ask: u64,
+    /// How many commands the window had sent when the question went out
+    /// (`crate::protocol::sent`).
+    sent: u64,
 }
 
 /// What an answer to "is everything saved?" means for an app being left.
@@ -42,6 +45,8 @@ pub struct Unsaved {
 pub enum Answer {
     /// Everything is on disk: leave now.
     Go(Leave),
+    /// Everything was, but the window has sent more since: ask again.
+    Again(Leave),
     /// Something is not, and the dialog says so.
     Ask,
     /// Nobody is waiting for this answer any more.
@@ -80,7 +85,8 @@ impl Unsaved {
     }
 
     /// The app is asked to be left, or to try again: the question to send.
-    pub fn leave(&mut self, leave: Leave) -> u64 {
+    /// `sent`: how many commands went out before it, itself included.
+    pub fn leave(&mut self, leave: Leave, sent: u64) -> u64 {
         if self.leaving.is_none() {
             // A dialog about closed stores gives way to the one about all.
             self.stores.clear();
@@ -88,21 +94,30 @@ impl Unsaved {
         }
         self.leaving = Some(leave);
         self.trying = true;
+        self.sent = sent;
         self.ask += 1;
         self.ask
     }
 
     /// Question `ask` has been waiting a moment: the dialog says so, and
-    /// offers to leave without the answer.
+    /// offers to leave without the answer, or to ask again (a question the
+    /// backend was too far behind to take is never answered).
     pub fn waited(&mut self, ask: u64) -> bool {
-        let late = ask == self.ask && self.leaving.is_some() && self.trying && !self.shown;
-        self.shown |= late;
-        late
+        if ask != self.ask || self.leaving.is_none() || !self.trying {
+            return false;
+        }
+        self.trying = false;
+        !std::mem::replace(&mut self.shown, true)
     }
 
-    /// The answer to question `ask`: the stores that are not saved.
-    pub fn answered(&mut self, ask: u64, unsaved: Vec<UnsavedStore>) -> Answer {
+    /// The answer to question `ask`: the stores that are not saved. `sent`:
+    /// how many commands have gone out by now; the answer knows nothing of
+    /// the ones after the question.
+    pub fn answered(&mut self, ask: u64, unsaved: Vec<UnsavedStore>, sent: u64) -> Answer {
         let Some(leave) = self.leaving.filter(|_| ask == self.ask) else { return Answer::Stale };
+        if unsaved.is_empty() && sent != self.sent {
+            return Answer::Again(leave);
+        }
         if unsaved.is_empty() {
             self.dismiss();
             return Answer::Go(leave);
@@ -132,7 +147,7 @@ impl Unsaved {
     pub fn consequence(&self, synced: bool) -> String {
         if self.stores.is_empty() {
             let going = if self.leaving == Some(Leave::Update) { "update" } else { "quit" };
-            return format!("Pimble is still saving your last changes, and will {going} as soon as they are saved. If you {going} now instead, some may be lost.");
+            return format!("Pimble is still busy, and will {going} as soon as your changes are saved. If you {going} now instead, some may be lost.");
         }
         let (stands, going) = match self.leaving {
             None if self.stores.len() == 1 => ("The store is still open, with those changes in it.", "close it"),
@@ -178,12 +193,20 @@ fn close_all(store: AppStore, now: &Unsaved, force: bool) {
     }
 }
 
+/// Send the edits a view holds back for a moment to send them together.
+pub(crate) fn send_what_waits(store: AppStore) {
+    crate::boards::send_held(store);
+}
+
 /// `BackendEvent::AllSaved`.
 pub(crate) fn all_saved(store: AppStore, ask: u64, unsaved: Vec<UnsavedStore>) {
     let mut answer = Answer::Stale;
-    store.unsaved.update(|u| answer = u.answered(ask, unsaved));
+    send_what_waits(store);
+    let sent = crate::protocol::sent();
+    store.unsaved.update(|u| answer = u.answered(ask, unsaved, sent));
     match answer {
         Answer::Go(leave) => leave_now(store, leave),
+        Answer::Again(leave) => ask_to_leave(store, leave),
         Answer::Ask => show_window(),
         Answer::Stale => {}
     }
@@ -232,53 +255,78 @@ mod tests {
     #[test]
     fn the_app_leaves_once_everything_is_saved() {
         let mut u = Unsaved::default();
-        let ask = u.leave(Leave::Quit);
+        let ask = u.leave(Leave::Quit, 7);
         assert!(!u.shown, "a save that takes no time shows nothing");
-        assert_eq!(u.answered(ask, Vec::new()), Answer::Go(Leave::Quit));
+        assert_eq!(u.answered(ask, Vec::new(), 7), Answer::Go(Leave::Quit));
         assert!(!u.waited(ask), "answered already");
     }
 
     #[test]
     fn the_app_stays_while_something_is_not_saved() {
         let mut u = Unsaved::default();
-        let ask = u.leave(Leave::Update);
-        assert_eq!(u.answered(ask, vec![unsaved("A")]), Answer::Ask);
+        let ask = u.leave(Leave::Update, 7);
+        assert_eq!(u.answered(ask, vec![unsaved("A")], 7), Answer::Ask);
         assert!(u.shown && !u.trying);
         assert_eq!(u.anyway(), "Update Anyway");
-        let again = u.leave(Leave::Update);
+        let again = u.leave(Leave::Update, 7);
         assert!(u.shown && u.trying && u.stores.len() == 1, "Try Again keeps the dialog as it is");
-        assert_eq!(u.answered(again, Vec::new()), Answer::Go(Leave::Update));
+        assert_eq!(u.answered(again, Vec::new(), 7), Answer::Go(Leave::Update));
     }
 
     #[test]
     fn a_slow_save_is_said_and_can_be_dismissed() {
         let mut u = Unsaved::default();
-        let ask = u.leave(Leave::Quit);
+        let ask = u.leave(Leave::Quit, 7);
         assert!(u.waited(ask) && u.shown);
-        assert!(u.consequence(false).contains("still saving your last changes, and will quit"));
+        assert!(!u.trying, "Try Again can ask once more");
+        assert!(u.consequence(false).contains("will quit as soon as your changes are saved"));
         u.dismiss();
-        assert_eq!(u.answered(ask, Vec::new()), Answer::Stale, "a quit that was called off does not happen later");
+        assert_eq!(u.answered(ask, Vec::new(), 7), Answer::Stale, "a quit that was called off does not happen later");
         assert!(!u.waited(ask));
+    }
+
+    #[test]
+    fn a_question_that_is_never_answered_can_be_asked_again() {
+        let mut u = Unsaved::default();
+        let first = u.leave(Leave::Quit, 7);
+        u.answered(first, vec![unsaved("A")], 7);
+        let lost = u.leave(Leave::Quit, 8);
+        assert!(u.trying && !u.waited(lost), "shown already");
+        assert!(!u.trying);
+        let ask = u.leave(Leave::Quit, 9);
+        assert_eq!(u.answered(ask, Vec::new(), 9), Answer::Go(Leave::Quit));
     }
 
     #[test]
     fn only_the_last_question_is_answered() {
         let mut u = Unsaved::default();
-        let first = u.leave(Leave::Quit);
-        let second = u.leave(Leave::Quit);
-        assert_eq!(u.answered(first, Vec::new()), Answer::Stale);
-        assert_eq!(u.answered(second, Vec::new()), Answer::Go(Leave::Quit));
+        let first = u.leave(Leave::Quit, 7);
+        let second = u.leave(Leave::Quit, 7);
+        assert_eq!(u.answered(first, Vec::new(), 7), Answer::Stale);
+        assert_eq!(u.answered(second, Vec::new(), 7), Answer::Go(Leave::Quit));
+    }
+
+    /// Typed while the stores were being written: the answer does not cover
+    /// it, so it is asked again before the app goes.
+    #[test]
+    fn an_edit_after_the_question_is_saved_too() {
+        let mut u = Unsaved::default();
+        let ask = u.leave(Leave::Quit, 7);
+        assert_eq!(u.answered(ask, Vec::new(), 8), Answer::Again(Leave::Quit));
+        assert!(u.leaving.is_some(), "still leaving");
+        let again = u.leave(Leave::Quit, 9);
+        assert_eq!(u.answered(again, Vec::new(), 9), Answer::Go(Leave::Quit));
     }
 
     #[test]
     fn quitting_takes_over_a_dialog_about_a_store() {
         let mut u = Unsaved::default();
         u.refused(unsaved("A"));
-        let ask = u.leave(Leave::Quit);
+        let ask = u.leave(Leave::Quit, 7);
         assert!(!u.shown && u.stores.is_empty());
         u.refused(unsaved("B"));
         assert!(u.stores.is_empty(), "the answer names every store");
-        assert_eq!(u.answered(ask, vec![unsaved("A"), unsaved("B")]), Answer::Ask);
+        assert_eq!(u.answered(ask, vec![unsaved("A"), unsaved("B")], 7), Answer::Ask);
         assert_eq!(u.stores.len(), 2);
     }
 

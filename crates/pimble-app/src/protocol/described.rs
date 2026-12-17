@@ -94,6 +94,7 @@ impl BackendCommand {
             | C::RegisterPush { .. }
             | C::UnregisterPush { .. }
             | C::SaveAll { .. }
+            | C::Stop
             | C::CloudListHostedStores
             | C::CloudListShares
             | C::CloudSetDisplayName { .. } => (None, None),

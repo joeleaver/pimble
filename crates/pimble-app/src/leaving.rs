@@ -26,8 +26,10 @@ pub(crate) fn leave(leave: Leave) {
 }
 
 pub(crate) fn ask_to_leave(store: AppStore, leave: Leave) {
+    crate::unsaved::send_what_waits(store);
     let mut ask = 0;
-    store.unsaved.update(|u| ask = u.leave(leave));
+    let sent = crate::protocol::sent() + 1;
+    store.unsaved.update(|u| ask = u.leave(leave, sent));
     store.send(BackendCommand::SaveAll { ask });
     // The answer may be a while (a held file is waited for, or the backend is
     // busy), and may never come (the backend is gone): either way the person

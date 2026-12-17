@@ -118,6 +118,7 @@ pub fn run(renderer: Renderer, activation_token: Option<String>) {
     EVENT_PROCESSOR.with(|cell| {
         *cell.borrow_mut() = None;
     });
+    crate::backend::finish();
 }
 
 /// What this device remembers of how things looked (`views.rs`), written now

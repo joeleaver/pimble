@@ -7,9 +7,9 @@ use rinch::prelude::*;
 use crate::state::AppStore;
 use crate::unsaved::{go_anyway, try_again, Unsaved};
 
-/// One sentence per store (a bare call for the rsx `for`).
-fn sentences(store: AppStore) -> Vec<String> {
-    store.unsaved.with(|u| u.stores.iter().map(|s| s.sentence()).collect())
+/// The stores the dialog names (a bare call for the rsx `for`).
+fn stores(store: AppStore) -> Vec<pimble_core::UnsavedStore> {
+    store.unsaved.with(|u| u.stores.clone())
 }
 
 pub(super) fn render(__scope: &mut RenderScope, store: AppStore) -> NodeHandle {
@@ -29,11 +29,11 @@ pub(super) fn render(__scope: &mut RenderScope, store: AppStore) -> NodeHandle {
             div {
                 style: "display: flex; flex-direction: column; gap: 12px;",
 
-                for line in sentences(store) {
+                for unsaved in stores(store) {
                     div {
-                        key: line.clone(),
+                        key: format!("{} {}", unsaved.store_id, unsaved.reason),
                         style: "overflow-wrap: anywhere;",
-                        {line.clone()}
+                        {unsaved.sentence()}
                     }
                 }
 

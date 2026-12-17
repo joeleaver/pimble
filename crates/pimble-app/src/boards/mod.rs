@@ -104,6 +104,13 @@ use crate::protocol::{BackendCommand, NodeInit, StoredBlob};
 use crate::state::{ActiveEdit, AppStore};
 
 pub(crate) use paint::shared_cache as shared_paint_cache;
+/// Send the paint edits every pane holds back for a moment ([`paint`]).
+pub(crate) fn send_held(store: AppStore) {
+    for pane in PaneId::ALL {
+        paint::flush(store, pane, true);
+    }
+}
+
 pub(crate) use tools::delete_selected;
 pub(crate) use rail::status_hint;
 pub(crate) use toolbar::render_canvas_toolbar;

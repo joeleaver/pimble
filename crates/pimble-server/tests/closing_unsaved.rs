@@ -194,3 +194,29 @@ async fn a_server_with_unsaved_changes_does_not_hand_over_and_says_what_stopping
     }
     std::net::TcpListener::bind(addr).expect("it stopped, and its port is free");
 }
+
+/// A call that is answered while the server stops is written like any other,
+/// though the stores were written once before it got its turn.
+#[tokio::test]
+async fn a_change_answered_while_the_server_stops_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = PimbleServer::with_config(ServerConfig { addr: "127.0.0.1:0".parse().unwrap(), ..ServerConfig::in_dir(dir.path()) });
+    server.start().await.unwrap();
+    let client = PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap();
+    let path = dir.path().join("t.pimble");
+    let (store_id, root) = client.create_store(&path, "T").await.unwrap();
+
+    // The stores are held, so `stop` waits to write them, and the new note
+    // waits behind it: the first write misses the note.
+    let manager = server.store_manager();
+    let held = manager.write().await;
+    let stopping = tokio::spawn(async move { server.stop().await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let making = tokio::spawn(async move { client.create_node(store_id, Some(root), "document", "Late").await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(held);
+
+    let note = making.await.unwrap().expect("the note was answered");
+    stopping.await.unwrap().unwrap();
+    assert!(path.join("nodes").join(format!("{note}.yrs")).exists(), "and it is in its file");
+}

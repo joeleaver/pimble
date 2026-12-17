@@ -39,12 +39,39 @@ impl BackendHandle {
         let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(100);
         let (event_tx, event_rx) = bounded::<BackendEvent>(1000);
 
+        // Closed when the loop ends: what `finish` waits for.
+        let (ended_tx, ended_rx) = bounded::<()>(0);
         thread::spawn(move || {
             let rt = Runtime::new().expect("Failed to create tokio runtime");
             rt.block_on(backend_loop(cmd_rx, event_tx, signal_ui));
+            // Before the runtime goes, which waits for whatever still runs
+            // on its blocking threads.
+            drop(ended_tx);
         });
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some((cmd_tx.clone(), ended_rx));
 
         Self { cmd_tx, event_rx }
+    }
+}
+
+/// The running backend: where to send, and the end of its loop.
+static RUNNING: std::sync::Mutex<Option<(Sender<BackendCommand>, Receiver<()>)>> = std::sync::Mutex::new(None);
+
+/// How long the process waits for its server to stop once its window is
+/// gone: longer than a server takes to let its connections go.
+const FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The window is gone and the process is about to end: the backend does what
+/// it was still sent, and the server this process owns stops and writes what
+/// came in last (an agent's edit while the window closed). The person was
+/// asked about anything that could not be saved before this
+/// (`crate::leaving`), so a server that does not stop is not waited for long.
+pub(crate) fn finish() {
+    let Some((cmd_tx, ended)) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let until = std::time::Instant::now() + FINISH_WAIT;
+    let _ = cmd_tx.send_deadline(BackendCommand::Stop, until);
+    if matches!(ended.recv_deadline(until), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
+        tracing::warn!("Pimble's server did not stop within {FINISH_WAIT:?}; quitting without it");
     }
 }
 
@@ -286,6 +313,9 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<Backend
             Some(cmd) => cmd,
             None => continue,
         };
+        if matches!(cmd, BackendCommand::Stop) {
+            break;
+        }
         // The app is being left (`crate::leaving`): asked of the server this
         // process owns, in its turn, so every edit sent before it is in, and
         // without the connection, which may be the trouble.

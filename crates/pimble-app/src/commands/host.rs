@@ -60,9 +60,9 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             }
         }
 
-        // The desktop's loop answers this itself, on the server it owns
-        // (`crate::backend`); a browser tab never asks.
-        BackendCommand::SaveAll { .. } => None,
+        // The desktop's loop takes these itself, for the server it owns
+        // (`crate::backend`); a browser tab never sends them.
+        BackendCommand::SaveAll { .. } | BackendCommand::Stop => None,
 
         BackendCommand::SaveStore { store_id } => {
             let Some(c) = ctx.host.as_ref() else {

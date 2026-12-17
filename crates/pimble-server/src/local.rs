@@ -56,6 +56,9 @@ const BASE_RETRY_MS: u64 = 250;
 /// (anything that accepts TCP but never speaks JSON-RPC) must fail fast.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long a server asked to hand over may take to answer.
+const HAND_OVER_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// This process's server handed over to a newer one (`handOver`): its next
 /// reconnect only looks for that one and starts no server of its own, so the
 /// two never race for the port.
@@ -152,9 +155,18 @@ enum Found {
 /// asked to hand over when it is older and can (docs/MCP_CONTRACT.md "Which
 /// server it talks to"); refused with a sentence when it is older and cannot.
 async fn probe(url: &str, addr: &str) -> Option<Found> {
-    let client = PimbleClient::connect(url).await.ok()?;
-    client.list_stores().await.ok()?;
-    match client.server_info().await {
+    let asked = async {
+        let client = PimbleClient::connect(url).await.ok()?;
+        client.list_stores().await.ok()?;
+        let info = client.server_info().await;
+        Some((client, info))
+    };
+    let Ok(answer) = tokio::time::timeout(PROBE_TIMEOUT, asked).await else {
+        tracing::warn!("Something on {} accepted the connection but did not answer as a Pimble server", addr);
+        return None;
+    };
+    let (client, info) = answer?;
+    match info {
         // The app hosts the server whenever it can: one of the same version
         // that `pimble-mcp` (or anything but the app) runs is asked to hand
         // over. An MCP server lives only as long as the chat that started
@@ -163,7 +175,7 @@ async fn probe(url: &str, addr: &str) -> Option<Found> {
         // the port and carried every share for the rest of the day).
         Ok(info) if host_kind() == "app" && info.host != "app" && info.hands_over && info.version == VERSION => {
             tracing::info!("The Pimble server on {} is run by {}: asking it to hand over to the app", addr, if info.host.is_empty() { "another program" } else { info.host.as_str() });
-            match client.hand_over().await {
+            match ask_to_hand_over(&client).await {
                 Ok(()) => Some(Found::HandingOver),
                 Err(e) if !answered(&e) => Some(Found::HandingOver),
                 // Refused: use it as it is.
@@ -173,7 +185,7 @@ async fn probe(url: &str, addr: &str) -> Option<Found> {
         Ok(info) if !is_older(&info.version) => Some(Found::Usable(client)),
         Ok(info) if info.hands_over => {
             tracing::info!("The Pimble server on {} is version {}, older than this {}: asking it to hand over", addr, info.version, VERSION);
-            match client.hand_over().await {
+            match ask_to_hand_over(&client).await {
                 Ok(()) => Some(Found::HandingOver),
                 // Gone before it answered: it was already stopping (another
                 // process asked first), so wait for the port like any handover.
@@ -197,6 +209,13 @@ async fn probe(url: &str, addr: &str) -> Option<Found> {
     }
 }
 
+/// Ask a server to hand over. It writes its stores before it answers, and
+/// waits a little for a file another program holds, so it gets longer than a
+/// probe does; one that takes longer still is asked again.
+async fn ask_to_hand_over(client: &PimbleClient) -> Result<(), pimble_client::ClientError> {
+    tokio::time::timeout(HAND_OVER_TIMEOUT, client.hand_over()).await.unwrap_or(Err(pimble_client::ClientError::Timeout))
+}
+
 /// JSON-RPC's "method not found".
 const METHOD_NOT_FOUND: i32 = -32601;
 
@@ -209,7 +228,7 @@ fn lacks_server_info(e: &pimble_client::ClientError) -> bool {
 /// Whether the server answered the call at all (with an error of its own),
 /// as against the connection failing under it.
 fn answered(e: &pimble_client::ClientError) -> bool {
-    matches!(e, pimble_client::ClientError::Server { .. })
+    e.code().is_some()
 }
 
 /// Which process holds the port, as a sentence to act on.
@@ -277,28 +296,24 @@ async fn connect_or_start(join_only: bool) -> Result<(PimbleClient, Option<Pimbl
     while attempt < attempts {
         // First, try connecting to an existing server (another Pimble instance),
         // verifying it is really ours with a cheap call. Bounded by PROBE_TIMEOUT.
-        match tokio::time::timeout(PROBE_TIMEOUT, probe(&url, &addr)).await {
-            Ok(Some(Found::Usable(client))) => {
+        match probe(&url, &addr).await {
+            Some(Found::Usable(client)) => {
                 tracing::info!("Connected to existing server at {}", addr);
                 return Ok((client, None));
             }
-            Ok(Some(Found::TooOld(sentence))) => return Err(ConnectError::older_server(sentence)),
-            Ok(Some(Found::HandingOver)) if handing_over_waits < MAX_HANDING_OVER_WAITS => {
+            Some(Found::TooOld(sentence)) => return Err(ConnectError::older_server(sentence)),
+            Some(Found::HandingOver) if handing_over_waits < MAX_HANDING_OVER_WAITS => {
                 // Give it a moment to write everything and free the port.
                 handing_over_waits += 1;
                 tokio::time::sleep(Duration::from_millis(HANDING_OVER_WAIT_MS)).await;
                 continue;
             }
-            Ok(Some(Found::HandingOver)) => {
+            Some(Found::HandingOver) => {
                 tokio::time::sleep(Duration::from_millis(HANDING_OVER_WAIT_MS)).await;
                 attempt += 1;
                 continue;
             }
-            Ok(None) => {}
-            Err(_) => tracing::warn!(
-                "Something on {} accepted the connection but did not answer as a Pimble server",
-                addr
-            ),
+            None => {}
         }
 
         if join_only {
@@ -369,7 +384,21 @@ fn start_server_log() {
 
 /// Try to reconnect after a connection loss, optionally starting a new server.
 pub async fn reconnect(owned_server: &mut Option<PimbleServer>) -> Result<PimbleClient, ConnectError> {
-    // If we owned the server previously, stop it first (it may be dead anyway)
+    // This process's own server still answering has only lost a connection:
+    // it goes on, with every change it holds.
+    if let Some(server) = owned_server.as_ref().filter(|_| !is_handed_over()) {
+        let url = format!("ws://{}", server.addr());
+        let asked = async {
+            let client = PimbleClient::connect(&url).await.ok()?;
+            client.list_stores().await.ok()?;
+            Some(client)
+        };
+        if let Ok(Some(client)) = tokio::time::timeout(PROBE_TIMEOUT, asked).await {
+            tracing::info!("Connected again to this process's own server at {}", server.addr());
+            return Ok(client);
+        }
+    }
+    // Otherwise it is stopped first (it may be dead anyway).
     shut_down(owned_server).await;
 
     let join_only = HANDED_OVER.swap(false, Ordering::SeqCst);
@@ -379,8 +408,9 @@ pub async fn reconnect(owned_server: &mut Option<PimbleServer>) -> Result<Pimble
 }
 
 /// Stop a server this process owns, and write every document it holds. What
-/// could not be written goes with the process, so the log says which stores:
-/// whoever can ask a person asks first (`save_owned`).
+/// could not be written is lost, so the log says which stores: the app asks
+/// its person before it quits (`save_owned`). `reconnect` ends a server that
+/// no longer answers this way, with nobody asked.
 pub async fn shut_down(owned_server: &mut Option<PimbleServer>) {
     if let Some(mut server) = owned_server.take() {
         if let Err(e) = server.stop().await {

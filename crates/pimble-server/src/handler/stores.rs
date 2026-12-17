@@ -315,10 +315,6 @@ impl RpcHandler {
         if self.relay.is_relaying(request.store_id).await {
             self.relay.withdraw(request.store_id, false).await;
         }
-        // Decision 5: a closing store's mounts are no longer this server's
-        // to report on. Its entries as a mount *source* stay — the next
-        // resolution reopens it.
-        self.forget_mounting_store(request.store_id);
         self.unwatch_folder(request.store_id);
 
         let closed = {
@@ -338,6 +334,10 @@ impl RpcHandler {
             self.adopt_newly_opened(vec![request.store_id]).await;
             return Err(close_refused(e));
         }
+        // Decision 5: a closed store's mounts are no longer this server's
+        // to report on. Its entries as a mount *source* stay — the next
+        // resolution reopens it.
+        self.forget_mounting_store(request.store_id);
         self.pictures.forget_store(request.store_id);
         self.presence.forget_store(request.store_id);
         self.record_stores_soon();

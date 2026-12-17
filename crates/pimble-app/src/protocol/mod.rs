@@ -44,6 +44,16 @@ pub enum SearchPurpose {
     MetanodeSetup(crate::panes::PaneId),
 }
 
+thread_local! {
+    static SENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many commands the window has sent, so whoever waits for an answer can
+/// tell whether anything followed the question (`crate::unsaved`).
+pub(crate) fn sent() -> u64 {
+    SENT.with(std::cell::Cell::get)
+}
+
 /// Handle to communicate with the backend
 #[derive(Clone)]
 pub struct BackendHandle {
@@ -54,6 +64,7 @@ pub struct BackendHandle {
 impl BackendHandle {
     /// Send a command to the backend (non-blocking), ignoring result
     pub fn send(&self, cmd: BackendCommand) {
+        SENT.with(|n| n.set(n.get() + 1));
         if let Err(e) = self.cmd_tx.try_send(cmd) {
             tracing::error!("Backend channel send failed: {}", e);
         }

@@ -305,14 +305,18 @@ and the server writes it again every 30 seconds while the store is open.
   Anyway"; putting it away leaves them open (`pimble-app/src/unsaved.rs`). Quitting, by any
   way a window closes the app, and "Restart to update" save first and ask the same way
   ("Quit Anyway", "Update Anyway"), and after 600 ms without an answer say what they wait
-  for (`leaving.rs`). Closing a window into the tray closes nothing. Quitting a window
+  for (`leaving.rs`). Anything the window sent after the question is asked about again
+  before it goes, and the process waits up to 10 seconds for its server to stop, which
+  writes once more when no call is under way (`PimbleServer::stop`). Closing a window into the tray closes nothing. Quitting a window
   whose server is another process's asks nothing: that server keeps the changes and keeps
   trying.
 - **Where nobody can be asked.** A server told to stop by a signal (`pimble-cli server`,
   `pimble-mcp`) writes what it can and says in its log which stores it could not save;
   `pimble-cli server` also ends with an error. A `handOver` to a newer Pimble is refused
   with -32013 while something is unsaved, since the newer one would open the files without
-  it. A computer that shuts down ends the process without asking. In the
+  it; the newer one then says whose changes hold it up instead of waiting for the port. A
+  server in the app's own process that no longer answers is stopped and started again,
+  with only the log to say what it could not write. A computer that shuts down ends the process without asking. In the
   browser the app offers no "Close Store", and a tab closes without asking.
 - **`removeReplica`** closes with `force`: its folder is deleted next, and it was already
   refused if the remote lacks something.
