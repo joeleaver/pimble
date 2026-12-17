@@ -115,9 +115,9 @@ impl AppStore {
                 result.push(opening.remove(i).1);
             }
             let store_info = self.store_data.with(|map| {
-                map.get(&sid).map(|sig| sig.with(|s| (s.name.clone(), s.root_node_id, s.roots.clone(), s.ended_roots.clone())))
+                map.get(&sid).map(|sig| sig.with(|s| (s.name.clone(), s.root_node_id, s.roots.clone(), s.ended_roots.clone(), s.shown_roots())))
             });
-            let Some((store_name, root_id, roots, ended_roots)) = store_info else { continue };
+            let Some((store_name, root_id, roots, ended_roots, shown)) = store_info else { continue };
 
             // rinch's Tree re-renders a row only when its `TreeNodeData`
             // changes, and the store row's context menu snapshots whether the
@@ -158,13 +158,16 @@ impl AppStore {
             let ended_key: Vec<String> = ended_roots.iter().map(|r| r.to_string()).collect();
             // A whole store's root children slow to come: the store row
             // draws the spinner where its chevron goes (docs/STARTUP_CONTRACT.md).
-            let loading = roots.is_empty() && self.children_loading(sid, root_id);
+            // So it does while a root itself is on its way.
+            let loading = (roots.is_empty() && self.children_loading(sid, root_id)) || self.roots_arriving(sid);
+            let shown_key: Vec<String> = shown.iter().map(|r| r.to_string()).collect();
             let store_node = TreeNodeData::new(
                 format!("store_{}", sid),
                 format!(
-                    "{store_name} (linked: {linked}, relay: {relay:?}, paste: {paste}, {access}, {root_appearance}, roots: {}, ended: {}{})",
+                    "{store_name} (linked: {linked}, relay: {relay:?}, paste: {paste}, {access}, {root_appearance}, roots: {}, ended: {}, shown: {}{})",
                     roots_key.join(","),
                     ended_key.join(","),
+                    shown_key.join(","),
                     if loading { ", loading" } else { "" }
                 ),
             );
@@ -179,9 +182,9 @@ impl AppStore {
             // the replica's, and is no row (`Store::shown_roots`). When every
             // share has ended the row has nothing under it, and so has a
             // whole replica whose own root has (the account holds the store
-            // no more).
+            // no more). Nor is a root that has not arrived on this device.
             let children = if roots.is_empty() {
-                if ended_roots.contains(&root_id) {
+                if !shown.contains(&root_id) {
                     Vec::new()
                 } else {
                     let (mut rows, internal) = self.build_children_structural(sid, root_id, &format!("store_{sid}"), paste, &[], 0);
@@ -189,9 +192,8 @@ impl AppStore {
                     rows
                 }
             } else {
-                roots
+                shown
                     .iter()
-                    .filter(|root| !ended_roots.contains(root))
                     .map(|&root| self.structural_node(sid, root, paste, &[], 0, None))
                     .collect()
             };

@@ -146,7 +146,7 @@ impl BackendCommand {
             | C::GetReferences { store_id, node_id }
             | C::CountTextTags { store_id, node_id }
             | C::CreateMount { store_id, parent_id: node_id, .. }
-            | C::GetMountState { store_id, node_id }
+            | C::GetMountState { store_id, node_id, .. }
             | C::BroadcastChanges { store_id, node_id, .. }
             | C::ReconcileNodeContent { store_id, node_id, .. }
             | C::PutBlob { store_id, node_id, .. }

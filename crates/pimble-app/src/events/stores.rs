@@ -7,7 +7,7 @@ use rinch::prelude::*;
 
 use crate::persistence::save_app_state_file;
 use crate::protocol::BackendCommand;
-use crate::state::{AppStore, MountInfo};
+use crate::state::{AppStore, MountInfo, StoreRoots};
 
 use super::show_notice;
 use super::links::restore_pane_documents;
@@ -40,7 +40,7 @@ pub(super) fn register_opened_store(store: AppStore, tree_state: UseTreeReturn, 
     // dropped. The roots that arrived are fetched below with the rest. A
     // store opened for the first time shows nothing yet, so an ended share
     // is simply not shown and nothing is said.
-    let mut roots_change = store.set_store_roots(store_id, Some(&opened_store.roots), &opened_store.ended_roots);
+    let mut roots_change = store.set_store_roots(store_id, StoreRoots::from(opened_store));
     roots_change.arrived.clear();
 
     // Structural: new store appears in tree
@@ -57,12 +57,20 @@ pub(super) fn register_opened_store(store: AppStore, tree_state: UseTreeReturn, 
     for &root_id in &roots {
         store.expanded.update(|e| { e.insert((store_id, root_id)); });
     }
+    // A replica whose first pull is still running holds none of them, the
+    // rows left expanded included: its roots are fetched as they arrive
+    // (`view::apply_roots_change`), and what is expanded under them with
+    // each list (`view::take_children`).
     let mut load: Vec<NodeId> = roots.clone();
-    load.extend(untracked(|| store.expanded.with(|e| e.iter().filter(|(s, n)| *s == store_id && !roots.contains(n)).map(|(_, n)| *n).collect::<Vec<_>>())));
+    if !roots.is_empty() {
+        load.extend(untracked(|| store.expanded.with(|e| e.iter().filter(|(s, n)| *s == store_id && !roots.contains(n)).map(|(_, n)| *n).collect::<Vec<_>>())));
+    }
     for &node_id in &load {
         store.children_asked(store_id, node_id);
     }
-    store.send(BackendCommand::LoadChildren { store_id, nodes: load });
+    if !load.is_empty() {
+        store.send(BackendCommand::LoadChildren { store_id, nodes: load });
+    }
     for &root_id in &roots {
         // The root node itself: a whole store's row takes its icon and colour
         // from it, and a share's root is a row that needs its own label.
@@ -215,7 +223,7 @@ pub(super) fn stores_listed(store: AppStore, tree_state: UseTreeReturn, stores: 
         // from them (the browser lists again at every token
         // refresh, and its backend has said which ended by then)
         // or named as ended (a desktop replica, which keeps it).
-        let roots_change = store.set_store_roots(s.id, Some(&s.roots), &s.ended_roots);
+        let roots_change = store.set_store_roots(s.id, StoreRoots::from(s));
         apply_roots_change(store, tree_state, s.id, roots_change);
         if store.set_store_access(s.id, s.access, &s.read_only_roots) {
             // Listed with another access than the one held (the
@@ -259,7 +267,7 @@ pub(super) fn store_not_closed(store: AppStore, unsaved: Option<&pimble_core::Un
         Some(unsaved) => store.unsaved.update(|u| u.refused(unsaved.clone())),
         None => {
             store.unsaved.update(|u| u.close_failed());
-            super::connection::error(store, &message.to_string());
+            super::connection::error(store, message);
         }
     }
 }
@@ -291,7 +299,7 @@ pub(super) fn mount_created(
     }
     // Its row and its parent's list were shown just before this
     // answer (`Shown`); its state is the server's to say.
-    store.send(BackendCommand::GetMountState { store_id: *store_id, node_id: *node_id });
+    store.send(BackendCommand::GetMountState { store_id: *store_id, node_id: *node_id, pressed: true });
     if !store.has_children_loaded(*store_id, *parent_id) && !store.shown_roots(*store_id).contains(parent_id) {
         // Made under a folder never opened: its list is loaded
         // once, so the mount is there when it opens.

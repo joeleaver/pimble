@@ -55,6 +55,31 @@ pub(super) fn row_data_changed(store: AppStore, store_id: StoreId, node: &NodeEn
     })
 }
 
+/// A person opened a row: its children are asked for if they are not here.
+/// A mount whose source is not here has none to ask for. Asking its state is
+/// what tries to reach the source again, and the answer that it is here lists
+/// them ([`apply_mount_state_followups`]).
+pub(crate) fn row_expanded(store: AppStore, store_id: StoreId, node_id: NodeId) {
+    if store.has_children_loaded(store_id, node_id) {
+        return;
+    }
+    if store.mount_awaits_source(store_id, node_id) {
+        store.send(BackendCommand::GetMountState { store_id, node_id, pressed: true });
+        return;
+    }
+    store.send(BackendCommand::GetChildren { store_id, node_id });
+    store.children_asked(store_id, node_id);
+}
+
+/// Ask for the children of a row nobody pressed for: one left expanded, a
+/// root or a mount's source that arrived. Such a listing says nothing when it
+/// is refused (`LoadChildren`); what it needed is asked for again when it
+/// arrives. Only a person's own press shows a notice.
+fn load_quietly(store: AppStore, store_id: StoreId, node_id: NodeId) {
+    store.children_asked(store_id, node_id);
+    store.send(BackendCommand::LoadChildren { store_id, nodes: vec![node_id] });
+}
+
 /// Take one parent's children as the API holds them: `(list_store,
 /// parent_id)`'s list (a mount's own address for a mount's children) is
 /// set to them, each child cached under its own store, `children_store_id`.
@@ -79,15 +104,19 @@ pub(super) fn take_children(store: AppStore, list_store: StoreId, parent_id: Nod
     for child in children {
         changed |= hold_entry(store, children_store_id, child);
         // A row left expanded on this device opens again: its children are
-        // fetched as soon as it is here.
-        if store.is_expanded(children_store_id, child.id) && !store.has_children_loaded(children_store_id, child.id) && !store.children_on_their_way(children_store_id, child.id) {
-            store.send(BackendCommand::GetChildren { store_id: children_store_id, node_id: child.id });
-            store.children_asked(children_store_id, child.id);
+        // fetched as soon as it is here. A mount's wait for its source: the
+        // state that says it can be read fetches them
+        // (`apply_mount_state_followups`).
+        let is_mount = child.node_type == pimble_core::node_types::MOUNT;
+        let state_unknown = is_mount && store.get_mount_signal(children_store_id, child.id).is_none_or(|m| untracked(|| m.with(|m| m.mount_state.is_none())));
+        let readable = !state_unknown && !store.mount_awaits_source(children_store_id, child.id);
+        if readable && store.is_expanded(children_store_id, child.id) && !store.has_children_loaded(children_store_id, child.id) && !store.children_on_their_way(children_store_id, child.id) {
+            load_quietly(store, children_store_id, child.id);
         }
         // A mount's state is the server's (derived from its source's link),
         // asked once; its changes arrive as `MountStateChanged`.
-        if child.node_type == pimble_core::node_types::MOUNT && store.get_mount_signal(children_store_id, child.id).is_none_or(|m| untracked(|| m.with(|m| m.mount_state.is_none()))) {
-            store.send(BackendCommand::GetMountState { store_id: children_store_id, node_id: child.id });
+        if state_unknown {
+            store.send(BackendCommand::GetMountState { store_id: children_store_id, node_id: child.id, pressed: false });
         }
     }
     // A link-to-a-node cell being typed into offers these.
@@ -125,6 +154,21 @@ pub(super) fn apply_view(store: AppStore, view: &pimble_api::View) {
         let shown = store.get_node_signal(store_id, node.id).is_some() || !store.panes_showing(store_id, node.id).is_empty();
         if shown {
             structural |= take_entry(store, store_id, node);
+        }
+        // A mount whose source node is here after all. One still said to be
+        // waiting for it asks for its state, which nothing else may announce
+        // (the source's link and roots need not change when a folder
+        // arrives), and the answer opens it. One left expanded may have been
+        // asked for before the node was here, and refused.
+        for (mount_store, mount_node) in store.mounts_sourced_from_node(store_id, node.id) {
+            if store.mount_awaits_source(mount_store, mount_node) {
+                store.mount_source_shown(mount_store, mount_node);
+                continue;
+            }
+            let wanted = store.is_expanded(mount_store, mount_node) && !store.has_children_loaded(mount_store, mount_node);
+            if wanted && !store.children_on_their_way(mount_store, mount_node) {
+                load_quietly(store, mount_store, mount_node);
+            }
         }
     }
     for &gone in &view.gone {
@@ -257,7 +301,7 @@ pub(super) fn apply_roots_change(store: AppStore, tree_state: UseTreeReturn, sto
 
     for &root_id in &change.arrived {
         store.expanded.update(|e| { e.insert((store_id, root_id)); });
-        store.send(BackendCommand::GetChildren { store_id, node_id: root_id });
+        load_quietly(store, store_id, root_id);
         store.send(BackendCommand::GetNode { store_id, node_id: root_id });
         if store.is_partial_replica(store_id) {
             tree_state.controller.expand(&format!("node_{}_{}", store_id, root_id));
@@ -306,6 +350,6 @@ pub(super) fn apply_mount_state_followups(
 
     let children_loaded = store.has_children_loaded(store_id, node_id);
     if !children_loaded || store.is_expanded(store_id, node_id) {
-        store.send(BackendCommand::GetChildren { store_id, node_id });
+        load_quietly(store, store_id, node_id);
     }
 }

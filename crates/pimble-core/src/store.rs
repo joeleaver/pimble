@@ -145,6 +145,17 @@ pub struct Store {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ended_roots: Vec<NodeId>,
 
+    /// The roots among [`Store::held_roots`] this device does not hold yet:
+    /// a replica's, while its first pull (or the pull of a share added
+    /// since) has not brought them. Nothing can be asked of one, so it is
+    /// not shown ([`Store::shown_roots`]) until it arrives, which the server
+    /// announces as the link's state again (`SyncStateChanged`). A whole
+    /// encrypted replica's `root_node_id` is a placeholder meanwhile, and
+    /// changes when the real root arrives. Missing in older serializations:
+    /// every root is held.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaited_roots: Vec<NodeId>,
+
     /// Whether the store is reached through Pimble Cloud's relay, and from
     /// which end (docs/RELAY_CONTRACT.md). Beside `sync_mode`, which stays
     /// `Vault` for a relayed store (its link is a vault link, and a client
@@ -198,8 +209,17 @@ impl Store {
     /// ended, and so shows nothing either: it is what a share's replica is
     /// once every share ended (Joe, 2026-09-21), the same row and the same
     /// "Remove Replica...".
+    ///
+    /// A root still on its way ([`Store::awaited_roots`]) is not shown
+    /// either: there is no node to show, or to ask for, until it arrives.
     pub fn shown_roots(&self) -> Vec<NodeId> {
-        self.held_roots().into_iter().filter(|root| !self.ended_roots.contains(root)).collect()
+        self.held_roots().into_iter().filter(|root| !self.ended_roots.contains(root) && !self.awaited_roots.contains(root)).collect()
+    }
+
+    /// Whether a root this store would show has not arrived on this device
+    /// yet ([`Store::awaited_roots`]).
+    pub fn awaits_roots(&self) -> bool {
+        self.awaited_roots.iter().any(|root| !self.ended_roots.contains(root))
     }
 
     /// The roots this store can show: the ones a partial replica lists, or
@@ -235,6 +255,7 @@ impl Store {
             roots: Vec::new(),
             read_only_roots: Vec::new(),
             ended_roots: Vec::new(),
+            awaited_roots: Vec::new(),
             relay: RelaySide::None,
             waiting: Vec::new(),
             out_of_step: Vec::new(),
@@ -259,6 +280,7 @@ impl Store {
             roots: Vec::new(),
             read_only_roots: Vec::new(),
             ended_roots: Vec::new(),
+            awaited_roots: Vec::new(),
             relay: RelaySide::None,
             waiting: Vec::new(),
             out_of_step: Vec::new(),

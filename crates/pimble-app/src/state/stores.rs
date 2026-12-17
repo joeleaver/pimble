@@ -220,9 +220,11 @@ impl AppStore {
         pimble_core::IndexState::search_note(&names)
     }
 
-    /// Get the root node id for a store (untracked).
+    /// Get the root node id for a store (untracked); `None` while it is
+    /// still on its way to this device (`Store::awaited_roots`): there is no
+    /// node to ask for, to make anything under or to link to.
     pub fn root_node_id(&self, store_id: StoreId) -> Option<NodeId> {
-        self.get_store_signal(store_id).map(|sig| untracked(|| sig.with(|s| s.root_node_id)))
+        self.get_store_signal(store_id).and_then(|sig| untracked(|| sig.with(|s| (!s.awaited_roots.contains(&s.root_node_id)).then_some(s.root_node_id))))
     }
 
     /// Get all local paths of open stores (untracked, for persistence).

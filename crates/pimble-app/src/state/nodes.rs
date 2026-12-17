@@ -140,9 +140,9 @@ impl AppStore {
     }
 
     /// `SLOW_CHILDREN_MS` passed since children of `(store_id, node_id)`
-    /// were asked for: if they have not arrived, its row shows a spinner.
+    /// were asked for: if they are still on their way, its row shows a spinner.
     pub fn children_slow(&self, store_id: StoreId, node_id: NodeId) {
-        if self.has_children_loaded(store_id, node_id) {
+        if self.has_children_loaded(store_id, node_id) || !self.children_on_their_way(store_id, node_id) {
             return;
         }
         let new = untracked(|| self.slow_children.with(|set| !set.contains(&(store_id, node_id))));
@@ -154,7 +154,8 @@ impl AppStore {
         }
     }
 
-    /// Children of `(store_id, node_id)` arrived: no spinner.
+    /// Children of `(store_id, node_id)` arrived, or could not be read: no
+    /// spinner.
     pub fn children_arrived(&self, store_id: StoreId, node_id: NodeId) {
         let pending = untracked(|| self.children_pending.with(|set| set.contains(&(store_id, node_id))));
         if pending {
@@ -278,6 +279,13 @@ mod tests {
         let before = row(&app);
         assert_eq!(before.children.len(), 1, "an unloaded branch has its placeholder");
 
+        // Not asked for, or asked for and refused: nothing to wait for.
+        app.children_slow(store_id, child_id);
+        assert!(!app.children_loading(store_id, child_id));
+
+        app.children_pending.update(|set| {
+            set.insert((store_id, child_id));
+        });
         app.children_slow(store_id, child_id);
         assert!(app.children_loading(store_id, child_id));
         let loading = row(&app);

@@ -30,6 +30,17 @@ fn asks_children(c: &BackendCommand, node: NodeId) -> bool {
     }
 }
 
+/// Whether `c` asks for `node`'s children as a listing nobody pressed for,
+/// whose refusal says nothing (`GetChildren`'s shows a notice).
+fn asks_quietly(c: &BackendCommand, node: NodeId) -> bool {
+    matches!(c, BackendCommand::LoadChildren { nodes, .. } if nodes.contains(&node))
+}
+
+/// Whether `c` asks what state the mount `node` is in.
+fn asks_mount_state(c: &BackendCommand, node: NodeId) -> bool {
+    matches!(c, BackendCommand::GetMountState { node_id, .. } if *node_id == node)
+}
+
 fn pump(store: AppStore) {
     process_backend_events(store, UseTreeReturn::new(UseTreeOptions::default()));
 }
@@ -101,6 +112,9 @@ fn sync_changed(store_id: StoreId, access: pimble_core::StoreAccess, read_only_r
         access,
         read_only_roots,
         ended_roots: Vec::new(),
+        awaited_roots: Vec::new(),
+        root_node_id: None,
+        roots: None,
         relay: pimble_core::RelaySide::None,
         owner_offline: false,
         waiting: Vec::new(),
@@ -118,6 +132,8 @@ fn shown(store_id: StoreId, nodes: Vec<Node>, lists: Vec<(NodeId, Vec<Node>)>, g
 
 mod closing;
 mod column_view;
+mod failures;
+mod first_pull;
 mod nodes;
 mod opening;
 mod replicas;

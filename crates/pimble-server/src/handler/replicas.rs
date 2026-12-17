@@ -3,7 +3,6 @@
 //! and removing a replica.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
@@ -106,7 +105,6 @@ impl RpcHandler {
             .write_sync_config(created_id, &SyncConfig { remote: Self::without_auth(&remote), last_sync: None, mode: pimble_store::SyncMode::Sync, via_relay: false, via_account: false, last_seq: Default::default(), vault_key_id: None, access: StoreAccess::Full, shared_by: None, read_only_roots: Vec::new(), comment_roots: Vec::new() })
             .await
             .map_err(to_rpc_error)?;
-        let mut store = manager.get_store_info(created_id).map_err(to_rpc_error)?;
         let newly_opened = manager.opened_since();
         drop(manager);
         self.notify_access_changed(created_id, at).await;
@@ -117,20 +115,13 @@ impl RpcHandler {
 
         // Wait up to 10s for the first full reconcile to reach `Synced`
         // (decision 8), then answer anyway with the current state.
-        if wait {
-            let deadline = self.runtime.now() + Duration::from_secs(10);
-            loop {
-                let state = self.sync_state_of(created_id).await;
-                let is_synced = matches!(state, SyncState::Synced { .. });
-                if is_synced || self.runtime.now() >= deadline {
-                    store.sync_state = state;
-                    break;
-                }
-                self.runtime.sleep(Duration::from_millis(50)).await;
-            }
-        } else {
-            store.sync_state = self.sync_state_of(created_id).await;
-        }
+        // A root that has not arrived by then is named in the answer
+        // (`Store::awaited_roots`), and its arrival is announced
+        // (`settle_roots`).
+        let sync_state = if wait { self.first_sync(created_id).await } else { self.sync_state_of(created_id).await };
+        // Read now, not when the replica was made: what it holds is in it.
+        let mut store = self.store_manager.read().await.get_store_info(created_id).map_err(to_rpc_error)?;
+        store.sync_state = sync_state;
         store.sync_mode = self.sync_mode_of(created_id).await;
 
         self.mark_replica(&mut store);
@@ -251,7 +242,8 @@ impl RpcHandler {
         // held whole: `sync.json` says `full` or is gone.
         let waiting = self.waiting_of(request.store_id).await;
         let out_of_step = self.out_of_step_of(request.store_id).await;
-        Ok(GetStoreSyncResponse { remote: remote_now, state, sync_mode, access: pimble_core::StoreAccess::Full, read_only_roots: Vec::new(), ended_roots: Vec::new(), relay, owner_offline: false, waiting, out_of_step, index: self.index_state_of(request.store_id) })
+        let store = self.store_manager.read().await.get_store_info(request.store_id).map_err(to_rpc_error)?;
+        Ok(GetStoreSyncResponse { remote: remote_now, state, sync_mode, access: pimble_core::StoreAccess::Full, read_only_roots: Vec::new(), ended_roots: Vec::new(), awaited_roots: store.awaited_roots, root_node_id: Some(store.root_node_id), roots: Some(store.roots), relay, owner_offline: false, waiting, out_of_step, index: self.index_state_of(request.store_id) })
     }
 
     pub(super) async fn handle_get_store_sync(
@@ -280,7 +272,7 @@ impl RpcHandler {
         let waiting = self.waiting_of(request.store_id).await;
         let out_of_step = self.out_of_step_of(request.store_id).await;
         let index = self.index_state_of(request.store_id);
-        Ok(GetStoreSyncResponse { remote, state, sync_mode, access: store.access, read_only_roots: store.read_only_roots, ended_roots: store.ended_roots, relay, owner_offline, waiting, out_of_step, index })
+        Ok(GetStoreSyncResponse { remote, state, sync_mode, access: store.access, read_only_roots: store.read_only_roots, ended_roots: store.ended_roots, awaited_roots: store.awaited_roots, root_node_id: Some(store.root_node_id), roots: Some(store.roots), relay, owner_offline, waiting, out_of_step, index })
     }
 
     pub(super) async fn handle_list_remote_stores(

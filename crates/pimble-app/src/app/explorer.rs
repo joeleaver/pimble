@@ -238,11 +238,7 @@ pub(super) fn render_explorer(
             let resolved = node_id_opt.or_else(|| store.root_node_id(s_id));
             if let Some(nid) = resolved {
                 store.expanded.update(|e| { e.insert((s_id, nid)); });
-                let needs_fetch = !store.has_children_loaded(s_id, nid);
-                if needs_fetch {
-                    store.send(BackendCommand::GetChildren { store_id: s_id, node_id: nid });
-                    store.children_asked(s_id, nid);
-                }
+                crate::events::row_expanded(store, s_id, nid);
             }
         }
         // No signal mutation — UseTreeReturn handles expanded state internally

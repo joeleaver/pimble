@@ -13,7 +13,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
     match cmd {
         BackendCommand::CreateStore { path, name } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.create_store(&path, &name).await {
                 Ok((store_id, root_node_id)) => {
@@ -31,7 +31,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::OpenStore { path } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.open_store(&path).await {
                 Ok(store) => Some(BackendEvent::StoreOpened { store }),
@@ -41,7 +41,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::CloseStore { store_id, force } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::StoreNotClosed { store_id, unsaved: None, message: "Not connected".into() });
+                return Some(BackendEvent::StoreNotClosed { store_id, unsaved: None, message: not_connected_sentence() });
             };
             let closed = if force { c.close_store_anyway(store_id).await } else { c.close_store(store_id).await };
             match closed {
@@ -76,7 +76,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::ListStores => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.list_stores().await {
                 Ok(stores) => Some(BackendEvent::StoresListed { stores }),
@@ -99,7 +99,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::RebuildIndex { store_id } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.rebuild_index(store_id).await {
                 Ok(indexed) => Some(BackendEvent::IndexRebuilt { store_id, indexed }),
@@ -126,7 +126,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::AddRemoteStore { url, remote_store_id, token } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             let remote = match remote_endpoint(&url, &token) {
                 Ok(r) => r,
@@ -147,7 +147,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             target_parent_id,
         } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
 
             // Step 1: the source store may already be open here (an earlier
@@ -193,7 +193,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::SetStoreSync { store_id, remote } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.set_store_sync_response(store_id, remote).await {
                 Ok(answer) => Some(store_sync_changed(store_id, answer)),
@@ -203,7 +203,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::GetStoreSync { store_id } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.get_store_sync_response(store_id).await {
                 Ok(answer) => {
@@ -253,7 +253,7 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 
         BackendCommand::RemoveReplica { store_id, force } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(not_connected());
             };
             match c.remove_replica(store_id, force).await {
                 Ok(()) => {
@@ -268,6 +268,17 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
     }
 }
 
+/// The answer to a command that needs this client's own server while there is
+/// no connection to it. The connection itself has been said to have failed
+/// already (`BackendEvent::ConnectionFailed`), by whoever tried to make it.
+fn not_connected() -> BackendEvent {
+    BackendEvent::Error { message: not_connected_sentence() }
+}
+
+fn not_connected_sentence() -> String {
+    pimble_api::ApiError::from(pimble_client::ClientError::NotConnected).sentence()
+}
+
 /// A store's sync answer as the event the UI takes it as: all of it, what
 /// this device may change included. Dropping `access` here is how a role
 /// changed while the app ran used to reach nothing until a restart.
@@ -280,6 +291,9 @@ fn store_sync_changed(store_id: pimble_core::StoreId, answer: pimble_rpc::GetSto
         access: answer.access,
         read_only_roots: answer.read_only_roots,
         ended_roots: answer.ended_roots,
+        awaited_roots: answer.awaited_roots,
+        root_node_id: answer.root_node_id,
+        roots: answer.roots,
         relay: answer.relay,
         // Only when the server knows: the relay said the owner's computer
         // is not there. This device having no network reads as plain
