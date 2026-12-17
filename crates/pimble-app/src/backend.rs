@@ -25,8 +25,10 @@ use pimble_server::local::{ensure_connected, reconnect, server_addr, shut_down};
 use pimble_server::PimbleServer;
 use tokio::runtime::Runtime;
 
-use crate::commands::{change_events, process_command, Context};
+use crate::commands::change_events;
 use crate::protocol::{channels, BackendCommand, BackendEvent, BackendHandle, BackendSide, EventSender};
+
+mod line;
 
 impl BackendHandle {
     /// Spawn the backend thread and return a handle.
@@ -264,92 +266,10 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender, s
         });
     }
 
-    let plugin_calls = crate::plugin_calls::PluginCalls::default();
-
-    // Blocking on the channel is fine here: this runs on the thread that
-    // owns the runtime, and every task (the listener, the watchdog, a
-    // picture being stored) runs on the runtime's workers.
-    while let Ok(cmd) = cmd_rx.recv() {
-        // A plugin's calls run beside the command loop, each a task of its
-        // own: a slow one (or a subscription, which lasts) must not hold up
-        // the window's commands.
-        let cmd = match plugin_calls.take(cmd, &api, &event_tx, &signal_ui) {
-            Some(cmd) => cmd,
-            None => continue,
-        };
-        // What only the server's operator does goes over the connection
-        // itself; asking for it here connects again first if it closed.
-        let host = local.client().await.ok();
-        // The saved stores open side by side, and the account is asked
-        // beside them, never behind them (docs/STARTUP_CONTRACT.md): each a
-        // task of its own, answered when it is done. Every other command
-        // keeps its turn in the line.
-        let name = crate::protocol::variant_name(&cmd);
-        if matches!(cmd, BackendCommand::OpenStore { .. } | BackendCommand::CloudStatus | BackendCommand::LoadChildren { .. }) {
-            let (api, event_tx, signal_ui, client_id) = (api.clone(), event_tx.clone(), signal_ui.clone(), client_id.clone());
-            tokio::spawn(async move {
-                let started = std::time::Instant::now();
-                let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id: &client_id };
-                if let Some(event) = process_command(&ctx, cmd).await {
-                    event_tx.send(event);
-                    signal_ui();
-                }
-                said_if_slow(&name, started, None);
-            });
-            continue;
-        }
-        let started = std::time::Instant::now();
-        let waiting = cmd_rx.len();
-        let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id: &client_id };
-        // An import is many commands, each answered as the UI's own would be
-        // (docs/IMPORT_CONTRACT.md).
-        let event = match cmd {
-            BackendCommand::Import { store_id, parent_id, format, name, files } => {
-                let mut runner = Desktop { ctx: &ctx };
-                Some(crate::import::import(&mut runner, store_id, parent_id, format, &name, &files).await)
-            }
-            BackendCommand::SendDiagnostics { note, stores } => {
-                let result = tokio::task::spawn_blocking(move || pimble_server::diagnostics::send_report(&note, stores, Vec::new())).await.unwrap_or_else(|e| Err(e.to_string()));
-                Some(BackendEvent::DiagnosticsSent { result })
-            }
-            cmd => process_command(&ctx, cmd).await,
-        };
-        if let Some(event) = event {
-            event_tx.send(event);
-            signal_ui();
-        }
-        said_if_slow(&name, started, Some(waiting));
-    }
+    line::line(&cmd_rx, &*local, &api, &event_tx, &signal_ui, &client_id).await;
 
     // The window closed: only a server this process started is stopped.
     local.shut_down().await;
-}
-
-/// A command that took a while says so in the log, with how many waited
-/// behind it (docs/STARTUP_CONTRACT.md: what a slow start was spent on is in
-/// the log, for diagnostics too).
-fn said_if_slow(name: &str, started: std::time::Instant, waiting: Option<usize>) {
-    let took = started.elapsed();
-    if took >= SLOW_COMMAND {
-        match waiting {
-            Some(n) => tracing::info!("command {name} took {} ms ({n} waiting behind it)", took.as_millis()),
-            None => tracing::info!("command {name} took {} ms (beside the line)", took.as_millis()),
-        }
-    }
-}
-
-/// What counts as a slow command.
-const SLOW_COMMAND: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// `process_command`, as `crate::import` asks it.
-struct Desktop<'a, 'b> {
-    ctx: &'a Context<'b>,
-}
-
-impl crate::import::Runner for Desktop<'_, '_> {
-    async fn run(&mut self, cmd: BackendCommand) -> Option<BackendEvent> {
-        process_command(self.ctx, cmd).await
-    }
 }
 
 /// Pass the links `links` hands on as `BackendEvent::AppLink` (`emit`, false
@@ -423,137 +343,4 @@ mod link_tests {
 }
 
 #[cfg(test)]
-mod import_tests {
-    use super::*;
-    use pimble_import::{Files, Format};
-    use pimble_server::{PimbleServer, ServerConfig};
-
-    /// File > Import end to end on the desktop's own path: a real server, the
-    /// runner over `process_command`, an RTF file and a Scrivener project
-    /// written under a node of an open store.
-    #[tokio::test]
-    async fn imports_land_under_the_chosen_node() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut server = PimbleServer::with_config(ServerConfig {
-            ..ServerConfig::in_dir(dir.path())
-        });
-        server.start().await.unwrap();
-        let c = std::sync::Arc::new(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap());
-        let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
-        let parent = c.create_node(store_id, Some(root), "document", "Inbox").await.unwrap();
-
-        let (_ui, BackendSide { events: event_tx, .. }) = channels();
-        let signal: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
-        let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap()), "test"));
-        let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };
-        let mut runner = Desktop { ctx: &ctx };
-
-        let rtf = Files::from([("Letter.rtf".to_string(), br"{\rtf1\ansi Dear {\b Sam},\par}".to_vec())]);
-        let event = crate::import::import(&mut runner, store_id, Some(parent), Format::Rtf, "Letter.rtf", &rtf).await;
-        let BackendEvent::Imported { node_id, count: 1, .. } = event else { panic!("{event:?}") };
-        let letter = c.get_node(store_id, node_id).await.unwrap();
-        assert_eq!(letter.metadata.title, "Letter");
-        assert_eq!(letter.parent_id, Some(parent));
-        assert_eq!(pimble_crdt::NodeDoc::text_of(&letter.content).trim(), "Dear Sam,");
-
-        let scrivx = r#"<ScrivenerProject><Binder>
-            <BinderItem UUID="A" Type="DraftFolder"><Title>Draft</Title>
-              <MetaData><LabelID>1</LabelID></MetaData>
-              <Children>
-                <BinderItem UUID="B" Type="Text"><Title>One</Title></BinderItem>
-                <BinderItem UUID="C" Type="Text"><Title>Two</Title></BinderItem>
-              </Children>
-            </BinderItem>
-          </Binder>
-          <LabelSettings><Labels><Label ID="1" Color="1 0 0">Hot</Label></Labels></LabelSettings>
-        </ScrivenerProject>"#;
-        let scriv = Files::from([
-            ("Novel.scrivx".to_string(), scrivx.as_bytes().to_vec()),
-            ("Files/Data/B/content.rtf".to_string(), br"{\rtf1\ansi First.\par}".to_vec()),
-        ]);
-        let event = crate::import::import(&mut runner, store_id, Some(parent), Format::Scrivener, "Novel.scriv", &scriv).await;
-        let BackendEvent::Imported { node_id: novel, count: 4, title, .. } = event else { panic!("{event:?}") };
-        assert_eq!(title, "Novel");
-
-        let (_, under_parent) = c.get_children(store_id, parent).await.unwrap();
-        assert_eq!(under_parent.iter().map(|n| n.metadata.title.as_str()).collect::<Vec<_>>(), ["Letter", "Novel"]);
-        let (_, binder) = c.get_children(store_id, novel).await.unwrap();
-        let draft = &binder[0];
-        assert_eq!(draft.node_type, "folder");
-        assert_eq!(draft.metadata.color(), Some("#ff0000"));
-        assert_eq!(draft.metadata.tags, ["Hot"]);
-        let (_, chapters) = c.get_children(store_id, draft.id).await.unwrap();
-        assert_eq!(chapters.iter().map(|n| n.metadata.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
-        let one = c.get_node(store_id, chapters[0].id).await.unwrap();
-        assert_eq!(pimble_crdt::NodeDoc::text_of(&one.content).trim(), "First.");
-
-        // A picture in the RTF becomes a canvas in the text holding it, its
-        // bytes a blob of the store (docs/IMAGES_CONTRACT.md wave 5).
-        let mut png = Vec::new();
-        ::image::RgbImage::from_pixel(40, 30, ::image::Rgb([200, 120, 40]))
-            .write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png)
-            .unwrap();
-        let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
-        let rtf = format!(r"{{\rtf1\ansi Before {{\*\shppict{{\pict\pngblip {hex}}}}} after\par}}");
-        let pictured = Files::from([("Pictured.rtf".to_string(), rtf.into_bytes())]);
-        let event = crate::import::import(&mut runner, store_id, Some(parent), Format::Rtf, "Pictured.rtf", &pictured).await;
-        let BackendEvent::Imported { node_id: pictured, .. } = event else { panic!("{event:?}") };
-        let node = c.get_node(store_id, pictured).await.unwrap();
-        let doc = pimble_crdt::NodeDoc::load(&node.content).unwrap();
-        let named = doc.pictures();
-        assert_eq!(named.len(), 1, "one picture, named by the atom and its canvas");
-        assert_eq!(named[0].store, store_id);
-        assert_eq!(c.get_blob(store_id, named[0].blob).await.unwrap(), ("image/png".to_string(), png));
-        assert_eq!(doc.held_canvases().len(), 1, "a canvas in the text");
-        let md = doc.markdown().unwrap();
-        assert!(md.contains(&format!("{}#canvas=", named[0])) && md.contains("Before") && md.contains("after"), "{md}");
-
-        // Something that is not what it says is refused before anything is made.
-        let bad = Files::from([("x.rtf".to_string(), b"hello".to_vec())]);
-        let event = crate::import::import(&mut runner, store_id, Some(parent), Format::Rtf, "x.rtf", &bad).await;
-        assert!(matches!(event, BackendEvent::ImportFailed { .. }), "{event:?}");
-        assert_eq!(c.get_children(store_id, parent).await.unwrap().1.len(), 3);
-    }
-    /// A store folder that stops taking writes part way: what was made
-    /// stands and is said to be unsaved, the rest is named as left out, and
-    /// the store is written once the folder takes it.
-    #[tokio::test]
-    async fn an_import_says_what_a_held_folder_left_out() {
-        use pimble_host::disk::faulty::{Faulted, FaultyDisk};
-
-        let dir = tempfile::tempdir().unwrap();
-        let (disk, faults) = FaultyDisk::over(pimble_host::Disk::default());
-        let mut server = PimbleServer::with_config(ServerConfig { disk, ..ServerConfig::in_dir(dir.path()) });
-        server.start().await.unwrap();
-        let c = Arc::new(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap());
-        let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
-        let (_ui, crate::protocol::BackendSide { events: event_tx, .. }) = crate::protocol::channels();
-        let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap()), "test"));
-        let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };
-        let mut runner = Desktop { ctx: &ctx };
-
-        let scrivx = r#"<ScrivenerProject><Binder>
-            <BinderItem UUID="A" Type="Text"><Title>One</Title></BinderItem>
-            <BinderItem UUID="B" Type="Text"><Title>Two</Title></BinderItem>
-            <BinderItem UUID="C" Type="Text"><Title>Three</Title></BinderItem>
-        </Binder></ScrivenerProject>"#;
-        let files = Files::from([
-            ("Novel.scrivx".to_string(), scrivx.as_bytes().to_vec()),
-            ("Files/Data/A/content.rtf".to_string(), br"{\rtf1\ansi First.\par}".to_vec()),
-        ]);
-        faults.fail(Faulted::Rename, "/nodes/", usize::MAX);
-        let event = crate::import::import(&mut runner, store_id, Some(root), Format::Scrivener, "Novel.scriv", &files).await;
-        let BackendEvent::Imported { node_id: novel, count, left_out, .. } = event else { panic!("{event:?}") };
-        assert_eq!((count, left_out.unsaved), (3, 3), "{left_out:?}");
-        assert_eq!((left_out.notes.as_slice(), left_out.texts.len()), (&["Three".to_string()][..], 0));
-        assert!(left_out.reason.as_ref().is_some_and(|r| r.contains("Access is denied")), "{left_out:?}");
-        let (_, chapters) = c.get_children(store_id, novel).await.unwrap();
-        assert_eq!(chapters.iter().map(|n| n.metadata.title.as_str()).collect::<Vec<_>>(), ["One", "Two"], "each made once");
-
-        faults.clear();
-        assert!(c.save_store(store_id).await.unwrap().unsaved.is_empty());
-        let one = std::fs::read(dir.path().join("t.pimble/nodes").join(format!("{}.yrs", chapters[0].id))).unwrap();
-        assert_eq!(pimble_crdt::NodeDoc::text_of(&one).trim(), "First.");
-    }
-}
+mod import_tests;
