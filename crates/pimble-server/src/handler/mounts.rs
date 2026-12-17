@@ -29,11 +29,11 @@ use super::RpcHandler;
 #[derive(Default)]
 pub(super) struct MountTracking {
     /// Source store -> every `(mounting store, mount node)` this server has
-    /// resolved from it. Added to by every resolution; a mounting store's
+    /// resolved from it, with the node of the source it shows. Added to by every resolution; a mounting store's
     /// entries go when that store closes. An entry for a mount node that
     /// has since been deleted is harmless: the notification it produces
     /// names a node no client has.
-    pub(super) resolved: HashMap<StoreId, HashSet<(StoreId, NodeId)>>,
+    pub(super) resolved: HashMap<StoreId, HashMap<(StoreId, NodeId), NodeId>>,
     /// Source stores whose replica a background task is creating right now
     /// (decision 8). Two resolutions of the same source start one task.
     pub(super) in_flight: HashSet<StoreId>,
@@ -98,7 +98,7 @@ impl RpcHandler {
     /// thing it does under that lock is the local resolution.
     pub(super) async fn resolve_mount(&self, mounting_store: StoreId, mount_node: NodeId, mount_ref: &MountRef) -> MountState {
         let source = mount_ref.source_store;
-        self.record_mount(source, mounting_store, mount_node);
+        self.record_mount(source, mount_ref.source_node, mounting_store, mount_node);
 
         let (resolved_locally, newly_opened) = {
             let mut manager = self.store_manager.write().await;
@@ -110,7 +110,7 @@ impl RpcHandler {
         self.adopt_newly_opened(newly_opened).await;
 
         if resolved_locally {
-            return self.mount_state_of_open_source(source).await;
+            return self.mount_state_of_open_source(source, mount_ref.source_node).await;
         }
 
         let candidates = self.remote_candidates_for(mounting_store, mount_ref).await;
@@ -151,7 +151,18 @@ impl RpcHandler {
     /// created, `openStore`); `sync.json` naming a plain link it does not
     /// have yet is that moment, and reads as a link that has not synced this
     /// session, never as `Live` over what may be an empty replica.
-    pub(super) async fn mount_state_of_open_source(&self, source: StoreId) -> MountState {
+    ///
+    /// A source node that is not here while the store still awaits a root
+    /// (`Store::awaited_roots`) is `Connecting` whatever the link says:
+    /// there are no children to ask for, and the state changes when it
+    /// lands, which is when a client asks.
+    pub(super) async fn mount_state_of_open_source(&self, source: StoreId, source_node: NodeId) -> MountState {
+        {
+            let manager = self.store_manager.read().await;
+            if !manager.awaited_roots(source).is_empty() && manager.tree(source).is_ok_and(|tree| !tree.is_held(source_node)) {
+                return MountState::Connecting;
+            }
+        }
         let link = self.links.read().await.get(&source).map(|h| (h.state(), h.last_sync()));
         let link = match link {
             Some(link) => Some(link),
@@ -168,14 +179,14 @@ impl RpcHandler {
         }
     }
 
-    /// The state every mount of `source` currently has, including the case
+    /// The state a mount of `source_node` in `source` currently has, including the case
     /// the source is not open here: a creation in flight is `Connecting`,
     /// and anything else is `Unavailable` with the last failure's reason
     /// (decision 3). Used by the fan-out; a resolution uses
     /// [`Self::resolve_mount`], which also retries.
-    pub(super) async fn mount_state_for_source(&self, source: StoreId) -> MountState {
+    pub(super) async fn mount_state_for_source(&self, source: StoreId, source_node: NodeId) -> MountState {
         if self.store_manager.read().await.is_open(source) {
-            return self.mount_state_of_open_source(source).await;
+            return self.mount_state_of_open_source(source, source_node).await;
         }
         let mounts = self.mounts.lock().unwrap();
         if mounts.in_flight.contains(&source) {
@@ -191,29 +202,29 @@ impl RpcHandler {
     /// successfully or not — a failure is a state a client can show, never
     /// something only the log knows.
     pub(super) async fn notify_mount_states_for_source(&self, source: StoreId) {
-        let mounts: Vec<(StoreId, NodeId)> = {
+        let mounts: Vec<((StoreId, NodeId), NodeId)> = {
             let tracking = self.mounts.lock().unwrap();
-            tracking.resolved.get(&source).map(|set| set.iter().copied().collect()).unwrap_or_default()
+            tracking.resolved.get(&source).map(|mounts| mounts.iter().map(|(mount, source_node)| (*mount, *source_node)).collect()).unwrap_or_default()
         };
         if mounts.is_empty() {
             return;
         }
 
-        let state = self.mount_state_for_source(source).await;
-        for (mounting_store, node_id) in mounts {
+        for ((mounting_store, node_id), source_node) in mounts {
+            let state = self.mount_state_for_source(source, source_node).await;
             self.notify_store_change(
                 mounting_store,
-                StoreChangeKind::MountStateChanged { node_id, state: state.clone() },
+                StoreChangeKind::MountStateChanged { node_id, state },
                 None,
             )
             .await;
         }
     }
 
-    /// Remember that `(mounting_store, mount_node)` is a mount of `source`,
+    /// Remember that `(mounting_store, mount_node)` is a mount of `source_node` in `source`,
     /// so a later change to that source's state reaches it (decision 5).
-    pub(super) fn record_mount(&self, source: StoreId, mounting_store: StoreId, mount_node: NodeId) {
-        self.mounts.lock().unwrap().resolved.entry(source).or_default().insert((mounting_store, mount_node));
+    pub(super) fn record_mount(&self, source: StoreId, source_node: NodeId, mounting_store: StoreId, mount_node: NodeId) {
+        self.mounts.lock().unwrap().resolved.entry(source).or_default().insert((mounting_store, mount_node), source_node);
     }
 
     /// Drop the record of specific mount nodes in `store_id`, because they
@@ -227,7 +238,7 @@ impl RpcHandler {
         }
         let mut tracking = self.mounts.lock().unwrap();
         tracking.resolved.retain(|_, mounts| {
-            mounts.retain(|(mounting_store, node_id)| *mounting_store != store_id || !node_ids.contains(node_id));
+            mounts.retain(|(mounting_store, node_id), _| *mounting_store != store_id || !node_ids.contains(node_id));
             !mounts.is_empty()
         });
     }
@@ -238,7 +249,7 @@ impl RpcHandler {
     pub(super) fn forget_mounting_store(&self, store_id: StoreId) {
         let mut tracking = self.mounts.lock().unwrap();
         tracking.resolved.retain(|_, mounts| {
-            mounts.retain(|(mounting_store, _)| *mounting_store != store_id);
+            mounts.retain(|(mounting_store, _), _| *mounting_store != store_id);
             !mounts.is_empty()
         });
     }

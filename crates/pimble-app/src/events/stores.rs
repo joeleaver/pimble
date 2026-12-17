@@ -57,13 +57,17 @@ pub(super) fn register_opened_store(store: AppStore, tree_state: UseTreeReturn, 
     for &root_id in &roots {
         store.expanded.update(|e| { e.insert((store_id, root_id)); });
     }
+    // A replica whose first pull is still running holds none of them, the
+    // rows left expanded included: its roots are fetched as they arrive
+    // (`view::apply_roots_change`), and what is expanded under them with
+    // each list (`view::take_children`).
     let mut load: Vec<NodeId> = roots.clone();
-    load.extend(untracked(|| store.expanded.with(|e| e.iter().filter(|(s, n)| *s == store_id && !roots.contains(n)).map(|(_, n)| *n).collect::<Vec<_>>())));
+    if !roots.is_empty() {
+        load.extend(untracked(|| store.expanded.with(|e| e.iter().filter(|(s, n)| *s == store_id && !roots.contains(n)).map(|(_, n)| *n).collect::<Vec<_>>())));
+    }
     for &node_id in &load {
         store.children_asked(store_id, node_id);
     }
-    // A replica whose first pull is still running has none to ask for: its
-    // roots are fetched as they arrive (`view::apply_roots_change`).
     if !load.is_empty() {
         store.send(BackendCommand::LoadChildren { store_id, nodes: load });
     }

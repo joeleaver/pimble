@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use jsonrpsee::core::client::Subscription;
 use pimble_client::PimbleClient;
-use pimble_core::{AuthMethod, NodeId, RemoteEndpoint, Store, StoreId};
+use pimble_core::{AuthMethod, MountState, NodeId, RemoteEndpoint, Store, StoreId};
 use pimble_host::runtime::{BoxFuture, HeavyJob, Instant, RuntimeBackend, SleepFuture, Task, TokioRuntime};
 use pimble_host::Runtime;
 use pimble_rpc::{EditOperation, MemberRole, StoreChangeKind, StoreChangedNotification};
@@ -205,12 +205,28 @@ async fn a_root_added_to_a_replica_is_awaited_on_its_own() {
     assert_shown_roots_are_here(&bob, &added).await;
     let sync = bob.get_store_sync_response(fx.store_id).await.unwrap();
     assert_eq!((sync.roots, sync.awaited_roots), (Some(vec![fx.shared, fx.private]), vec![fx.private]), "a client already showing the store learns of it");
+    // A mount of it waits as well, though the store itself has synced before.
+    let (other, other_root) = bob.create_store(bob_dir.path().join("other.pimble"), "Other").await.unwrap();
+    let (mount, _) = bob.create_mount(other, other_root, fx.store_id, fx.private, None).await.expect("the second share is mounted before it lands");
+    assert_eq!(bob.get_mount_state(other, mount).await.unwrap().0, MountState::Connecting);
+    let mut mount_changes = bob.subscribe_store_changes(other).await.unwrap();
 
     let mut changes = bob.subscribe_store_changes(fx.store_id).await.unwrap();
     clock.real_time();
     env.relay.restore();
     hear_the_roots_arrive(&bob, &mut changes, fx.store_id).await;
     assert_eq!(node_title(&bob, fx.store_id, fx.private).await, "Diary");
+    tokio::time::timeout(SETTLE_DEADLINE, async {
+        loop {
+            let heard = mount_changes.next().await.expect("the subscription stays open").expect("a store change notification");
+            if matches!(heard.change_kind, StoreChangeKind::MountStateChanged { node_id, state: MountState::Live | MountState::Cached { .. } } if node_id == mount) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the mount is told its source is here");
+    bob.get_children(other, mount).await.expect("and lists it");
 
     bob_server.stop().await.unwrap();
     alice_server.stop().await.unwrap();

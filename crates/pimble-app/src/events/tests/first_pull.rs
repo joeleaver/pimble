@@ -149,3 +149,30 @@ fn a_share_the_link_found_itself_is_shown_once_it_arrives() {
     assert!(commands.try_iter().any(|c| asks_children(&c, second)));
     assert_eq!(row(store).children.len(), 2);
 }
+
+/// A folder this device remembers expanded opens by itself under a root that
+/// arrives late: it is not asked for while it cannot be here, and a listing
+/// that failed does not keep it from being asked for again.
+#[test]
+fn a_remembered_folder_opens_when_the_root_arrives() {
+    let (store, events, commands) = store_with_events();
+    let (opened, root) = awaited_share();
+    let store_id = opened.id;
+    let mut folder = Node::new(pimble_core::node_types::FOLDER, "Packing");
+    folder.parent_id = Some(root);
+    store.expanded.update(|e| {
+        e.insert((store_id, folder.id));
+    });
+    events.send(BackendEvent::StoreOpened { store: opened }).unwrap();
+    pump(store);
+    assert!(!commands.try_iter().any(|c| asks_children(&c, folder.id)) && !store.children_pending_any());
+
+    // With another share here the store's remembered rows are asked for, and
+    // this one is not under it.
+    store.children_asked(store_id, folder.id);
+    events.send(BackendEvent::ChildrenNotLoaded { store_id, parent_id: folder.id }).unwrap();
+    events.send(syncing(store_id, Vec::new(), root)).unwrap();
+    events.send(BackendEvent::ChildrenLoaded { store_id, parent_id: root, children_store_id: store_id, children: vec![crate::state::row_entry(&folder)] }).unwrap();
+    pump(store);
+    assert!(commands.try_iter().any(|c| asks_children(&c, folder.id)), "the folder opens");
+}

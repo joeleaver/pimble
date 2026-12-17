@@ -95,6 +95,10 @@ pub enum BackendEvent {
     /// `children` live in `children_store_id`: the same as `store_id` for an
     /// ordinary parent, the mount's source store when `parent_id` is a mount point.
     ChildrenLoaded { store_id: StoreId, parent_id: NodeId, children_store_id: StoreId, children: Vec<NodeEntry> },
+    /// The children of `parent_id` could not be read (`LoadChildren`,
+    /// `GetChildren`): they are not on their way any more, and whatever
+    /// needs them next asks again.
+    ChildrenNotLoaded { store_id: StoreId, parent_id: NodeId },
     NodeContentUpdated { store_id: StoreId, node_id: NodeId },
     /// What a change did to the rows and lists of a store's tree, read from
     /// the documents held after it was merged (`pimble_api::View`): the

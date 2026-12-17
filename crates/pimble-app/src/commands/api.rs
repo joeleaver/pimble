@@ -51,7 +51,10 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             while let Some((node_id, answer)) = answers.next().await {
                 match answer {
                     Ok((children_store_id, children)) => ctx.emit(BackendEvent::ChildrenLoaded { store_id, parent_id: node_id, children_store_id, children }),
-                    Err(e) => tracing::info!("The children of {node_id} in store {store_id} could not be read: {}", error_message(&e)),
+                    Err(e) => {
+                        tracing::info!("The children of {node_id} in store {store_id} could not be read: {}", error_message(&e));
+                        ctx.emit(BackendEvent::ChildrenNotLoaded { store_id, parent_id: node_id });
+                    }
                 }
             }
             None
@@ -59,7 +62,10 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
 
         C::GetChildren { store_id, node_id } => match api.listing(Addr::new(store_id, node_id)).await {
             Ok((children_store_id, children)) => Some(BackendEvent::ChildrenLoaded { store_id, parent_id: node_id, children_store_id, children }),
-            Err(e) => failed(e),
+            Err(e) => {
+                ctx.emit(BackendEvent::ChildrenNotLoaded { store_id, parent_id: node_id });
+                failed(e)
+            }
         },
 
         C::ListAttachments { store_id, node_id } => match api.attachments(Addr::new(store_id, node_id)).await {

@@ -127,6 +127,8 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
 
             BackendEvent::StoresListed { stores } => stores::stores_listed(store, tree_state, stores),
 
+            BackendEvent::ChildrenNotLoaded { store_id, parent_id } => nodes::children_not_loaded(store, *store_id, *parent_id),
+
             BackendEvent::ChildrenLoaded { store_id, parent_id, children_store_id, children } => {
                 nodes::children_loaded(store, store_id, parent_id, children_store_id, children);
             }

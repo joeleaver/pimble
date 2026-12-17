@@ -30,6 +30,13 @@ pub(super) fn children_loaded(
     store.bump_tree_structure();
 }
 
+/// `BackendEvent::ChildrenNotLoaded`: no longer waited for, so the row's
+/// spinner goes and the next need asks again.
+pub(super) fn children_not_loaded(store: AppStore, store_id: StoreId, parent_id: NodeId) {
+    store.children_arrived(store_id, parent_id);
+    store.bump_tree_structure();
+}
+
 /// `BackendEvent::NodeMoved`.
 pub(super) fn node_moved(
     store: AppStore,
