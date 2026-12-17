@@ -61,7 +61,8 @@ impl Member {
         }
     }
 
-    /// End the process as `end` says and start it again, its appends let go.
+    /// End the process as `end` says and start it again, with nothing
+    /// holding its appends.
     async fn end_and_start(mut self, end: End, store_id: pimble_core::StoreId) -> Member {
         match (end, self.browser.as_mut()) {
             (End::Stop, _) => self.server.stop().await.unwrap(),
@@ -243,12 +244,57 @@ async fn a_document_taken_out_of_the_share_is_not_offered_by_a_member() {
     env.h_admin.set_scope(store_id, pimble_rpc::Scope { root: shared, doc_ids: kept }, false).await.unwrap();
 
     let mut bob = bob.end_and_start(End::Stop, store_id).await;
+    bob.synced(store_id).await;
     let after = bob.client.create_node(store_id, Some(shared), "document", "Made afterwards").await.unwrap();
-    assert!(wait_until(Duration::from_secs(30), || async { env.head_on_h(store_id, after).await > 0 }).await, "the link is past its catch-up");
+    assert!(wait_until(Duration::from_secs(30), || async { env.head_on_h(store_id, after).await > 0 }).await, "the link is past its catch-up and sending");
     let diffed = bob.faults.diffs_encoded();
     assert!(!diffed.contains_key(&sent) && !diffed.contains_key(&fx.leaf), "neither is offered: {diffed:?}");
     let answer = bob.client.get_store_sync_response(store_id).await.unwrap();
     assert!(answer.waiting.is_empty(), "and neither waits: {:?}", answer.waiting);
 
     bob.server.stop().await.unwrap();
+}
+
+/// A note left in a share that ended, on a device that lost that share's key
+/// since, cannot go out at all. It waits, and the replica's other share syncs.
+#[tokio::test]
+async fn a_note_with_no_key_to_go_out_under_holds_up_nothing_else() {
+    let env = spawn_env().await;
+    let (mut a, alice, a_dir) = start_local_server().await;
+    let fx = shared_with_bob(&env, &alice, a_dir.path()).await;
+    let (store_id, shared, ending) = (fx.store_id, fx.shared, fx.private);
+    let bob = Member::new(&env, &fx, None).await;
+    let first_keys: Vec<Uuid> = scope_keys_in(bob.dir.path(), store_id).into_iter().map(|(id, _)| id).collect();
+    alice.cloud_share_node(store_id, ending, "Diary").await.unwrap();
+    alice.cloud_share_invite(store_id, ending, BOB.0, MemberRole::Editor).await.unwrap();
+    // Connecting again reads the new share.
+    let bob = bob.end_and_start(End::Stop, store_id).await;
+    assert!(wait_until(Duration::from_secs(30), || async { node_text(&bob.client, store_id, ending).await.contains("PRIVATE-DIARY-TEXT") }).await, "the second share arrives");
+    bob.synced(store_id).await;
+
+    bob.faults.hold_appends(true);
+    let stuck = bob.client.create_node(store_id, Some(ending), "document", "Too late").await.unwrap();
+    tokio::time::sleep(WRITTEN).await;
+    alice.cloud_share_remove_member(store_id, ending, BOB.0).await.unwrap();
+    // The device's keys lost but for the first share's, between two starts.
+    let Member { dir, browser, faults, mut server, client } = bob;
+    server.stop().await.unwrap();
+    let path = dir.path().join("keys.json");
+    let mut keys: serde_json::Value = serde_json::from_slice(&tfs::read(&path).unwrap()).unwrap();
+    let held = keys["store_keys"].as_array_mut().unwrap();
+    let before = held.len();
+    held.retain(|entry| first_keys.iter().any(|id| entry["key_id"] == serde_json::json!(id.to_string())));
+    assert!(!held.is_empty() && held.len() < before, "one share's key stays and the other's goes");
+    tfs::write(&path, serde_json::to_vec(&keys).unwrap()).unwrap();
+
+    let mut bob = Member { dir, browser, faults, server, client }.end_and_start(End::Stop, store_id).await;
+    bob.synced(store_id).await;
+    let after = bob.client.create_node(store_id, Some(shared), "document", "Made afterwards").await.unwrap();
+    assert!(wait_until(Duration::from_secs(30), || async { alice.get_node(store_id, after).await.is_ok() }).await, "the other share goes on");
+    let waiting = bob.client.get_store_sync_response(store_id).await.unwrap().waiting;
+    assert!(waiting.iter().any(|w| w.node_id == stuck), "and the note is said to wait: {waiting:?}");
+    assert_eq!(env.head_on_h(store_id, stuck).await, 0);
+
+    bob.server.stop().await.unwrap();
+    a.stop().await.unwrap();
 }

@@ -73,7 +73,9 @@ pub(super) enum Seal {
     /// a data key of its own making wrapped under every scope key it holds
     /// that covers the node (a create tried again: the same key).
     Create { dek_id: Uuid, dek: SymmetricKey, keys: VaultDocKeys, new: NewDocument },
-    /// The document has a data key and no wrap this device can open.
+    /// The document has a data key and no wrap this device can open; or it is
+    /// new, and a share's recipient holds no key of the share it is in (one
+    /// that ended, on a device that lost its keys since).
     Unreadable,
 }
 
@@ -112,16 +114,22 @@ pub(super) async fn seal_plan(handler: &RpcHandler, client: &PimbleClient, store
     // that this device holds. On a share's recipient with no marker on the
     // way up (a share from before markers, or a root whose document has not
     // arrived), the key this replica was added with, which is its share's.
-    let (scope_key_ids, new) = {
+    let (partial, scope_key_ids, new) = {
         let manager = handler.store_manager_handle();
         let manager = manager.read().await;
         let partial = !manager.scope_roots(store_id).is_empty();
         let tree = manager.tree(store_id).map_err(|e| anyhow::anyhow!("store unavailable: {}", e))?;
         let store_key = (!partial).then_some(link_key_id);
-        (protocol::scope_key_ids(tree, node_id, store_key, [link_key_id]), NewDocument::of(tree, node_id))
+        (partial, protocol::scope_key_ids(tree, node_id, store_key, [link_key_id]), NewDocument::of(tree, node_id))
     };
     let scope = handler.keystore().store_keys(store_id).await;
     let Some((dek_id, dek, keys)) = progress.keyring.docs.create_key(store_id, node_id, &scope_key_ids, &scope) else {
+        // The document's own trouble, never the link's: the replica's other
+        // shares go on. A whole replica without the store key can send
+        // nothing at all.
+        if partial {
+            return Ok(Seal::Unreadable);
+        }
         return Err(anyhow::anyhow!("no scope key held for store {}; cannot encrypt a new document", store_id));
     };
     Ok(Seal::Create { dek_id, dek, keys, new })
@@ -158,7 +166,7 @@ pub(super) async fn append_blob(
         Seal::With { key_id, key } => (key_id, key, None),
         Seal::Create { dek_id, dek, keys, new } => (dek_id, dek, Some((keys, new))),
         Seal::Unreadable => {
-            warn!("Vault link for store {} doc {:?}: no wrap of its data key opens here; leaving the update for later", store_id, doc_id);
+            warn!("Vault link for store {} doc {:?}: no key held here is one it can go out under; leaving it for later", store_id, doc_id);
             progress.waiting.hold(&doc_id, Side::Send, protocol::WAITING_FOR_KEY);
             return Ok(Appended::Refused);
         }
