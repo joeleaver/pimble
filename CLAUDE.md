@@ -55,13 +55,13 @@ sharing, relay), an MCP server. Crates and current design: `docs/ARCHITECTURE.md
 - node documents, `Tree`, repair, sharing: `docs/NODE_DOCUMENT_CONTRACT.md`; repair also
   `docs/MOVE_CONTRACT.md` (run the convergence seed sweep it names)
 - structure index and entries: `docs/STRUCTURE_INDEX_CONTRACT.md`,
-  `docs/STRUCTURE_INDEX_FRESHNESS.md`; resident vs at-rest documents:
-  `docs/DOCS_AT_REST_CONTRACT.md`; document formats: `docs/FORMAT_GATE_CONTRACT.md`
+  `docs/STRUCTURE_INDEX_FRESHNESS.md`; resident vs at-rest documents,
+  the tests' document budget: `docs/DOCS_AT_REST_CONTRACT.md`; document formats: `docs/FORMAT_GATE_CONTRACT.md`
 - search, mounts, replica sync, auth at the edge: `docs/ARCHITECTURE.md` ("Current design")
 - the API every client uses: `docs/API_CONTRACT.md`; the browser build and worker:
   `docs/ONE_CODEBASE_CONTRACT.md`
-- split view: `docs/SPLIT_VIEW_CONTRACT.md`; explorer tree, drops, appearance:
-  `docs/TREE_CONTRACT.md`; canvases: `docs/IMAGE_MARKUP_CONTRACT.md`; pictures:
+- split view: `docs/SPLIT_VIEW_CONTRACT.md`; explorer tree, drops, appearance, app CSS
+  colors: `docs/TREE_CONTRACT.md`; canvases: `docs/IMAGE_MARKUP_CONTRACT.md`; pictures:
   `docs/IMAGES_CONTRACT.md`; themes: `docs/THEMES_CONTRACT.md`; Properties:
   `docs/PROPERTIES_CONTRACT.md`; menus: `docs/MENUS_CONTRACT.md`
 - cloud and accounts: `docs/CLOUD_CONTRACT.md`; encryption and vault stores:
@@ -83,8 +83,9 @@ cd web && cargo check --workspace --target wasm32-unknown-unknown
 
 The full local stack: `web/README.md`, `docs/DEPLOY.md`, `scripts/local-stack/README.md`.
 A test app runs on its own port (`PIMBLE_APP_ADDR`), never against Joe's server. The app
-has rinch's `debug` feature: the rinch MCP tools and `scripts/perf/rd.py` drive an instance
-started with `RINCH_DEBUG=1`.
+has rinch's `debug` feature: the rinch MCP tools (`list_apps`, `connect`, `screenshot`,
+`dom_tree`, `click`, `type_text`) and `scripts/perf/rd.py` drive an instance started with
+`RINCH_DEBUG=1`.
 
 ## CI
 

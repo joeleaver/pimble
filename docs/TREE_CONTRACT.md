@@ -373,7 +373,7 @@ deletes, creates, renames from the tree), cleared on restart.
 4. **Undo and the rest** (P6, type-ahead, Collapse All, Reveal); windowing only if
    measured.
 
-## Built in wave 1 (2026-10-19, branch `tree`, not merged)
+## Built in wave 1 (2026-10-19, branch `tree`; merged 2026-10-22)
 
 - **`Place`** (`pimble_core::Place`) replaces `position` in `moveNode`, `transplantNode`,
   `Tree::{move_node, move_or_transplant, transplant, plant}`, the store, the client, the
@@ -411,7 +411,7 @@ deletes, creates, renames from the tree), cleared on restart.
   machinery for every scroll container, a separate PR), the count badge (one row drags
   until wave 3), and selecting the moved rows after a drop.
 
-## Built in wave 2 (2026-10-19, branch `tree`, not merged)
+## Built in wave 2 (2026-10-19, branch `tree`; merged 2026-10-22)
 
 - **rinch** (#1601, merged to `main`): `Tree { keyboard, handle_key, oncursor, cursor_delay_ms,
   label_of }`, `UseTreeReturn::cursor`, `TreeController::{set_cursor, cursor, focus}`.
@@ -454,7 +454,7 @@ deletes, creates, renames from the tree), cleared on restart.
 - **Not built yet**: Shift+arrows and Ctrl+A (multi-select, wave 3), Ctrl+Z (wave 4),
   the active indent guide.
 
-## Built in wave 3 (2026-10-19, branch `tree`, not merged)
+## Built in wave 3 (2026-10-19, branch `tree`; merged 2026-10-22)
 
 - **`moveNodes`** (`MoveNodesRequest { store_id, node_ids, new_parent_id, place }`): every
   node judged before any moves (one refusal refuses all), then each through `moveNode`,

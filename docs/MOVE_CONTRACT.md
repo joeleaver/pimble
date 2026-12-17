@@ -4,8 +4,8 @@ Status: written by the PM on 2026-09-21 from Joe's decision of that day. Waves 1
 2026-09-22 (commits 312ddd9 to ac0ddcc on `node-document`, after v0.2.0): pimble-crdt, the
 server, the share upkeep and CLI, the web vault client and the shared UI, with the repair
 rule narrowed to what converges ("Repair" below, `placed_under`). Wave 4, the PM's
-walk-through on the local stack, is what `docs/NEXT_SESSION.md` records. Not merged to
-`master` or deployed yet.
+walk-through on the local stack, is what `docs/NEXT_SESSION.md` records. Since merged and
+shipped.
 
 ## In brief: moves that leave a share, as built (2026-09-22; merged and shipped) (moved from `CLAUDE.md` 2026-12-17)
 
