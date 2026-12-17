@@ -40,6 +40,7 @@ use pimble_server::{PimbleServer, ServerConfig};
 use serde_json::json;
 use uuid::Uuid;
 
+pub mod device_disk;
 mod jwt;
 mod settle;
 mod stub;

@@ -13,6 +13,9 @@
 //! - [`LinkFaults::lose_answers`]: the next appends are stored by the remote
 //!   and their answers lost on the way back: the link sees its connection
 //!   fail after the remote took the append and before it recorded anything.
+//! - [`LinkFaults::hold_appends`]: appends wait, the connection up, as behind
+//!   a slow network: a process that ends meanwhile ends with changes heard
+//!   and not sent.
 //! - [`LinkFaults::drop_notifications`]: the next notifications from the
 //!   remote are lost (an append's or a report's).
 //! - [`LinkFaults::set_snapshot_every`]: a snapshot is due every few appends
@@ -50,6 +53,7 @@ use pimble_core::NodeId;
 pub struct LinkFaults {
     offline: AtomicBool,
     lose_answers: AtomicU32,
+    appends_held: AtomicBool,
     drop_notifications: AtomicU32,
     snapshot_every: AtomicU64,
     page_bytes: AtomicU64,
@@ -83,6 +87,15 @@ impl LinkFaults {
     /// The next `n` appends' answers are lost.
     pub fn lose_answers(&self, n: u32) {
         self.lose_answers.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// Nothing is appended while `held`; the connection stays up.
+    pub fn hold_appends(&self, held: bool) {
+        self.appends_held.store(held, Ordering::SeqCst);
+    }
+
+    pub(crate) fn appends_held(&self) -> bool {
+        self.appends_held.load(Ordering::SeqCst)
     }
 
     /// The next `n` notifications from the remote are lost.
