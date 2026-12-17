@@ -150,6 +150,31 @@ mod tests {
         assert_eq!(manifest_on_disk(&path).format, 2);
     }
 
+    /// A manifest another computer changed, held so that it cannot be read:
+    /// it is not written over. The write that can read it takes both.
+    #[tokio::test]
+    async fn a_manifest_that_cannot_be_read_is_not_written_over() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.pimble");
+        let (disk, faults) = FaultyDisk::over(Disk::default());
+        drop(LocalStore::create(&path, "Here").await.unwrap());
+        let formats = Formats { reads: 2, writes: 2 };
+        let mut store = LocalStore::open_on(&disk, &Runtime::default(), &path, None, formats).await.unwrap();
+        let mut theirs = manifest_on_disk(&path);
+        theirs.name = "Renamed elsewhere".into();
+        std::fs::write(path.join("manifest.json"), serde_json::to_string_pretty(&theirs).unwrap()).unwrap();
+
+        let root = NodeId::new();
+        faults.fail(Faulted::Read, "manifest.json", usize::MAX);
+        assert!(store.set_root_node_id(root).await.is_err());
+        assert_eq!(manifest_on_disk(&path), theirs);
+
+        faults.clear();
+        store.flush().await.unwrap();
+        let written = manifest_on_disk(&path);
+        assert_eq!((written.name.as_str(), written.root_node_id), ("Renamed elsewhere", root));
+    }
+
     /// Every path that writes the manifest keeps the higher format and
     /// version: a rename, a root change, and a merge with a manifest another
     /// computer wrote at format 1.

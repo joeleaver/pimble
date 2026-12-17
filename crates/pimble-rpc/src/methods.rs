@@ -101,12 +101,12 @@ pub trait PimbleApi {
     /// Delete a node and its subtree (tombstones,
     /// docs/NODE_DOCUMENT_CONTRACT.md section 2). Write.
     #[method(name = "deleteNode", with_extensions)]
-    async fn delete_node(&self, request: DeleteNodeRequest) -> Result<EmptyResponse, ErrorObjectOwned>;
+    async fn delete_node(&self, request: DeleteNodeRequest) -> Result<TreeEditResponse, ErrorObjectOwned>;
 
     /// Bring a deleted node and what the same deletion took with it back,
     /// at the end of its parent's list. Write.
     #[method(name = "undeleteNode", with_extensions)]
-    async fn undelete_node(&self, request: UndeleteNodeRequest) -> Result<EmptyResponse, ErrorObjectOwned>;
+    async fn undelete_node(&self, request: UndeleteNodeRequest) -> Result<TreeEditResponse, ErrorObjectOwned>;
 
     /// Move a node to a new parent. Write. A move that would take the node
     /// out of a share is a transplant (docs/MOVE_CONTRACT.md): a tombstone

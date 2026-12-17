@@ -155,7 +155,7 @@ impl RpcHandler {
             .await
             .map_err(to_rpc_error)?;
 
-        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
+        let unsaved = self.flush_edit(&mut manager, request.store_id, &edit.node_ids()).await;
 
         // The planted subtree, now live under its new id, if this was a
         // transplant (docs/MOVE_CONTRACT.md "The rule"): every document a
@@ -205,7 +205,7 @@ impl RpcHandler {
             }
         }
 
-        Ok(MoveNodeResponse { node_id: new_node_id, left_shares })
+        Ok(MoveNodeResponse { node_id: new_node_id, left_shares, unsaved })
     }
 
     pub(super) async fn handle_move_nodes(
@@ -291,7 +291,7 @@ impl RpcHandler {
                     },
                 )
                 .await?;
-            return Ok(TransplantNodeResponse { node_id: answer.node_id, left_shares: answer.left_shares });
+            return Ok(TransplantNodeResponse { node_id: answer.node_id, left_shares: answer.left_shares, unsaved: answer.unsaved });
         }
 
         let mut manager = self.store_manager.write().await;
@@ -323,8 +323,10 @@ impl RpcHandler {
         // wherever the source store is.
         move_pictures_planted(&mut manager, request.from_store_id, request.to_store_id, &mut outcome.target_edit).await;
 
-        self.flush_now(&mut manager, request.from_store_id).await.map_err(to_rpc_error)?;
-        self.flush_now(&mut manager, request.to_store_id).await.map_err(to_rpc_error)?;
+        // The copy first: nothing on disk says the node left before its copy
+        // was given the chance to be there.
+        let copy_unsaved = self.flush_edit(&mut manager, request.to_store_id, &outcome.target_edit.node_ids()).await;
+        let source_unsaved = self.flush_edit(&mut manager, request.from_store_id, &outcome.source_edit.node_ids()).await;
 
         drop(manager);
         // A deleted subtree may contain mount nodes; stop reporting their
@@ -363,6 +365,6 @@ impl RpcHandler {
             self.enqueue_index_event(request.to_store_id, IndexEvent::Upsert(id)).await;
         }
 
-        Ok(TransplantNodeResponse { node_id: outcome.new_node_id, left_shares: outcome.left_shares })
+        Ok(TransplantNodeResponse { node_id: outcome.new_node_id, left_shares: outcome.left_shares, unsaved: copy_unsaved.or(source_unsaved) })
     }
 }

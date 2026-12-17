@@ -36,9 +36,9 @@ pub mod conformance;
 mod tree_view;
 
 pub use api::{now, Change, Edited, Footprint, MovedTo, Pimble, Walked};
-pub use backend::{Backend, Entries, MaybeSend, MaybeSync, Moved, NodeInit, StoreChange};
+pub use backend::{Backend, Entries, Made, MaybeSend, MaybeSync, Moved, NodeInit, StoreChange, Unsaved};
 pub use backend::StoreCapabilities;
-pub use error::{made, ApiError};
+pub use error::ApiError;
 pub use router::Router;
 pub use view::{Affected, Listed, View};
 pub use metanode::{Forest, ForestEntry, Judged, MetanodeEdit};

@@ -6,7 +6,7 @@
 use pimble_core::{node_types, NodeId, PimbleUrl, Place};
 use pimble_crdt::NodeDoc;
 
-use crate::backend::NodeInit;
+use crate::backend::{NodeInit, Unsaved};
 use crate::{Addr, ApiError, Pimble};
 
 /// What a split made: the new node, and the updates this client's own views
@@ -15,6 +15,8 @@ use crate::{Addr, ApiError, Pimble};
 pub struct Split {
     pub new: Addr,
     pub kept_delta: Option<Vec<u8>>,
+    /// Said of the new note.
+    pub unsaved: Unsaved,
 }
 
 /// What a join did: the node joined in (now deleted, its links leading to
@@ -23,6 +25,8 @@ pub struct Split {
 pub struct Joined {
     pub gone: Addr,
     pub delta: Option<Vec<u8>>,
+    /// Said of the deletion.
+    pub unsaved: Unsaved,
 }
 
 /// What splitting a note by its headings made: each section's new child, in
@@ -75,7 +79,7 @@ impl Pimble {
             None => Vec::new(),
         };
         let init = NodeInit { node_type: node_types::DOCUMENT.to_string(), title: title.unwrap_or_default(), content: Some(off.rest.clone()), custom };
-        let new = self.create(Addr { store: addr.store, node: parent }, Place::After(addr.node), init).await?;
+        let (new, unsaved) = self.create_telling(Addr { store: addr.store, node: parent }, Place::After(addr.node), init).await?;
         if !off.keys.is_empty() {
             let keys = off.keys.clone();
             self.edit(new, move |doc, _| -> Result<(), ApiError> {
@@ -85,7 +89,7 @@ impl Pimble {
             .await?;
         }
         let kept = self.edit(addr, move |doc, _| doc.split_off(&at).map(|_| ())).await?;
-        Ok(Split { new, kept_delta: kept.delta })
+        Ok(Split { new, kept_delta: kept.delta, unsaved })
     }
 
     /// Split the text note `addr` by its headings of `level` (the highest
@@ -169,7 +173,7 @@ impl Pimble {
             Ok(())
         })
         .await?;
-        self.delete(below).await?;
-        Ok(Joined { gone: below, delta: edited.delta })
+        let unsaved = self.backend().delete(below.store, below.node).await?;
+        Ok(Joined { gone: below, delta: edited.delta, unsaved })
     }
 }

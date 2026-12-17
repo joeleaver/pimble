@@ -2,7 +2,7 @@
 //! and joining nodes, deleting and putting back, moves inside a store and
 //! between stores, and mounts.
 
-use pimble_api::{made, Addr, ApiError, Pimble};
+use pimble_api::{Addr, ApiError, Made, Pimble, Unsaved};
 use pimble_core::{node_types, NodeId, StoreId};
 
 use super::changes::show_after;
@@ -25,8 +25,8 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     None => return Ok(failed(ApiError::not_found("That store is not open here."))),
                 },
             };
-            match made(api.backend().create_node(store_id, parent, node_init(title, init), place).await) {
-                Ok((node_id, unsaved)) => {
+            match api.backend().create_node(store_id, parent, node_init(title, init), place).await {
+                Ok(Made { node: node_id, unsaved }) => {
                     show_after(ctx, store_id, created(node_id, parent)).await;
                     Some(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id, request, unsaved })
                 }
@@ -36,15 +36,15 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
 
         C::MakeFromRecipe { store_id, parent_id, recipe, place } => {
             let init = pimble_api::recipes::metanode(&recipe.title, recipe.icon.as_deref(), &recipe.viewer, recipe.depth);
-            let (node_id, mut unsaved) = match made(api.backend().create_node(store_id, parent_id, init, place).await) {
+            let Made { node: node_id, mut unsaved } = match api.backend().create_node(store_id, parent_id, init, place).await {
                 Ok(made) => made,
                 Err(e) => return Ok(failed(e)),
             };
             show_after(ctx, store_id, created(node_id, parent_id)).await;
             for title in &recipe.children {
                 let child = pimble_api::recipes::document(title);
-                match made(api.backend().create_node(store_id, node_id, child, pimble_core::Place::Last).await) {
-                    Ok((child_id, child_unsaved)) => {
+                match api.backend().create_node(store_id, node_id, child, pimble_core::Place::Last).await {
+                    Ok(Made { node: child_id, unsaved: child_unsaved }) => {
                         unsaved = unsaved.or(child_unsaved);
                         show_after(ctx, store_id, created(child_id, node_id)).await
                     }
@@ -57,7 +57,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
         C::CreateAttachment { store_id, host_id, title, init } => {
             let request = init.request;
             match api.backend().create_attachment(store_id, host_id, node_init(title, Some(init))).await {
-                Ok(node_id) => Some(BackendEvent::AttachmentCreated { store_id, host_id, node_id, request }),
+                Ok(made) => told(ctx, Some(BackendEvent::AttachmentCreated { store_id, host_id, node_id: made.node, request }), made.unsaved),
                 Err(e) => failed(e),
             }
         }
@@ -80,7 +80,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     let mut nodes = vec![node_id, split.new.node];
                     nodes.extend(lists.iter().copied());
                     show_after(ctx, store_id, pimble_api::Affected { nodes, lists, ..Default::default() }).await;
-                    Some(BackendEvent::NodeSplit { store_id, node_id, new_id: split.new.node })
+                    told(ctx, Some(BackendEvent::NodeSplit { store_id, node_id, new_id: split.new.node }), split.unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -101,7 +101,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     lists.extend(parent);
                     let nodes = lists.clone();
                     show_after(ctx, store_id, pimble_api::Affected { nodes, lists, gone: vec![joined.gone.node], ..Default::default() }).await;
-                    None
+                    told(ctx, None, joined.unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -113,10 +113,10 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                 Ok(node) => node.parent_id.unwrap_or(NodeId(uuid::Uuid::nil())),
                 Err(e) => return Ok(failed(e)),
             };
-            match api.delete(addr).await {
-                Ok(()) => {
+            match api.backend().delete(store_id, node_id).await {
+                Ok(unsaved) => {
                     show_after(ctx, store_id, pimble_api::Affected::of(&pimble_rpc::StoreChangeKind::NodeDeleted { node_id, parent_id })).await;
-                    Some(BackendEvent::NodeDeleted { store_id, node_id, parent_id })
+                    told(ctx, Some(BackendEvent::NodeDeleted { store_id, node_id, parent_id }), unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -132,7 +132,8 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
             match api.backend().move_node(store_id, node_id, new_parent_id, place).await {
                 Ok(moved) => {
                     show_after(ctx, store_id, moved_affected(node_id, old_parent_id, new_parent_id, &moved)).await;
-                    Some(moved_event(store_id, node_id, old_parent_id, title, new_parent_id, moved))
+                    let unsaved = moved.unsaved.clone();
+                    told(ctx, Some(moved_event(store_id, node_id, old_parent_id, title, new_parent_id, moved)), unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -155,6 +156,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                         .zip(&answer)
                         .fold(pimble_api::Affected::default(), |all, ((node_id, old_parent_id, _), moved)| all.and(moved_affected(*node_id, *old_parent_id, new_parent_id, moved)));
                     show_after(ctx, store_id, affected).await;
+                    let unsaved = answer.iter().find_map(|moved| moved.unsaved.clone());
                     let mut events: Vec<BackendEvent> = before
                         .into_iter()
                         .zip(answer)
@@ -164,7 +166,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     for event in events {
                         ctx.emit(event);
                     }
-                    last
+                    told(ctx, last, unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -180,16 +182,17 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     use pimble_rpc::StoreChangeKind as K;
                     show_after(ctx, from_store_id, pimble_api::Affected::of(&K::NodeDeleted { node_id, parent_id: old_parent_id })).await;
                     show_after(ctx, to_store_id, created(moved.node, new_parent_id)).await;
-                    Some(BackendEvent::NodeTransplanted {
-                    from_store_id,
-                    old_node_id: node_id,
-                    old_parent_id,
-                    to_store_id,
-                    node_id: moved.node,
-                    new_parent_id,
-                    title,
-                    left_shares: moved.left_shares,
-                    })
+                    let done = BackendEvent::NodeTransplanted {
+                        from_store_id,
+                        old_node_id: node_id,
+                        old_parent_id,
+                        to_store_id,
+                        node_id: moved.node,
+                        new_parent_id,
+                        title,
+                        left_shares: moved.left_shares,
+                    };
+                    told(ctx, Some(done), moved.unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -197,9 +200,10 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
 
         C::UndeleteNode { store_id, node_id } => {
             let addr = Addr::new(store_id, node_id);
-            if let Err(e) = api.undelete(addr).await {
-                return Ok(failed(e));
-            }
+            let unsaved = match api.backend().undelete(store_id, node_id).await {
+                Ok(unsaved) => unsaved,
+                Err(e) => return Ok(failed(e)),
+            };
             // Back under its parent: the list it went back into is shown
             // again, read from the documents as they are now.
             match api.node(addr).await {
@@ -207,7 +211,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     if let Some(parent) = node.parent_id {
                         show_after(ctx, store_id, created(node_id, parent)).await;
                     }
-                    Some(BackendEvent::NodeCreated { store_id, parent_id: node.parent_id, node_id, request: None, unsaved: None })
+                    Some(BackendEvent::NodeCreated { store_id, parent_id: node.parent_id, node_id, request: None, unsaved })
                 }
                 Err(e) => failed(e),
             }
@@ -220,9 +224,9 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
 
         C::CreateMount { store_id, parent_id, source_store_id, source_node_id, title } => {
             match api.backend().create_mount(store_id, parent_id, source_store_id, source_node_id, title).await {
-                Ok((node_id, mount_ref)) => {
+                Ok((Made { node: node_id, unsaved }, mount_ref)) => {
                     show_after(ctx, store_id, created(node_id, parent_id)).await;
-                    Some(BackendEvent::MountCreated { store_id, parent_id, node_id, mount_ref })
+                    told(ctx, Some(BackendEvent::MountCreated { store_id, parent_id, node_id, mount_ref }), unsaved)
                 }
                 Err(e) => failed(e),
             }
@@ -230,6 +234,16 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
 
         other => return Err(Box::new(other)),
     })
+}
+
+/// The answer of a change that was made: `done`, and after it, so that nothing
+/// `done` says replaces it, the notice that no file holds the change yet.
+fn told(ctx: &Context<'_>, done: Option<BackendEvent>, unsaved: Unsaved) -> Option<BackendEvent> {
+    let Some(message) = unsaved else { return done };
+    if let Some(done) = done {
+        ctx.emit(done);
+    }
+    Some(BackendEvent::Notice { message })
 }
 
 /// What a move did to the tree: a move inside the store, or, when the node

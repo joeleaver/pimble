@@ -330,7 +330,7 @@ impl RpcHandler {
             .await
             .map_err(to_rpc_error)?;
 
-        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
+        let unsaved = self.flush_made(&mut manager, request.store_id, node_id).await;
 
         let newly_opened = manager.opened_since();
         drop(manager);
@@ -345,7 +345,7 @@ impl RpcHandler {
         // resolves locally and starts nothing.
         let _ = self.resolve_mount(request.store_id, node_id, &mount_ref).await;
 
-        Ok(CreateMountResponse { node_id, mount_ref })
+        Ok(CreateMountResponse { node_id, mount_ref, unsaved })
     }
 
     pub(super) async fn handle_get_mount_state(

@@ -34,7 +34,7 @@ use pimble_rpc::{
     RebuildIndexRequest, RebuildIndexResponse, RemoveAgentRequest, RemoveReplicaRequest, ResolveLinkRequest, SaveStoreRequest, SaveStoreResponse,
     ResolveLinkResponse, SearchRequest, SearchResponse, SetScopeRequest, SetStoreSyncRequest, StorePeople,
     StoreSubscribeOptions, SyncNodesRequest, SyncNodesResponse, TransplantNodeRequest,
-    TransplantNodeResponse, UndeleteNodeRequest, UpdateAgentRequest, VaultAppendRequest, VaultAppendResponse,
+    TransplantNodeResponse, TreeEditResponse, UndeleteNodeRequest, UpdateAgentRequest, VaultAppendRequest, VaultAppendResponse,
     VaultFetchRequest, VaultFetchResponse, VaultListDocsRequest, VaultListDocsResponse, VaultReportRequest,
     VaultReportsRequest, VaultReportsResponse, VaultSetDocKeysRequest, VaultSnapshotRequest, WhoAmIResponse,
     WhoCanOpenRequest, WhoCanOpenResponse,
@@ -378,7 +378,7 @@ impl PimbleApiServer for RpcHandler {
         &self,
         ext: &Extensions,
         request: DeleteNodeRequest,
-    ) -> Result<EmptyResponse, ErrorObjectOwned> {
+    ) -> Result<TreeEditResponse, ErrorObjectOwned> {
         self.handle_delete_node(ext, request).await
     }
 
@@ -386,7 +386,7 @@ impl PimbleApiServer for RpcHandler {
         &self,
         ext: &Extensions,
         request: UndeleteNodeRequest,
-    ) -> Result<EmptyResponse, ErrorObjectOwned> {
+    ) -> Result<TreeEditResponse, ErrorObjectOwned> {
         self.handle_undelete_node(ext, request).await
     }
 

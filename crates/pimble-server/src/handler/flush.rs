@@ -75,9 +75,8 @@ pub(super) struct FlushPending {
 }
 
 impl RpcHandler {
-    /// Flush `store_id` now, as every structural edit does before it is
-    /// answered. What could not be written stays in memory and is tried
-    /// again while the store is open ([`FLUSH_RETRY`]).
+    /// Flush `store_id` now. What could not be written stays in memory and
+    /// is tried again while the store is open ([`FLUSH_RETRY`]).
     pub(super) async fn flush_now(&self, manager: &mut StoreManager, store_id: StoreId) -> Result<(), StoreError> {
         let flushed = manager.flush(store_id).await;
         if flushed.is_err() {
@@ -86,16 +85,28 @@ impl RpcHandler {
         flushed
     }
 
-    /// Flush after `node_id` was made. The answer is what to refuse with when
-    /// no file holds the node yet; another document's failure is not this
-    /// node's, and is tried again like any.
-    pub(super) async fn flush_made(&self, manager: &mut StoreManager, store_id: StoreId, node_id: NodeId) -> Option<ErrorObjectOwned> {
+    /// The flush every structural edit ends in. The edit stands in memory
+    /// whatever the disk says, so this answers no error: the caller announces
+    /// the edit and answers it as done, always, and puts what this answers
+    /// in its answer's `unsaved`. That is a sentence when no file holds the
+    /// latest of one of `nodes` yet; another document's failure is not this
+    /// edit's, and is tried again like any.
+    pub(super) async fn flush_edit(&self, manager: &mut StoreManager, store_id: StoreId, nodes: &[NodeId]) -> Option<String> {
+        self.flush_said(manager, store_id, nodes, "The change was made").await
+    }
+
+    /// [`RpcHandler::flush_edit`] after `node_id` was made. Its parent's list
+    /// is not judged: a node whose own file is there is found again without.
+    pub(super) async fn flush_made(&self, manager: &mut StoreManager, store_id: StoreId, node_id: NodeId) -> Option<String> {
+        self.flush_said(manager, store_id, &[node_id], "The note was made").await
+    }
+
+    async fn flush_said(&self, manager: &mut StoreManager, store_id: StoreId, nodes: &[NodeId], done: &str) -> Option<String> {
         let e = self.flush_now(manager, store_id).await.err()?;
-        if !manager.unsaved_nodes(store_id).is_ok_and(|unsaved| unsaved.contains(&node_id)) {
-            return None;
-        }
-        warn!("Node {} of store {} was made but is on no file yet: {}", node_id, store_id, e);
-        Some(pimble_rpc::not_saved_error(node_id, e))
+        let unsaved = manager.unsaved_nodes(store_id).unwrap_or_default();
+        let node_id = nodes.iter().find(|id| unsaved.contains(id))?;
+        warn!("An edit of node {} of store {} stands but is on no file yet: {}", node_id, store_id, e);
+        Some(format!("{done}, but it could not be saved to disk yet ({e}). Pimble keeps trying while it is open."))
     }
 
     fn retry_flush(&self, store_id: StoreId) {
@@ -241,7 +252,7 @@ mod tests {
 
     use pimble_host::disk::faulty::{Faulted, FaultyDisk};
     use pimble_host::Disk;
-    use pimble_rpc::{CreateNodeRequest, CreateStoreRequest, NotSavedData, PimbleApiServer};
+    use pimble_rpc::{CreateNodeRequest, CreateStoreRequest, PimbleApiServer};
     use tokio::sync::RwLock;
 
     use super::*;
@@ -272,8 +283,9 @@ mod tests {
                 custom: Default::default(),
                 place: Default::default(),
             };
-            let refused = handler.create_node(&ext, request).await.unwrap_err();
-            let NotSavedData { node_id } = serde_json::from_str(refused.data().unwrap().get()).unwrap();
+            let made = handler.create_node(&ext, request).await.unwrap();
+            assert!(made.unsaved.is_some());
+            let node_id = made.node_id;
             if stops {
                 handler.stop_flush_retries();
             }
@@ -281,5 +293,24 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(2500)).await;
             assert_eq!(path.join("nodes").join(format!("{node_id}.yrs")).exists(), !stops, "stops: {stops}");
         }
+    }
+    /// An edit of a node's metadata stands though its file takes no write
+    /// (the share marker, say), so every window is told of it.
+    #[tokio::test]
+    async fn a_metadata_edit_is_announced_though_it_is_on_no_file_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let (disk, faults) = FaultyDisk::over(Disk::default());
+        let handler = RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new().on_disk(disk))), dir.path());
+        let request = CreateStoreRequest { kind: Default::default(), store_id: None, path: dir.path().join("t.pimble"), name: "T".into() };
+        let store = handler.create_store(&crate::service_extensions(), request).await.unwrap();
+        let mut module = handler.clone().into_rpc();
+        module.extensions_mut().insert(crate::Principal::Service);
+        let mut heard = module.subscribe_unbounded("pimble_subscribeStoreChanges", (store.store_id,)).await.unwrap();
+
+        faults.fail(Faulted::Rename, "/nodes/", usize::MAX);
+        handler.edit_node_metadata(store.store_id, store.root_node_id, |m| m.tags.push("kept".into())).await.unwrap();
+        let told = tokio::time::timeout(Duration::from_secs(5), heard.next::<pimble_rpc::StoreChangedNotification>()).await;
+        let (told, _) = told.expect("not announced").unwrap().unwrap();
+        assert!(matches!(told.change_kind, StoreChangeKind::MetadataUpdated { node_id } if node_id == store.root_node_id), "{told:?}");
     }
 }

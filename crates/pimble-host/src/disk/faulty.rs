@@ -1,4 +1,4 @@
-//! A disk whose syncs and renames can be made to fail (feature `test-disk`),
+//! A disk whose reads, syncs and renames can be made to fail (feature `test-disk`),
 //! for tests of what a caller does about a write that did not happen: the
 //! disk under it is untouched by a call that fails.
 
@@ -11,6 +11,8 @@ use super::{Disk, DiskBackend, DiskKind, Entry, Metadata};
 /// What can fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Faulted {
+    /// `read` of a file whose path holds the text.
+    Read,
     /// `sync_file` of a file whose path holds the text. A composition syncs
     /// its temporary, `<stem>.<hex>.tmp`: name the stem.
     Sync,
@@ -75,6 +77,7 @@ impl DiskBackend for FaultyDisk {
         self.inner.0.kind()
     }
     async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.faults.check(Faulted::Read, path)?;
         self.inner.0.read(path).await
     }
     async fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {

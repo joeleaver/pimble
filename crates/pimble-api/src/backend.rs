@@ -76,12 +76,33 @@ pub type PresenceStream = Pin<Box<dyn Stream<Item = PresenceFrame> + Send>>;
 #[cfg(target_arch = "wasm32")]
 pub type PresenceStream = Pin<Box<dyn Stream<Item = PresenceFrame>>>;
 
+/// What a create answers: the node, which is in the tree and takes edits
+/// whether or not a file holds it yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    pub node: NodeId,
+    pub unsaved: Unsaved,
+}
+
+impl From<NodeId> for Made {
+    fn from(node: NodeId) -> Self {
+        Made { node, unsaved: None }
+    }
+}
+
+/// The sentence that says a change that was made is on no file yet, when that
+/// is so (docs/DOCS_AT_REST_CONTRACT.md "When a file cannot be written"). For
+/// telling the person: the change stands, the server keeps trying to save it,
+/// and whatever comes next goes on from it.
+pub type Unsaved = Option<String>;
+
 /// What a move answers: the id the node has now (a new one when it left a
 /// share or its store, docs/MOVE_CONTRACT.md) and the shares it left.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moved {
     pub node: NodeId,
     pub left_shares: Vec<LeftShare>,
+    pub unsaved: Unsaved,
 }
 
 /// One document's answer to a reconcile: what this side lacks, and the
@@ -185,13 +206,13 @@ pub trait Backend: MaybeSend + MaybeSync {
     /// Merge `update` into a node's document: the one write.
     async fn apply(&self, store: StoreId, node: NodeId, update: Vec<u8>, client_id: &str) -> Result<(), ApiError>;
 
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError>;
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError>;
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError>;
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError>;
     async fn move_node(&self, store: StoreId, node: NodeId, parent: NodeId, place: Place) -> Result<Moved, ApiError>;
     async fn move_nodes(&self, store: StoreId, nodes: Vec<NodeId>, parent: NodeId, place: Place) -> Result<Vec<Moved>, ApiError>;
     async fn transplant(&self, from: StoreId, node: NodeId, to: StoreId, parent: NodeId, place: Place) -> Result<Moved, ApiError>;
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError>;
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError>;
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError>;
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError>;
 
     /// One resolution of a link by whoever holds its store: `became` hops
     /// inside it followed, `StoreNotHere` where the chain left it.
@@ -254,7 +275,7 @@ pub trait Backend: MaybeSend + MaybeSync {
         _source_store: StoreId,
         _source_node: NodeId,
         _title: Option<String>,
-    ) -> Result<(NodeId, MountRef), ApiError> {
+    ) -> Result<(Made, MountRef), ApiError> {
         Err(ApiError::not_available("Mounts are not available here."))
     }
 
@@ -307,11 +328,11 @@ impl<B: Backend + ?Sized> Backend for std::sync::Arc<B> {
         (**self).apply(store, node, update, client_id).await
     }
 
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError> {
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError> {
         (**self).create_node(store, parent, init, place).await
     }
 
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError> {
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError> {
         (**self).create_attachment(store, host, init).await
     }
 
@@ -327,11 +348,11 @@ impl<B: Backend + ?Sized> Backend for std::sync::Arc<B> {
         (**self).transplant(from, node, to, parent, place).await
     }
 
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         (**self).delete(store, node).await
     }
 
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         (**self).undelete(store, node).await
     }
 
@@ -391,7 +412,7 @@ impl<B: Backend + ?Sized> Backend for std::sync::Arc<B> {
         (**self).who_can_open(store, node).await
     }
 
-    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(NodeId, MountRef), ApiError> {
+    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(Made, MountRef), ApiError> {
         (**self).create_mount(store, parent, source_store, source_node, title).await
     }
 

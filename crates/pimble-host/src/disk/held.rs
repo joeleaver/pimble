@@ -9,9 +9,9 @@
 //! makes it again a bounded number of times and answers the last error when
 //! it keeps failing, so a folder that truly refuses is still an error, a
 //! little later. A file that outlasted the whole wait is not waited for
-//! again for a while ([`Outlasted`]): the server's flush holds its stores
-//! while it waits, and would otherwise stand still for one file nobody lets
-//! go of.
+//! again for a while ([`Outlasted`]), by the same kind of operation: the
+//! server's flush holds its stores while it waits, and would otherwise stand
+//! still for one file nobody lets go of.
 //!
 //! What counts as held is narrow ([`Held`]): everything else (no such file, a
 //! full disk) is answered at once, and off Windows everything is.
@@ -31,9 +31,11 @@ const ERROR_LOCK_VIOLATION: i32 = 33;
 /// Which refusals of an operation may be another program's open file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Held {
-    /// Opening, reading or writing a file: a sharing or lock violation. Access
-    /// denied is not one of them, as there it means what it says.
-    Opening,
+    /// Opening a file to read it: a sharing or lock violation. Access denied
+    /// is not one of them, as there it means what it says.
+    Reading,
+    /// Opening a file to write or sync it: the same two.
+    Writing,
     /// Renaming over a file: those two, and access denied, which is what a
     /// rename is answered when the file it replaces is open elsewhere.
     Replacing,
@@ -61,12 +63,17 @@ impl Held {
 /// error when it never worked. `op` must be safe to repeat after it failed.
 pub(super) fn patiently<T>(held: Held, path: &Path, op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     static OUTLASTED: Outlasted = Outlasted::new();
-    OUTLASTED.patiently(path, |e| held.caused(e), std::thread::sleep, op)
+    OUTLASTED.patiently(held, path, |e| held.caused(e), std::thread::sleep, op)
 }
 
-/// The files that were still held when a whole wait for them ended. Each is
-/// tried once at a time, with no wait, until [`Outlasted::FOR`] has passed.
-struct Outlasted(Mutex<Vec<(PathBuf, Instant)>>);
+/// The files that were still held when a whole wait for them ended, and for
+/// what. The same operation on one is tried once at a time, with no wait,
+/// until it works or [`Outlasted::FOR`] has passed. Any other operation is
+/// its own matter: a program that shares reading and nothing else lets a file
+/// be read and not replaced, and a store reads each file right before it
+/// replaces it, so a read that works must not start the rename's wait again,
+/// nor a rename that does not cost a read its patience.
+struct Outlasted(Mutex<Vec<(Held, PathBuf, Instant)>>);
 
 impl Outlasted {
     const FOR: Duration = Duration::from_secs(30);
@@ -75,20 +82,20 @@ impl Outlasted {
         Outlasted(Mutex::new(Vec::new()))
     }
 
-    fn patiently<T>(&self, path: &Path, held: impl Fn(&io::Error) -> bool, wait: impl FnMut(Duration), mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    fn patiently<T>(&self, kind: Held, path: &Path, held: impl Fn(&io::Error) -> bool, wait: impl FnMut(Duration), mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         let outlasted = {
             let mut paths = self.0.lock().unwrap();
-            paths.retain(|(_, since)| since.elapsed() < Self::FOR);
-            paths.iter().any(|(p, _)| p == path)
+            paths.retain(|(_, _, since)| since.elapsed() < Self::FOR);
+            paths.iter().any(|(k, p, _)| *k == kind && p == path)
         };
         let answer = if outlasted { op() } else { again_while(&held, wait, op) };
         match &answer {
             Err(e) if held(e) => {
                 if !outlasted {
-                    self.0.lock().unwrap().push((path.to_path_buf(), Instant::now()));
+                    self.0.lock().unwrap().push((kind, path.to_path_buf(), Instant::now()));
                 }
             }
-            _ if outlasted => self.0.lock().unwrap().retain(|(p, _)| p != path),
+            _ if outlasted => self.0.lock().unwrap().retain(|(k, p, _)| *k != kind || p != path),
             _ => {}
         }
         answer
@@ -146,19 +153,41 @@ mod tests {
         assert_eq!((tries, waited), (9, Duration::from_millis(2550)));
     }
 
+    /// How often `kind` was tried on `path`, answered `answer` every time.
+    fn tries(outlasted: &Outlasted, kind: Held, path: &str, answer: fn() -> io::Result<()>) -> usize {
+        let mut tries = 0;
+        let _ = outlasted.patiently(kind, Path::new(path), |e| kind.names(e.raw_os_error().unwrap()), |_| {}, || {
+            tries += 1;
+            answer()
+        });
+        tries
+    }
+
+    /// A store reads a file and then replaces it, flush after flush. With the
+    /// file held by a program that shares reading, the reads work and the
+    /// renames do not: only the first flush waits. And a file whose renames
+    /// outlasted a wait is still read patiently.
+    #[test]
+    fn a_read_that_works_does_not_start_the_wait_for_a_rename_again() {
+        let outlasted = Outlasted::new();
+        let refused_rename = || Err(refused(ERROR_ACCESS_DENIED));
+        let mut renames = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(tries(&outlasted, Held::Reading, "a", || Ok(())), 1);
+            renames.push(tries(&outlasted, Held::Replacing, "a", refused_rename));
+        }
+        assert_eq!(renames, [9, 1, 1]);
+        assert_eq!(tries(&outlasted, Held::Reading, "a", || Err(refused(ERROR_SHARING_VIOLATION))), 9);
+        assert_eq!(tries(&outlasted, Held::Writing, "a", || Err(refused(ERROR_SHARING_VIOLATION))), 9);
+        assert_eq!(tries(&outlasted, Held::Replacing, "a", refused_rename), 1);
+    }
+
     /// One file nobody lets go of costs one wait, not one per write; another
     /// file is waited for as ever, and so is this one once it was let go.
     #[test]
     fn a_file_that_outlasted_a_wait_is_tried_once_after_that() {
         let outlasted = Outlasted::new();
-        let tries = |path: &str, answer: fn() -> io::Result<()>| {
-            let mut tries = 0;
-            let _ = outlasted.patiently(Path::new(path), |e| Held::Replacing.names(e.raw_os_error().unwrap()), |_| {}, || {
-                tries += 1;
-                answer()
-            });
-            tries
-        };
+        let tries = |path: &str, answer: fn() -> io::Result<()>| tries(&outlasted, Held::Replacing, path, answer);
         let held = || Err(refused(ERROR_ACCESS_DENIED));
         assert_eq!(tries("a", held), 9);
         assert_eq!(tries("a", held), 1);
@@ -178,8 +207,10 @@ mod tests {
     #[test]
     fn access_denied_is_a_held_file_only_to_a_rename() {
         assert!(Held::Replacing.names(ERROR_ACCESS_DENIED));
-        assert!(!Held::Opening.names(ERROR_ACCESS_DENIED));
-        assert!(Held::Opening.names(ERROR_SHARING_VIOLATION));
+        for opening in [Held::Reading, Held::Writing] {
+            assert!(!opening.names(ERROR_ACCESS_DENIED));
+            assert!(opening.names(ERROR_SHARING_VIOLATION));
+        }
         assert_eq!(Held::Replacing.caused(&refused(ERROR_ACCESS_DENIED)), cfg!(windows));
     }
 }

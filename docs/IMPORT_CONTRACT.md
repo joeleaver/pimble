@@ -77,8 +77,9 @@ goes on:
 - **A note that cannot be created** is left out with everything under it, and its siblings
   go on. `CreateNode` is never sent twice: an answer that was lost may have made the note.
 - **A note whose file cannot be written yet** is made all the same. `createNode` answers
-  `-32013 not_saved` with its id, the note stands in memory, and the server tries again
-  every 30 seconds while the store is open. The import fills it like any other.
+  its id with `unsaved`, the reason no file holds it, and the server tries again every 30
+  seconds while the store is open (`docs/DOCS_AT_REST_CONTRACT.md`, "When a file cannot be
+  written"). The import fills it like any other.
 - **A note whose text cannot be written**, tried twice, stands with its title, and what is
   under it is still imported.
 - **A picture that cannot be stored** is left out of its note.

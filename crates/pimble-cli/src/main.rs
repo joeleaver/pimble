@@ -1372,19 +1372,21 @@ async fn import_scrivener(scriv_path: &str, output_path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Say on stderr that a change that was made is on no file yet.
+fn say_unsaved(unsaved: Option<String>) {
+    if let Some(sentence) = unsaved {
+        eprintln!("{sentence}");
+    }
+}
+
 async fn create_node(store_id: &str, parent_id: &str, node_type: &str, title: &str) -> Result<()> {
     let store_id = parse_store_id(store_id)?;
     let parent_id = parse_node_id(parent_id)?;
 
     let client = connect().await?;
-    let node_id = match client.create_node(store_id, Some(parent_id), node_type, title).await {
-        Err(pimble_client::ClientError::NotSaved { data, message }) => {
-            eprintln!("{message}");
-            data.node_id
-        }
-        answer => answer?,
-    };
-    println!("Created node: {}", node_id);
+    let made = client.create_node_with(store_id, Some(parent_id), node_type, title, None, Default::default(), Place::Last).await?;
+    println!("Created node: {}", made.node_id);
+    say_unsaved(made.unsaved);
     Ok(())
 }
 
@@ -1415,6 +1417,7 @@ async fn move_node(store_id: &str, node_id: &str, new_parent_id: &str, rest: &[S
             new_parent_id
         );
     }
+    say_unsaved(answer.unsaved);
     Ok(())
 }
 
@@ -1423,8 +1426,9 @@ async fn delete_node(store_id: &str, node_id: &str) -> Result<()> {
     let node_id = parse_node_id(node_id)?;
 
     let client = connect().await?;
-    client.delete_node(store_id, node_id).await?;
+    let unsaved = client.delete_node(store_id, node_id).await?;
     println!("Deleted node {} and its subtree", node_id);
+    say_unsaved(unsaved);
     Ok(())
 }
 
@@ -1433,8 +1437,9 @@ async fn undelete_node(store_id: &str, node_id: &str) -> Result<()> {
     let node_id = parse_node_id(node_id)?;
 
     let client = connect().await?;
-    client.undelete_node(store_id, node_id).await?;
+    let unsaved = client.undelete_node(store_id, node_id).await?;
     println!("Undeleted node {} and what its deletion took with it", node_id);
+    say_unsaved(unsaved);
     Ok(())
 }
 
@@ -1460,6 +1465,7 @@ async fn transplant_node(from_store_id: &str, node_id: &str, to_store_id: &str, 
         "Transplanted node {} of store {}{} as new node {} under {} of store {}; the original is deleted there and can be put back",
         node_id, from_store_id, out_of, answer.node_id, new_parent_id, to_store_id
     );
+    say_unsaved(answer.unsaved);
     Ok(())
 }
 
@@ -1641,11 +1647,10 @@ async fn create_mount(
     let source_node_id = parse_node_id(source_node_id)?;
 
     let client = connect().await?;
-    let (node_id, mount_ref) = client
-        .create_mount(store_id, parent_id, source_store_id, source_node_id, title)
-        .await?;
-    println!("Created mount: {}", node_id);
-    print_mount_ref(&mount_ref);
+    let made = client.make_mount(pimble_rpc::CreateMountRequest { store_id, parent_id, source_store_id, source_node_id, title }).await?;
+    println!("Created mount: {}", made.node_id);
+    print_mount_ref(&made.mount_ref);
+    say_unsaved(made.unsaved);
     Ok(())
 }
 
@@ -1685,11 +1690,11 @@ async fn mount_remote_store(
     };
 
     let title = title.unwrap_or_else(|| source.name.clone());
-    let (node_id, mount_ref) = client
-        .create_mount(store_id, parent_id, source.id, source.root_node_id, Some(title))
-        .await?;
-    println!("Created mount: {}", node_id);
-    print_mount_ref(&mount_ref);
+    let request = pimble_rpc::CreateMountRequest { store_id, parent_id, source_store_id: source.id, source_node_id: source.root_node_id, title: Some(title) };
+    let made = client.make_mount(request).await?;
+    println!("Created mount: {}", made.node_id);
+    print_mount_ref(&made.mount_ref);
+    say_unsaved(made.unsaved);
     Ok(())
 }
 

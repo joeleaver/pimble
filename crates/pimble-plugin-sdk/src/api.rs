@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use futures::channel::{mpsc, oneshot};
 use futures::Stream;
 use pimble_api::backend::{ChangeStream, SyncedDoc};
-use pimble_api::{ApiError, Backend, Entries, MaybeSend, MaybeSync, Moved, NodeInit, StoreCapabilities, StoreChange};
+use pimble_api::{ApiError, Backend, Entries, Made, MaybeSend, MaybeSync, Moved, NodeInit, StoreCapabilities, StoreChange, Unsaved};
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
 use pimble_plugin_abi::api::{encode_json, ApiCall, ApiReply, Bytes, Resolution};
 use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople};
@@ -242,12 +242,12 @@ impl Backend for GuestBackend {
         expect!(self.0.ask(ApiCall::Apply { store, node, update: Bytes(update) }).await?, ApiReply::Done => ())
     }
 
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError> {
-        expect!(self.0.ask(ApiCall::CreateNode { store, parent, init: init.into(), place }).await?, ApiReply::Id { node } => node)
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError> {
+        expect!(self.0.ask(ApiCall::CreateNode { store, parent, init: init.into(), place }).await?, ApiReply::Id { node } => node.into())
     }
 
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError> {
-        expect!(self.0.ask(ApiCall::CreateAttachment { store, host, init: init.into() }).await?, ApiReply::Id { node } => node)
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError> {
+        expect!(self.0.ask(ApiCall::CreateAttachment { store, host, init: init.into() }).await?, ApiReply::Id { node } => node.into())
     }
 
     async fn move_node(&self, store: StoreId, node: NodeId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
@@ -262,12 +262,12 @@ impl Backend for GuestBackend {
         expect!(self.0.ask(ApiCall::Transplant { from, node, to, parent, place }).await?, ApiReply::Moved { moved } => moved.into())
     }
 
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
-        expect!(self.0.ask(ApiCall::Delete { store, node }).await?, ApiReply::Done => ())
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
+        expect!(self.0.ask(ApiCall::Delete { store, node }).await?, ApiReply::Done => None)
     }
 
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
-        expect!(self.0.ask(ApiCall::Undelete { store, node }).await?, ApiReply::Done => ())
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
+        expect!(self.0.ask(ApiCall::Undelete { store, node }).await?, ApiReply::Done => None)
     }
 
     async fn resolve_link(&self, store: StoreId, node: NodeId) -> Result<LinkResolution, ApiError> {
@@ -319,9 +319,9 @@ impl Backend for GuestBackend {
         expect!(self.0.ask(ApiCall::People { store }).await?, ApiReply::People { people } => people)
     }
 
-    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(NodeId, MountRef), ApiError> {
+    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(Made, MountRef), ApiError> {
         let call = ApiCall::CreateMount { store, parent, source_store, source_node, title };
-        expect!(self.0.ask(call).await?, ApiReply::Mounted { node, mount } => (node, mount))
+        expect!(self.0.ask(call).await?, ApiReply::Mounted { node, mount } => (node.into(), mount))
     }
 
     async fn mount_state(&self, store: StoreId, node: NodeId) -> Result<(MountState, MountRef), ApiError> {

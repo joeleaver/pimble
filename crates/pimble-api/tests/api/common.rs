@@ -10,7 +10,7 @@ use futures::channel::oneshot;
 use futures::stream::AbortHandle;
 use pimble_api::backend::{ChangeStream, SyncedDoc};
 use pimble_api::rpc::RpcBackend;
-use pimble_api::{ApiError, Backend, Change, Entries, Moved, NodeInit, Pimble};
+use pimble_api::{ApiError, Backend, Change, Entries, Made, Moved, NodeInit, Pimble, Unsaved};
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, Node, NodeId, Place, Store, StoreId};
 use pimble_host::Disk;
@@ -143,10 +143,10 @@ impl Backend for Counting {
         self.applies.fetch_add(1, Ordering::SeqCst);
         self.inner.apply(store, node, update, client_id).await
     }
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError> {
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError> {
         self.inner.create_node(store, parent, init, place).await
     }
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError> {
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError> {
         self.inner.create_attachment(store, host, init).await
     }
     async fn move_node(&self, store: StoreId, node: NodeId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
@@ -158,10 +158,10 @@ impl Backend for Counting {
     async fn transplant(&self, from: StoreId, node: NodeId, to: StoreId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
         self.inner.transplant(from, node, to, parent, place).await
     }
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         self.inner.delete(store, node).await
     }
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         self.inner.undelete(store, node).await
     }
     async fn resolve_link(&self, store: StoreId, node: NodeId) -> Result<LinkResolution, ApiError> {

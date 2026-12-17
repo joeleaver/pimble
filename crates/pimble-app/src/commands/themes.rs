@@ -93,7 +93,11 @@ async fn make(ctx: &Context<'_>, store_id: StoreId, name: &str, stored: &Map<Str
     let root = api.store_row(store_id).await.ok_or_else(|| ApiError::not_found("That store is not open here."))?.root_node_id;
     // Judged as every creation is (`plan::create_parent`): a store this
     // device may only read refuses it with the sentence that says so.
-    let node_id = api.create(Addr::new(store_id, root), Place::Last, recipes::theme(name, stored)?).await?.node;
+    let (made, unsaved) = api.create_telling(Addr::new(store_id, root), Place::Last, recipes::theme(name, stored)?).await?;
+    let node_id = made.node;
+    if let Some(message) = unsaved {
+        ctx.emit(BackendEvent::Notice { message });
+    }
     show_after(ctx, store_id, created(node_id, root)).await;
     if let Some(target) = apply_to {
         apply(api, Addr::new(store_id, target), &node_id.to_string()).await?;

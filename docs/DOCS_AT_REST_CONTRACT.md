@@ -275,6 +275,26 @@ keeps none.
   more file read per wake and per peek of a document at rest (a missing copy is a failed
   open). Memory: nothing.
 
+### When a file cannot be written
+
+Another program can hold a node's file so that replacing it is refused, for a moment or for
+good (a sync tool or a virus scanner, on Windows). The disk layer waits a little
+(`pimble_host`'s `disk/held.rs`); after that the edit stands in memory, dirty and pinned,
+and the server writes it again every 30 seconds while the store is open.
+
+- **A change to the tree that stands is announced and answered as done**, whatever its
+  flush said: create (a node, an attachment, a mount), move, transplant, delete, put back,
+  and a metadata write. An error would say nothing was done, and the caller would do it
+  twice or not show it.
+- **The answer's `unsaved`** is the sentence that says no file holds the change yet, and
+  why; it is absent when one does. A create looks at the new node's file alone, any other
+  change at every document it touched. A caller that shows things to a person says it (the
+  app's status bar, the command line, an import's count); any other may leave it, since the
+  node is there and takes edits.
+- **`saveStore`** writes everything now and answers the nodes no file holds yet.
+- **`manifest.json` is read before it is replaced**, to take in what another computer wrote
+  there. When it is there and cannot be read it is not replaced; a later flush does both.
+
 ## 6. Readers
 
 Each reader of a decoded document on the server, and what it does under Step 2. "Entry"

@@ -25,6 +25,8 @@ mod host;
 mod structure;
 mod themes;
 #[cfg(all(test, feature = "native"))]
+mod held_tests;
+#[cfg(all(test, feature = "native"))]
 mod theme_tests;
 
 pub use api::{api_command, presence_frame};

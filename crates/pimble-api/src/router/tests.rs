@@ -55,27 +55,27 @@ impl Backend for Fake {
     async fn apply(&self, _: StoreId, _: NodeId, _: Vec<u8>, _: &str) -> Result<(), ApiError> {
         Ok(())
     }
-    async fn create_node(&self, _: StoreId, _: NodeId, _: NodeInit, _: Place) -> Result<NodeId, ApiError> {
-        Ok(NodeId::new())
+    async fn create_node(&self, _: StoreId, _: NodeId, _: NodeInit, _: Place) -> Result<Made, ApiError> {
+        Ok(NodeId::new().into())
     }
-    async fn create_attachment(&self, _: StoreId, _: NodeId, _: NodeInit) -> Result<NodeId, ApiError> {
-        Ok(NodeId::new())
+    async fn create_attachment(&self, _: StoreId, _: NodeId, _: NodeInit) -> Result<Made, ApiError> {
+        Ok(NodeId::new().into())
     }
     async fn move_node(&self, _: StoreId, node: NodeId, _: NodeId, _: Place) -> Result<Moved, ApiError> {
-        Ok(Moved { node, left_shares: Vec::new() })
+        Ok(Moved { node, left_shares: Vec::new(), unsaved: None })
     }
     async fn move_nodes(&self, _: StoreId, _: Vec<NodeId>, _: NodeId, _: Place) -> Result<Vec<Moved>, ApiError> {
         Ok(Vec::new())
     }
     async fn transplant(&self, _: StoreId, _: NodeId, _: StoreId, _: NodeId, _: Place) -> Result<Moved, ApiError> {
         *self.transplanted.lock().unwrap() += 1;
-        Ok(Moved { node: NodeId::new(), left_shares: Vec::new() })
+        Ok(Moved { node: NodeId::new(), left_shares: Vec::new(), unsaved: None })
     }
-    async fn delete(&self, _: StoreId, _: NodeId) -> Result<(), ApiError> {
-        Ok(())
+    async fn delete(&self, _: StoreId, _: NodeId) -> Result<Unsaved, ApiError> {
+        Ok(None)
     }
-    async fn undelete(&self, _: StoreId, _: NodeId) -> Result<(), ApiError> {
-        Ok(())
+    async fn undelete(&self, _: StoreId, _: NodeId) -> Result<Unsaved, ApiError> {
+        Ok(None)
     }
     async fn resolve_link(&self, _: StoreId, _: NodeId) -> Result<LinkResolution, ApiError> {
         Ok(LinkResolution::Missing)

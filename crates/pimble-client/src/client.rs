@@ -141,29 +141,18 @@ pub fn describe_connect_error(url: &Url, err: &ClientError) -> String {
 fn rpc_error(e: jsonrpsee::core::client::Error) -> ClientError {
     match e {
         jsonrpsee::core::client::Error::Call(obj) => {
-            let message = obj.message().to_string();
             // A format refusal keeps the store it names (its data), so an
             // app can say so where that store is shown.
-            if obj.code() == pimble_rpc::UPDATE_REQUIRED_CODE {
-                if let Some(data) = error_data(&obj) {
-                    return ClientError::UpdateRequired { data, message };
-                }
+            let named = (obj.code() == pimble_rpc::UPDATE_REQUIRED_CODE)
+                .then(|| obj.data().and_then(|data| serde_json::from_str::<pimble_rpc::UpdateRequiredData>(data.get()).ok()))
+                .flatten();
+            match named {
+                Some(data) => ClientError::UpdateRequired { data, message: obj.message().to_string() },
+                None => ClientError::Server { code: obj.code(), message: obj.message().to_string() },
             }
-            // A node made but not saved keeps the node, which stands.
-            if obj.code() == pimble_rpc::NOT_SAVED_CODE {
-                if let Some(data) = error_data(&obj) {
-                    return ClientError::NotSaved { data, message };
-                }
-            }
-            ClientError::Server { code: obj.code(), message }
         }
         other => ClientError::Rpc(other.to_string()),
     }
-}
-
-/// The data an error answer carries, when it is a `T`.
-fn error_data<T: for<'de> serde::Deserialize<'de>>(error: &jsonrpsee::types::ErrorObjectOwned) -> Option<T> {
-    serde_json::from_str(error.data()?.get()).ok()
 }
 
 impl PimbleClient {

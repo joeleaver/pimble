@@ -54,11 +54,6 @@ pub enum RpcError {
     /// [`update_required_error`], which carries the numbers as data.
     #[error("{}", UPDATE_REQUIRED_MESSAGE)]
     UpdateRequired,
-
-    /// A node was made and stands, but its file could not be written yet.
-    /// Answered with [`not_saved_error`], which carries its id.
-    #[error("{0}")]
-    NotSaved(String),
 }
 
 /// The JSON-RPC code of an [`RpcError::UpdateRequired`] refusal.
@@ -83,25 +78,6 @@ pub fn update_required_error(store_id: pimble_core::StoreId, format: u32, reads:
     jsonrpsee::types::ErrorObjectOwned::owned(UPDATE_REQUIRED_CODE, UPDATE_REQUIRED_MESSAGE, Some(UpdateRequiredData { store_id, format, reads }))
 }
 
-/// The JSON-RPC code of an [`RpcError::NotSaved`] answer.
-pub const NOT_SAVED_CODE: i32 = -32013;
-
-/// What an [`RpcError::NotSaved`] answer carries as its data: the node that
-/// was made, which is in the tree and takes edits like any other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct NotSavedData {
-    pub node_id: pimble_core::NodeId,
-}
-
-/// `createNode`'s answer when the node was made but no file holds it yet
-/// (another program has the file, the disk is full): `-32013 not_saved`.
-/// The server keeps trying while the store is open, so asking again would
-/// make a second node.
-pub fn not_saved_error(node_id: pimble_core::NodeId, reason: impl std::fmt::Display) -> jsonrpsee::types::ErrorObjectOwned {
-    let message = format!("The note was made, but it could not be saved to disk yet ({reason}). Pimble keeps trying while it is open.");
-    jsonrpsee::types::ErrorObjectOwned::owned(NOT_SAVED_CODE, message, Some(NotSavedData { node_id }))
-}
-
 impl RpcError {
     pub fn code(&self) -> i32 {
         match self {
@@ -117,7 +93,6 @@ impl RpcError {
             RpcError::SnapshotRequired(_) => -32006,
             RpcError::EmailUnverified(_) => -32011,
             RpcError::UpdateRequired => UPDATE_REQUIRED_CODE,
-            RpcError::NotSaved(_) => NOT_SAVED_CODE,
         }
     }
 }

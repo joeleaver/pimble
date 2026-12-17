@@ -18,7 +18,7 @@
 //! thread, and the browser's host (wave 3) will run it in the page.
 
 use pimble_api::backend::ChangeStream;
-use pimble_api::{ApiError, Backend};
+use pimble_api::{ApiError, Backend, Made};
 use pimble_core::StoreId;
 use pimble_plugin_abi::api::{plugin_client_id, ApiCall, ApiReply, Bytes, Capabilities, Reach, Synced};
 use pimble_plugin_abi::{Permissions, StoreAsk};
@@ -195,8 +195,8 @@ async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Ap
             backend.apply(store, node, update.0, &plugin_client_id(plugin_id)).await?;
             ApiReply::Done
         }
-        C::CreateNode { store, parent, init, place } => ApiReply::Id { node: pimble_api::made(backend.create_node(store, parent, init.into(), place).await)?.0 },
-        C::CreateAttachment { store, host, init } => ApiReply::Id { node: pimble_api::made(backend.create_attachment(store, host, init.into()).await)?.0 },
+        C::CreateNode { store, parent, init, place } => ApiReply::Id { node: backend.create_node(store, parent, init.into(), place).await?.node },
+        C::CreateAttachment { store, host, init } => ApiReply::Id { node: backend.create_attachment(store, host, init.into()).await?.node },
         C::MoveNode { store, node, parent, place } => ApiReply::Moved { moved: backend.move_node(store, node, parent, place).await?.into() },
         C::MoveNodes { store, nodes, parent, place } => {
             let moved = backend.move_nodes(store, nodes, parent, place).await?;
@@ -238,7 +238,7 @@ async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Ap
         }
         C::People { store } => ApiReply::People { people: backend.people(store).await? },
         C::CreateMount { store, parent, source_store, source_node, title } => {
-            let (node, mount) = backend.create_mount(store, parent, source_store, source_node, title).await?;
+            let (Made { node, .. }, mount) = backend.create_mount(store, parent, source_store, source_node, title).await?;
             ApiReply::Mounted { node, mount }
         }
         C::MountState { store, node } => {
