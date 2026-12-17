@@ -39,6 +39,7 @@ mod mounts;
 mod nodes;
 mod pane_state;
 mod pending;
+mod roots;
 mod share_words;
 mod starting;
 mod stores;
@@ -48,7 +49,7 @@ mod viewers;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 
-pub use access::RootsChange;
+pub use roots::{RootsChange, StoreRoots};
 pub use entries::{entry_label, row_entry, NodeShape, RowEntry};
 pub use deleted::{deleted_row, deleted_row_meta, deleted_row_read_only, DeletedRow, readable_instant};
 pub use found::{first_found, Found, found_row, FoundRow};
@@ -364,6 +365,9 @@ pub struct AppStoreData {
     /// first load is on its way, and the start is "ready" when this empties
     /// (`startup::check`).
     pub children_pending: Signal<HashSet<(StoreId, NodeId)>>,
+    /// The waiting mounts whose source node was just shown, until the timer
+    /// that asks for their state runs (`AppStore::mount_source_shown`).
+    pub mounts_to_ask: Signal<HashSet<(StoreId, NodeId)>>,
 
     // "Account..." modal (Account menu, the status bar, and "Host on Pimble
     // Cloud..." with nothing signed in). One modal, two faces: the sign-in

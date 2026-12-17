@@ -80,9 +80,18 @@ pub(super) async fn full_reconcile(
     let (doc_ids, access, partial, discussions): (Vec<VaultDocId>, StoreAccess, bool, HashSet<NodeId>) = {
         let manager = handler.store_manager_handle();
         let manager = manager.read().await;
-        let ids = manager.doc_ids(store_id).unwrap_or_default();
+        let mut ids = manager.doc_ids(store_id).unwrap_or_default();
+        let partial = !manager.scope_roots(store_id).is_empty();
+        if partial {
+            // The remote takes a new document of a share's member under a
+            // parent it already knows to be in the share: a note in a folder
+            // as new as itself goes after the folder.
+            if let Ok(tree) = manager.tree(store_id) {
+                ids = parents_first(ids, |id| NewDocument::of(tree, id).parent_id);
+            }
+        }
         let discussions = ids.iter().copied().filter(|id| manager.is_discussion(store_id, *id)).collect();
-        (ids.into_iter().map(VaultDocId::Node).collect(), manager.store_access(store_id), !manager.scope_roots(store_id).is_empty(), discussions)
+        (ids.into_iter().map(VaultDocId::Node).collect(), manager.store_access(store_id), partial, discussions)
     };
     if !access.allows_comment() {
         if progress.file.cursor_version != CURSOR_VERSION {
@@ -104,10 +113,12 @@ pub(super) async fn full_reconcile(
         let unseen = remote_heads.get(&doc_id).copied().unwrap_or(0) == 0;
         // To a share's recipient "not listed" is also what a document its
         // owner moved out of the share looks like: held here, no longer
-        // this account's. Only one that changed here is offered (a create
-        // made while the link was down); the remote refuses the other kind,
-        // and it stays marked.
-        if partial && unseen && !progress.is_dirty(&doc_id) {
+        // this account's. That one was on the remote once, and this device
+        // has it on record from when it read or sent it. One with no record
+        // was made here and never went out, whatever ended the process
+        // before it could, and is offered: nothing has to be written down
+        // when it is made.
+        if partial && unseen && !progress.is_dirty(&doc_id) && progress.was_on_remote(&doc_id) {
             continue;
         }
         let known = if unseen { pimble_crdt::empty_state_vector() } else { progress.known(&doc_id) };
@@ -150,6 +161,25 @@ pub(super) async fn full_reconcile(
     progress.save_if_unsaved().await;
 
     Ok(())
+}
+
+/// `ids`, each after the one `parent_of` names for it when that is among them.
+/// Parents that go round in a circle are broken somewhere: every id comes
+/// once.
+fn parents_first(ids: Vec<NodeId>, parent_of: impl Fn(NodeId) -> Option<NodeId>) -> Vec<NodeId> {
+    let held: HashSet<NodeId> = ids.iter().copied().collect();
+    let mut placed = HashSet::with_capacity(ids.len());
+    let mut ordered = Vec::with_capacity(ids.len());
+    let mut upwards = Vec::new();
+    for id in ids {
+        let mut next = Some(id);
+        while let Some(at) = next.filter(|at| held.contains(at) && placed.insert(*at)) {
+            upwards.push(at);
+            next = parent_of(at);
+        }
+        ordered.extend(upwards.drain(..).rev());
+    }
+    ordered
 }
 
 /// Send what `doc_id` has beyond `known`, the state the remote is known to
@@ -430,4 +460,21 @@ pub(super) async fn apply_unit_locally(
         return Ok(Applying::Unreadable(format!("A change to it would not apply here ({}).", e.message())));
     }
     Ok(Applying::Applied(plaintext))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_comes_after_its_parent_and_every_one_comes_once() {
+        let [root, folder, note, other, outside, round, about] = std::array::from_fn(|_| NodeId::new());
+        let parents = HashMap::from([(folder, root), (note, folder), (other, outside), (round, about), (about, round)]);
+        let ids = vec![note, round, other, about, folder, root];
+        let ordered = parents_first(ids.clone(), |id| parents.get(&id).copied());
+        let at = |id: NodeId| ordered.iter().position(|o| *o == id).unwrap();
+        assert!(at(root) < at(folder) && at(folder) < at(note), "{ordered:?}");
+        assert_eq!(ordered.len(), ids.len());
+        assert_eq!(ordered.iter().collect::<HashSet<_>>(), ids.iter().collect(), "a parent not held is not added");
+    }
 }

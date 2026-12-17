@@ -359,6 +359,13 @@ impl Progress {
         }
     }
 
+    /// Whether this device has on record that the remote held `doc_id`: it
+    /// read some of its log, or sent some of it. Both are kept for as long as
+    /// the logs are the same ones ([`Progress::forget_remote_logs`]).
+    pub(super) fn was_on_remote(&self, doc_id: &VaultDocId) -> bool {
+        self.file.pushed_sv.contains_key(&doc_id.as_str()) || self.last_seq(doc_id) > 0
+    }
+
     pub(super) fn is_dirty(&self, doc_id: &VaultDocId) -> bool {
         self.file.dirty_all || self.file.dirty.contains(&doc_id.as_str())
     }

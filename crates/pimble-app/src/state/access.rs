@@ -5,25 +5,6 @@
 
 use super::*;
 
-/// What changed in the roots a store's row shows (`AppStore::set_store_roots`).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct RootsChange {
-    /// Shown until now, and ended: the share is no longer this account's.
-    /// These are the ones a notice is owed for.
-    pub ended: Vec<NodeId>,
-    /// Shown until now and no longer among the store's roots at all, with
-    /// nothing said about why.
-    pub gone: Vec<NodeId>,
-    /// Not shown until now: another share of the store, or one granted again.
-    pub arrived: Vec<NodeId>,
-}
-
-impl RootsChange {
-    pub fn is_empty(&self) -> bool {
-        self.ended.is_empty() && self.gone.is_empty() && self.arrived.is_empty()
-    }
-}
-
 impl AppStore {
     /// What this device may change in a store (docs/NODE_DOCUMENT_CONTRACT.md
     /// section 5, "Roles"), untracked. `Full` for one's own stores and for an
@@ -171,76 +152,6 @@ impl AppStore {
         self.share_modal_members.with(|members| shared_by_sentence(shared_by.as_deref(), members))
     }
 
-    /// The nodes of a store this device holds the subtree of: the store's own
-    /// root for a whole store, the scope roots for a partial replica — one per
-    /// share of that store (docs/NODE_DOCUMENT_CONTRACT.md section 5, "The
-    /// recipient's replica"). Untracked; empty for a store the app has not
-    /// registered.
-    pub fn shown_roots(&self, store_id: StoreId) -> Vec<NodeId> {
-        untracked(|| {
-            self.store_data.with(|map| {
-                map.get(&store_id).map(|sig| sig.with(|s| s.shown_roots())).unwrap_or_default()
-            })
-        })
-    }
-
-    /// Whether a store is a share's replica whose every share has ended
-    /// (`Store::every_share_ended`): its row shows no folder, says
-    /// [`NO_LONGER_SHARED_WORDS`], and offers "Remove Replica..." and nothing
-    /// that changes anything. Untracked.
-    pub fn every_share_ended(&self, store_id: StoreId) -> bool {
-        untracked(|| {
-            self.store_data
-                .with(|map| map.get(&store_id).map_or(false, |sig| sig.with(|s| s.every_share_ended())))
-        })
-    }
-
-    /// Bring the roots a store's row shows in line with what the backend says
-    /// now: `roots` when it sent the whole list (a `Store` it listed; `None`
-    /// keeps the list held), and the roots among them that have ended.
-    /// Answers what changed on the screen, so the caller can say so, drop
-    /// what left and fetch what arrived; the store's signal is written only
-    /// when something did.
-    pub fn set_store_roots(&self, store_id: StoreId, roots: Option<&[NodeId]>, ended_roots: &[NodeId]) -> RootsChange {
-        let Some(sig) = self.get_store_signal(store_id) else { return RootsChange::default() };
-        let (was_roots, was_ended, was_shown, own_root) =
-            untracked(|| sig.with(|s| (s.roots.clone(), s.ended_roots.clone(), s.shown_roots(), s.root_node_id)));
-        let same = |a: &[NodeId], b: &[NodeId]| a.len() == b.len() && a.iter().all(|id| b.contains(id));
-        let roots = roots.unwrap_or(&was_roots);
-        // Only a root of the store can have ended: one it lists, or a whole
-        // store's own (`Store::held_roots`).
-        let ended_roots: Vec<NodeId> =
-            ended_roots.iter().copied().filter(|root| if roots.is_empty() { *root == own_root } else { roots.contains(root) }).collect();
-        if roots == was_roots.as_slice() && same(&ended_roots, &was_ended) {
-            return RootsChange::default();
-        }
-        sig.update(|s| {
-            s.roots = roots.to_vec();
-            s.ended_roots = ended_roots.clone();
-        });
-        let now_shown = self.shown_roots(store_id);
-        let left: Vec<NodeId> = was_shown.iter().copied().filter(|root| !now_shown.contains(root)).collect();
-        RootsChange {
-            ended: left.iter().copied().filter(|root| ended_roots.contains(root)).collect(),
-            gone: left.iter().copied().filter(|root| !ended_roots.contains(root)).collect(),
-            arrived: now_shown.into_iter().filter(|root| !was_shown.contains(root)).collect(),
-        }
-    }
-
-    /// Record that the shares rooted at `roots` have ended, beside whatever
-    /// had already: the live notification names only the ones that ended
-    /// just now. Answers the ones this store was showing until this moment.
-    pub fn end_shares(&self, store_id: StoreId, roots: &[NodeId]) -> RootsChange {
-        let Some(sig) = self.get_store_signal(store_id) else { return RootsChange::default() };
-        let mut ended = untracked(|| sig.with(|s| s.ended_roots.clone()));
-        for root in roots {
-            if !ended.contains(root) {
-                ended.push(*root);
-            }
-        }
-        self.set_store_roots(store_id, None, &ended)
-    }
-
     /// A cached node's title (untracked); `None` when the node is not cached.
     pub fn cached_title(&self, store_id: StoreId, node_id: NodeId) -> Option<String> {
         self.get_node_signal(store_id, node_id).map(|sig| untracked(|| sig.with(|n| n.metadata.title.clone())))
@@ -251,30 +162,6 @@ impl AppStore {
     /// (an ancestor the app never loaded) answers no.
     pub fn is_at_or_under(&self, store_id: StoreId, node_id: NodeId, root: NodeId) -> bool {
         pimble_core::plan::is_at_or_under(&self.view(), store_id, node_id, root)
-    }
-
-    /// Whether a store is a partial replica — this device holds some shared
-    /// subtrees of it rather than the whole thing, so each of those roots is a
-    /// row of its own under the store row. A whole store's `roots` is empty.
-    pub fn is_partial_replica(&self, store_id: StoreId) -> bool {
-        untracked(|| {
-            self.store_data
-                .with(|map| map.get(&store_id).map_or(false, |sig| sig.with(|s| !s.roots.is_empty())))
-        })
-    }
-
-    /// The node a store row draws itself from: its root, whose icon, colour
-    /// and share marker the row shows as its own. A partial replica has none —
-    /// the row stands for someone else's store, whose root this device does
-    /// not hold, and each shared root is its own row with its own icon and
-    /// badge (docs/NODE_DOCUMENT_CONTRACT.md section 5).
-    pub fn store_row_node(&self, store_id: StoreId) -> Option<NodeId> {
-        untracked(|| {
-            self.store_data.with(|map| {
-                map.get(&store_id)
-                    .and_then(|sig| sig.with(|s| s.roots.is_empty().then_some(s.root_node_id)))
-            })
-        })
     }
 
     /// Whether a node carries a share marker — it is shared, and the row
@@ -541,74 +428,6 @@ mod tests {
             sig.update(|n| n.metadata.set_share(Some(&marker("Recipes"))));
         }
         assert_eq!(item(&app), (false, ""));
-    }
-
-    /// An ended share's root is no row, and the store row's data says which
-    /// have ended: the last one to end leaves the row with no child to
-    /// change, and its menu and words snapshot that every share has ended.
-    #[test]
-    fn an_ended_root_is_not_a_row_and_the_store_rows_data_says_so() {
-        let (app, store_id, [recipes, trips], _) = a_replica_of_two_shares();
-        let before = untracked(|| app.build_tree_data_structural());
-        assert_eq!(before[0].children.len(), 2);
-
-        let change = app.end_shares(store_id, &[trips]);
-        assert_eq!(change, RootsChange { ended: vec![trips], ..Default::default() });
-        assert_eq!(app.shown_roots(store_id), vec![recipes]);
-        assert!(!app.every_share_ended(store_id));
-        assert!(app.is_partial_replica(store_id), "still a share's replica");
-        let one_left = untracked(|| app.build_tree_data_structural());
-        assert_eq!(one_left[0].children.iter().map(|row| row.value.clone()).collect::<Vec<_>>(), vec![format!("node_{store_id}_{recipes}")]);
-        assert_ne!(before[0].label, one_left[0].label);
-        assert!(app.end_shares(store_id, &[trips]).is_empty(), "told twice, nothing changes");
-
-        let change = app.end_shares(store_id, &[recipes]);
-        assert_eq!(change.ended, vec![recipes]);
-        assert!(app.every_share_ended(store_id));
-        assert!(app.shown_roots(store_id).is_empty(), "never the fallback to the store's root: that is the folder that ended");
-        let none_left = untracked(|| app.build_tree_data_structural());
-        assert_eq!(none_left.len(), 1, "the store row stays: the files do");
-        assert!(none_left[0].children.is_empty());
-        assert_ne!(one_left[0].label, none_left[0].label, "the row never re-renders with its ended menu");
-
-        // Granted again: the whole set as the server has it now.
-        let change = app.set_store_roots(store_id, None, &[trips]);
-        assert_eq!(change, RootsChange { arrived: vec![recipes], ..Default::default() });
-        assert_eq!(app.shown_roots(store_id), vec![recipes]);
-        assert!(app.set_store_roots(store_id, None, &[trips]).is_empty());
-
-        // A listing whose roots no longer name one at all (the browser,
-        // which holds no replica): it left, and nothing says it ended.
-        let change = app.set_store_roots(store_id, Some(&[trips]), &[]);
-        assert_eq!(change, RootsChange { gone: vec![recipes], arrived: vec![trips], ..Default::default() });
-    }
-
-    /// A whole replica the account holds no more ends at its own root, as a
-    /// share's replica does at its last share: no child under its row, the
-    /// row's data changes, and holding it again brings the root back.
-    #[test]
-    fn a_whole_replica_whose_root_ended_shows_no_children() {
-        let app = AppStore::new();
-        let mut store = Store::new_local("Notes", "/tmp/notes.pimble".into());
-        store.is_replica = true;
-        let (store_id, root) = (store.id, store.root_node_id);
-        app.upsert_store(store);
-        let mut note = Node::document("Kept");
-        note.parent_id = Some(root);
-        app.set_children(store_id, root, vec![(store_id, note.id)]);
-        app.upsert_node(store_id, &note);
-        let before = untracked(|| app.build_tree_data_structural());
-        assert_eq!(before[0].children.len(), 1);
-
-        let change = app.set_store_roots(store_id, None, &[root, NodeId::new()]);
-        assert_eq!(change, RootsChange { ended: vec![root], ..Default::default() }, "only its own root can end");
-        assert!(app.every_share_ended(store_id) && app.shown_roots(store_id).is_empty());
-        let after = untracked(|| app.build_tree_data_structural());
-        assert!(after[0].children.is_empty(), "the row stays, with nothing under it");
-        assert_ne!(before[0].label, after[0].label, "the row re-renders with its ended menu");
-
-        let change = app.set_store_roots(store_id, None, &[]);
-        assert_eq!(change, RootsChange { arrived: vec![root], ..Default::default() });
     }
 
     /// Whether a node is under a root is read off the cached parent chain.

@@ -424,6 +424,7 @@ impl StoreManager {
                 roots: manifest.scope_roots.clone(),
                 read_only_roots: store.read_only_roots(),
                 ended_roots: manifest.ended_roots.clone(),
+                awaited_roots: store.awaited_roots(),
                 // A placeholder like `sync_mode`: `RpcHandler::link_kind_of`.
                 relay: pimble_core::RelaySide::None,
                 waiting: Vec::new(),
@@ -450,6 +451,7 @@ impl StoreManager {
                 roots: Vec::new(),
                 read_only_roots: Vec::new(),
                 ended_roots: Vec::new(),
+                awaited_roots: Vec::new(),
                 relay: pimble_core::RelaySide::None,
                 waiting: Vec::new(),
                 out_of_step: Vec::new(),
@@ -539,6 +541,12 @@ impl StoreManager {
     /// [`LocalStore::awaited_docs`]); empty for anything else.
     pub fn awaited_docs(&self, store_id: StoreId) -> Vec<NodeId> {
         self.local_stores.get(&store_id).map(|s| s.awaited_docs()).unwrap_or_default()
+    }
+
+    /// The roots a store does not hold yet (see
+    /// [`LocalStore::awaited_roots`]); empty for a store not open here.
+    pub fn awaited_roots(&self, store_id: StoreId) -> Vec<NodeId> {
+        self.local_stores.get(&store_id).map(|s| s.awaited_roots()).unwrap_or_default()
     }
 
     /// The scope roots of a partial replica the account no longer holds

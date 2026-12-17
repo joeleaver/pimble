@@ -134,7 +134,7 @@ fn a_changed_access_is_kept_and_has_the_shown_nodes_judged_again() {
     events.send(sync_changed(store_id, Full, Vec::new())).unwrap();
     pump(store);
     assert!(
-        !commands.try_iter().any(|c| matches!(c, BackendCommand::Rejudge { .. } | BackendCommand::GetChildren { .. } | BackendCommand::GetNode { .. })),
+        !commands.try_iter().any(|c| matches!(c, BackendCommand::Rejudge { .. } | BackendCommand::GetChildren { .. } | BackendCommand::LoadChildren { .. } | BackendCommand::GetNode { .. })),
         "nothing changed, so nothing is asked"
     );
 
@@ -242,7 +242,7 @@ fn a_shown_change_updates_exactly_what_it_touched() {
     pump(store);
     assert!(store.get_node_signal(store_id, rome).is_none(), "what was under it went with it");
 
-    assert!(!commands.try_iter().any(|c| matches!(c, BackendCommand::GetChildren { .. } | BackendCommand::GetNode { .. })), "nothing is fetched again");
+    assert!(!commands.try_iter().any(|c| matches!(c, BackendCommand::GetChildren { .. } | BackendCommand::LoadChildren { .. } | BackendCommand::GetNode { .. })), "nothing is fetched again");
 }
 
 /// A folder that was never opened shows a chevron from its node's own
@@ -268,7 +268,7 @@ fn a_child_arriving_late_gives_its_unopened_folder_a_chevron() {
     pump(store);
     assert_ne!(untracked(|| store.tree_structure_version.get()), before, "a node that starts listing children rebuilds its row");
     assert!(!store.has_children_loaded(store_id, walks_id), "its list was never loaded and is not loaded now");
-    assert!(!commands.try_iter().any(|c| matches!(c, BackendCommand::GetChildren { .. } | BackendCommand::GetNode { .. })));
+    assert!(!commands.try_iter().any(|c| matches!(c, BackendCommand::GetChildren { .. } | BackendCommand::LoadChildren { .. } | BackendCommand::GetNode { .. })));
 }
 
 /// A link reads how the account holds the store each time it connects,
@@ -547,7 +547,7 @@ fn the_answer_to_how_a_store_is_held_ends_and_un_ends_shares() {
     assert_eq!(store.shown_roots(store_id), vec![recipes, trips]);
     let asked: Vec<BackendCommand> = commands.try_iter().collect();
     assert!(asked.iter().any(|c| matches!(c, BackendCommand::GetNode { node_id, .. } if *node_id == trips)), "the root that came back is fetched");
-    assert!(asked.iter().any(|c| matches!(c, BackendCommand::GetChildren { node_id, .. } if *node_id == trips)));
+    assert!(asked.iter().any(|c| asks_children(c, trips)));
 }
 
 /// The browser holds no replica: its backend says which shares ended and

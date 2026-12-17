@@ -5,10 +5,8 @@
 //! (`hosted_plain`). Also the way a mount resolves its source when the
 //! mounting store is itself held through the account (`mount_sources`).
 
-use std::time::Duration;
-
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{NodeId, StoreId, SyncState};
+use pimble_core::{NodeId, StoreId};
 use pimble_rpc::OpenStoreResponse;
 use tracing::info;
 
@@ -137,15 +135,10 @@ impl RpcHandler {
         // `addRemoteStore` (`create_replica_from`) does for a plain replica,
         // so the response's `root_node_id` reflects the real tree rather
         // than the placeholder above whenever the pull is fast enough.
-        let deadline = self.runtime.now() + Duration::from_secs(10);
-        let sync_state = loop {
-            let state = self.sync_state_of(created_id).await;
-            let is_synced = matches!(state, SyncState::Synced { .. });
-            if is_synced || self.runtime.now() >= deadline {
-                break state;
-            }
-            self.runtime.sleep(Duration::from_millis(50)).await;
-        };
+        // When it is not, the answer names the roots still on their way
+        // (`Store::awaited_roots`), and their arrival is announced
+        // (`settle_roots`).
+        let sync_state = self.first_sync(created_id).await;
 
         // The vault link rewrites the manifest root once the pull merges the
         // real tree in (`adopt_document_root`); do the same here so the

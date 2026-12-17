@@ -376,6 +376,10 @@ copy and its own hand-across to same-kind views (the invariants in CLAUDE.md
 `Asked::answer`) names the request a modal waits on (add or mount a remote store, link,
 remove a replica, a new store, a mount, the deleted list, undelete); `events.rs` routes it
 by that, and the pending-flag guess is left only for "Put Back" as a `MoveNode`.
+A request that failed is never a broken connection (2026-12-17): `BackendEvent::Error` is a
+passing notice, in words without ids (`plain_words.rs`), and only
+`BackendEvent::ConnectionFailed`, which the desktop's connection sends when it cannot join or
+start the server, sets `ConnectionState::Error` and the status bar's red dot.
 **Presence and recipes:** frames from `Pimble::frames()` (`commands::presence_frame`; the
 browser's vault seals the frame it is handed); the app's `presence::frame_for` is deleted.
 New sheets, canvases and discussions are `pimble_api::recipes` (`protocol::NodeInit::of`).

@@ -63,6 +63,22 @@ pub struct GetStoreSyncResponse {
     /// device, read only, and not shown. Missing from an older server: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ended_roots: Vec<NodeId>,
+    /// The roots that have not arrived on this device yet, mirroring
+    /// `Store::awaited_roots`. A change to them, or to `root_node_id`, is
+    /// announced as the link's state again (`SyncStateChanged`), as a change
+    /// to `waiting` is. Missing from an older server: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaited_roots: Vec<NodeId>,
+    /// The store's own root, mirroring `Store::root_node_id`: an encrypted
+    /// replica learns it from its first pull, after it was opened. Missing
+    /// from an older server: as the store was opened with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_node_id: Option<NodeId>,
+    /// A share's replica's roots, mirroring `Store::roots`: the link adds
+    /// one itself when it finds the account was given another share of the
+    /// store. Missing from an older server: as the store was opened with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Vec<NodeId>>,
     /// Whether the store is reached through Pimble Cloud's relay and from
     /// which end, mirroring `Store::relay` (docs/RELAY_CONTRACT.md).
     /// `sync_mode` is `Vault` for a relayed store either way.

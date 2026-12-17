@@ -367,7 +367,7 @@ pub(super) fn render_tree_row(__scope: &mut RenderScope, store: AppStore, tree_s
     };
     let loading_children = match parsed {
         Some((s_id, Some(n_id))) => store.children_loading(s_id, n_id),
-        Some((s_id, None)) => store.store_row_node(s_id).is_some_and(|root| store.children_loading(s_id, root)) && store.get_store_signal(s_id).is_some_and(|sig| untracked(|| sig.with(|s| s.roots.is_empty()))),
+        Some((s_id, None)) => store.roots_arriving(s_id) || store.store_row_node(s_id).is_some_and(|root| store.children_loading(s_id, root)),
         None => false,
     };
     let (shared_by, indexing, sync) = match parsed {

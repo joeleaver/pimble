@@ -160,6 +160,7 @@ fn a_note_that_could_not_be_opened_says_so_and_opens_when_it_can() {
     pump(store);
     assert!(!untracked(|| store.pane(pane).show_editor.get()), "the text it kept goes");
     assert_eq!(untracked(|| opening::failure(store, pane)), Some(format!("Plans could not be opened: {message}")));
+    assert!(store.notice.get().is_empty(), "said once, where the note would be");
     let _ = commands.try_iter().count();
 
     events.send(BackendEvent::Resynced { store_id }).unwrap();

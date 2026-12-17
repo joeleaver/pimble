@@ -2,6 +2,11 @@
 //! and dimming its row takes from them, and which mounts show a node.
 
 use super::*;
+use crate::protocol::BackendCommand;
+
+/// How long a waiting mount's source is let arrive before the mount's state
+/// is asked for.
+const MOUNT_ASK_MS: u32 = 500;
 
 /// A pending mount operation waiting for a store to be opened.
 #[derive(Debug, Clone)]
@@ -95,6 +100,43 @@ impl AppStore {
                     map.insert(key, new_sig);
                 });
             }
+        }
+    }
+
+    /// Whether a node is a mount whose source is known not to be readable
+    /// here now: still connecting, or out of reach. Untracked.
+    pub fn mount_awaits_source(&self, store_id: StoreId, node_id: NodeId) -> bool {
+        self.get_mount_signal(store_id, node_id)
+            .is_some_and(|sig| untracked(|| sig.with(|m| matches!(m.mount_state, Some(MountState::Connecting | MountState::Unavailable { .. })))))
+    }
+
+    /// The source node of a waiting mount was shown: its state is asked for
+    /// in `MOUNT_ASK_MS`, once for everything shown by then. A source whose
+    /// nodes arrive by the hundred shows its folder with each, and a request
+    /// for every one would fill the command queue, which drops what does not
+    /// fit, an edit included. Nothing is remembered of the request itself:
+    /// whatever comes of it, the next node shown asks again.
+    pub fn mount_source_shown(&self, store_id: StoreId, node_id: NodeId) {
+        let key = (store_id, node_id);
+        if untracked(|| self.mounts_to_ask.with(|set| set.contains(&key))) {
+            return;
+        }
+        self.mounts_to_ask.update(|set| {
+            set.insert(key);
+        });
+        let store = *self;
+        rinch::core::reactive::unowned(|| {
+            let _ = rinch::prelude::set_timeout(MOUNT_ASK_MS, move || store.ask_shown_mount(store_id, node_id));
+        });
+    }
+
+    /// `MOUNT_ASK_MS` passed since the mount's source was shown.
+    fn ask_shown_mount(&self, store_id: StoreId, node_id: NodeId) {
+        self.mounts_to_ask.update(|set| {
+            set.remove(&(store_id, node_id));
+        });
+        if self.mount_awaits_source(store_id, node_id) {
+            self.send(BackendCommand::GetMountState { store_id, node_id, pressed: false });
         }
     }
 

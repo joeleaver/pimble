@@ -51,7 +51,10 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             while let Some((node_id, answer)) = answers.next().await {
                 match answer {
                     Ok((children_store_id, children)) => ctx.emit(BackendEvent::ChildrenLoaded { store_id, parent_id: node_id, children_store_id, children }),
-                    Err(e) => tracing::info!("The children of {node_id} in store {store_id} could not be read: {}", error_message(&e)),
+                    Err(e) => {
+                        tracing::info!("The children of {node_id} in store {store_id} could not be read: {}", crate::protocol::unquoted(&error_message(&e)));
+                        ctx.emit(BackendEvent::ChildrenNotLoaded { store_id, parent_id: node_id });
+                    }
                 }
             }
             None
@@ -59,7 +62,10 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
 
         C::GetChildren { store_id, node_id } => match api.listing(Addr::new(store_id, node_id)).await {
             Ok((children_store_id, children)) => Some(BackendEvent::ChildrenLoaded { store_id, parent_id: node_id, children_store_id, children }),
-            Err(e) => failed(e),
+            Err(e) => {
+                ctx.emit(BackendEvent::ChildrenNotLoaded { store_id, parent_id: node_id });
+                failed(e)
+            }
         },
 
         C::ListAttachments { store_id, node_id } => match api.attachments(Addr::new(store_id, node_id)).await {
@@ -265,12 +271,12 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
 
         C::ReconcileNodeContent { store_id, node_id, state_vector } => match api.reconcile(Addr::new(store_id, node_id), state_vector).await {
             Ok((diff, server_state_vector)) => Some(BackendEvent::NodeContentReconciled { store_id, node_id, diff, server_state_vector }),
-            Err(e) => Some(BackendEvent::Error { message: format!("Reconcile failed: {}", error_message(&e)) }),
+            Err(e) => Some(BackendEvent::Error { message: format!("A note could not be brought up to date. {}", error_message(&e)) }),
         },
 
         C::SubscribeStoreChanges { store_id } => match api.watch(store_id).await {
             Ok(()) => None,
-            Err(e) => Some(BackendEvent::Error { message: format!("Subscribe failed: {}", error_message(&e)) }),
+            Err(e) => Some(BackendEvent::Error { message: format!("Changes made elsewhere to a store cannot be followed. {}", error_message(&e)) }),
         },
 
         C::Search { query, stores, limit, shown, purpose } => {
@@ -331,9 +337,13 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             (!nodes.is_empty()).then_some(BackendEvent::Shown { view: pimble_api::View { store: store_id, nodes, lists: Vec::new(), gone: Vec::new() } })
         }
 
-        C::GetMountState { store_id, node_id } => match api.backend().mount_state(store_id, node_id).await {
+        C::GetMountState { store_id, node_id, pressed } => match api.backend().mount_state(store_id, node_id).await {
             Ok((state, mount_ref)) => Some(BackendEvent::MountStateChanged { store_id, node_id, state, mount_ref }),
-            Err(e) => failed(e),
+            Err(e) if pressed => failed(e),
+            Err(e) => {
+                tracing::info!("The state of mount {node_id} in store {store_id} could not be read: {}", crate::protocol::unquoted(&error_message(&e)));
+                None
+            }
         },
 
         // Who else is in the store's documents (docs/PRESENCE_CONTRACT.md):
