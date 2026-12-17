@@ -30,7 +30,7 @@ fn explorer() -> Explorer {
     let store = AppStore::new();
     let (cmd_tx, commands) = crossbeam_channel::unbounded::<BackendCommand>();
     let (events, event_rx) = crossbeam_channel::unbounded();
-    store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+    store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
     let mut info = Store::new_local("Notes", "/tmp/notes.pimble".into());
     let root = Node::folder("Notes");
     info.root_node_id = root.id;

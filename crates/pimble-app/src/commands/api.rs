@@ -300,7 +300,7 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             let (api, event_tx, signal_ui) = (api.clone(), ctx.event_tx.clone(), ctx.signal_ui.clone());
             spawn_task(async move {
                 let result = store_picture(&api, Addr::new(store_id, node_id), bytes).await;
-                let _ = event_tx.try_send(BackendEvent::BlobStored { request_id, result });
+                event_tx.send(BackendEvent::BlobStored { request_id, result });
                 signal_ui();
             });
             None
@@ -317,7 +317,7 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
                     Ok((_mime, bytes)) => Ok(Arc::new(bytes)),
                     Err(e) => Err(e.sentence()),
                 };
-                let _ = event_tx.try_send(BackendEvent::BlobLoaded { url, result });
+                event_tx.send(BackendEvent::BlobLoaded { url, result });
                 signal_ui();
             });
             None
@@ -349,16 +349,14 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
                 }
             };
             for frame in now {
-                let _ = ctx.event_tx.try_send(BackendEvent::PresenceFrame { frame });
+                ctx.event_tx.send(BackendEvent::PresenceFrame { frame });
             }
             (ctx.signal_ui)();
             let (tx, signal) = (ctx.event_tx.clone(), ctx.signal_ui.clone());
             spawn_task(async move {
                 use futures::StreamExt;
                 while let Some(frame) = frames.next().await {
-                    if let Err(e) = tx.try_send(BackendEvent::PresenceFrame { frame }) {
-                        tracing::debug!("a presence frame was dropped: {e}");
-                    }
+                    tx.send(BackendEvent::PresenceFrame { frame });
                     signal();
                 }
             });

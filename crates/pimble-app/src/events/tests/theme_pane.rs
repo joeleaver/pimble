@@ -92,7 +92,7 @@ fn a_moved_theme_is_seen_in_its_group() {
     let (store, t) = a_store_with_themes();
     let (cmd_tx, _cmd_rx) = crossbeam_channel::bounded::<BackendCommand>(64);
     let (events, event_rx) = crossbeam_channel::bounded::<BackendEvent>(64);
-    store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+    store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
     let s = t.store_id;
     let mount = Node::document("Mounted");
     let m = mount.id;

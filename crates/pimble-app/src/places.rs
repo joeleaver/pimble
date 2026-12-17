@@ -132,7 +132,7 @@ mod tests {
         let store = AppStore::new();
         let (cmd_tx, _commands) = crossbeam_channel::bounded::<crate::protocol::BackendCommand>(256);
         let (_events, event_rx) = crossbeam_channel::bounded::<crate::protocol::BackendEvent>(1);
-        store.backend.set(Some(crate::protocol::BackendHandle { cmd_tx, event_rx }));
+        store.backend.set(Some(crate::protocol::BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
         crate::editor::start_editing(store, pane, store_id, node_id, &agent.save());
         let handle = crate::editor::editor(pane);
         let first = crate::presence::text::first_textblock(&handle).unwrap();

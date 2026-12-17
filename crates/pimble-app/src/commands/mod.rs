@@ -35,11 +35,10 @@ pub use themes::{as_themes, copy_of, customized_name};
 use std::future::Future;
 use std::sync::Arc;
 
-use crossbeam_channel::Sender;
 use pimble_api::{ApiError, Pimble};
 use pimble_client::PimbleClient;
 
-use crate::protocol::{BackendCommand, BackendEvent};
+use crate::protocol::{BackendCommand, BackendEvent, EventSender};
 
 /// Run `fut` alongside the command loop, for a subscription that then feeds
 /// events in for as long as it lives.
@@ -63,7 +62,7 @@ pub struct Context<'a> {
     /// The connection to this client's own server, for what only its
     /// operator does; `None` while there is none.
     pub host: Option<Arc<PimbleClient>>,
-    pub event_tx: &'a Sender<BackendEvent>,
+    pub event_tx: &'a EventSender,
     pub signal_ui: &'a Arc<dyn Fn() + Send + Sync>,
     /// This window's id, what its views' writes are sent as.
     pub client_id: &'a str,
@@ -71,7 +70,7 @@ pub struct Context<'a> {
 
 impl Context<'_> {
     fn emit(&self, event: BackendEvent) {
-        let _ = self.event_tx.try_send(event);
+        self.event_tx.send(event);
         (self.signal_ui)();
     }
 }
