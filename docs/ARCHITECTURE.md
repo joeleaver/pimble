@@ -6,10 +6,219 @@
 > of those documents (`pimble_crdt::Tree`). Wherever this file says `StoreDocument`,
 > `ContentDoc`, `store.yrs`, `applyStoreUpdate`, `syncStoreDocument` or `syncNodeContents`,
 > read `docs/NODE_DOCUMENT_CONTRACT.md` (sections 1 to 4) and the "Current design" section
-> of `CLAUDE.md` instead: `applyEdit` carries an update of any part of a node's document,
+> below instead: `applyEdit` carries an update of any part of a node's document,
 > `syncNodes` is the one reconcile, repair runs over the documents. Mounts, replica links,
 > hardening, search and the cloud sections stand as written. Rewriting the affected
 > sections here is an open follow-up (`docs/NEXT_SESSION.md`).
+
+## Current design (read this first; moved from `CLAUDE.md` 2026-12-17)
+
+The sections below describe the code as it is. The older sections after them
+(from "Overview" on) are the original plan and are partly out of date; where they
+disagree, these win.
+
+### Node documents (built 2026-09-21 on `node-document`, merged and shipped)
+
+**Every node is one yrs document, and that is the only CRDT in a store.** There is no store
+document: the tree is the graph of node documents. Contract:
+`docs/NODE_DOCUMENT_CONTRACT.md`. There is no Automerge anywhere in the stack. A store from
+before node documents (`store.yrs` beside `nodes/`) is migrated when it opens, once and one
+way (`store.yrs` becomes `store.yrs.migrated`): back it up first, and move every device and
+the hosted server to this version together.
+
+| Crate | Purpose | Status |
+| --- | --- | --- |
+| `pimble-core` | Node, Store, Workspace, MountRef types | Complete |
+| `pimble-crdt` | `NodeDoc` (one node: content, fields, children, plugin data) and `Tree` (the documents of a store as a tree, with their structure index: one derived `Entry` per document, `index/`); `StoreDocument` survives only for the migration to read | Complete |
+| `pimble-api` | the one API every client uses (`Pimble`, docs/API_CONTRACT.md): per held store, the entries it has heard of (`held::entries`, kept fresh by docs/STRUCTURE_INDEX_FRESHNESS.md) and at most 64 decoded documents (`held::doc_cache`, least recently used out); the one write, names and links, recipes, presence | Complete |
+| `pimble-store` | `LocalStore` (`nodes/{id}.yrs`, migration at open, partial replicas, the document cache: documents at rest), vault stores (logs, snapshots, per-document keys, scope sets), `StoreManager` | Complete |
+| `pimble-rpc` / `pimble-server` / `pimble-client` | RPC protocol, embedded server, WebSocket client | Complete |
+| `pimble-search` | rhypedb index per store: keyword (`@fulltext`, BM25), chunked embeddings behind `semantic`, backlinks | Complete |
+| `pimble-plugins` | `index_units_for`: search units per built-in node type (the WASM host is `pimble-plugin-host`, below) | Complete |
+| `pimble-app` | UI library (desktop and web) plus the `pimble` desktop binary | Works: two-window live editing, persistence, local and remote mounts, replica sync UI |
+| `pimble-cli` | server, stores, nodes, mounts, replica sync, search | Complete |
+| `pimble-mcp` | the MCP tools: an LLM reads, searches and writes the open stores, canvases included (`docs/MCP_CONTRACT.md`). A library served over Streamable HTTP at `/mcp` by whichever process runs the local server (the app, or a `pimble-mcp` that started it), one API per agent, the agent's key as the bearer token; the binary is a stdio bridge to that `/mcp` | Built; HTTP 2026-12-07 |
+| `pimble-import` | Scrivener + RTF import | Complete |
+| `pimble-ui` | rinch components with no app state, drawn alike by the app and plugins: presence chips and dots, icons, theme colors | Complete |
+| `pimble-themes` | document themes as data: the token table (today's look as every default), typed checks, the nine built-ins, bases, the theme in force on a chain, `draw` to `--pd-*` properties and modifier classes, the bundled fonts (`docs/THEMES_CONTRACT.md`) | Wave 1 done; theme nodes, app themes to come |
+| `pimble-plugin-abi` / `-host` / `-sdk` | plugins: the ABI (9: entries only, `ApiCall::Entries`/`ChildEntries`/`AllEntries`/`MatchNodes`; externally tagged `ApiReply`; icons from the host, `Query::Icon`, since a plugin builds `pimble-ui` without its `icon-table` feature), the host (wasmtime on the desktop, the page's WebAssembly in the browser), the guest SDK in the `plugins/` workspace (with `hello-viewer`, `stuck-viewer`, `kanban-viewer`, `todo-viewer`, `timeline-viewer`; `scripts/plugins/install.sh`; viewers share `pimble_ui::viewer`, the kanban's look) | Desktop and browser hosts built (docs/PLUGINS_CONTRACT.md) |
+| `pimble-cloud` | Pimble Cloud accounts service: users, sessions, verification mail, hosted stores, grants, keys, JWTs | Complete (phases 1 and 2a) |
+| `pimble-crypto` | client-side cryptography: password-derived keys, account keys, envelopes, blobs | Complete |
+| `pimble-discussion` | discussions: the co-edited thread in a discussion node's `data` root (docs/DISCUSSIONS_CONTRACT.md); no UI | Complete |
+| `pimble-sheet` | sheets: small live tables in a node's `data` root and their formula engine (docs/SHEETS_CONTRACT.md); no UI | Complete |
+| `pimble-image` | fitting a picture under the size limit before it is stored, for the desktop, the browser and the MCP | Complete |
+| `pimble-host` | what a server needs from the machine it runs on: disk, runtime, outbound HTTP, paths (docs/ONE_CODEBASE_CONTRACT.md seams B-E) | Complete |
+| `pimble-rpc-macros` | generates the transport-free RPC dispatch from the one trait in `pimble-rpc`'s `methods.rs` | Complete |
+| `web/` (`pimble-web`) | the same UI built for the browser with trunk, over the same Pimble server run in a worker (`crates/pimble-worker`, docs/ONE_CODEBASE_CONTRACT.md); its own cargo workspace; the account pages | Complete (one code base, wave 5) |
+
+A node's document (`pimble_crdt::NodeDoc`, stored as `nodes/{id}.yrs`) has five roots:
+`content` and `meta` (rinch's rich text, untouched), `node` (type, title, `parent_id`,
+timestamps, `deleted_at`, tags, custom), `children` (the ordered child ids) and `data` (a
+plugin's JSON as nested yrs types). `pimble_crdt::Tree` holds a store's documents and makes
+every structural edit as per-document updates (`TreeEdit`): a move is three documents'
+updates, concurrent moves converge, and `Tree::repair` (deterministic, the same rules as
+the old store document's) fixes what concurrency can leave behind. Deleting is a tombstone
+(`deleted_at`) on the node and its subtree; `undeleteNode` takes it back.
+
+`applyEdit` carries an update of any part of a node's document and is the one way anything
+is written; the server merges it (`apply_node_update_from`), derives the notifications from
+what changed (`pimble_crdt::rules::derive_changes`, mapped to `StoreChangeKind`: `ContentUpdated`, `NodeRenamed`, `NodeMoved`, ...), relays the
+raw bytes, runs repair 250 ms after a structural merge, and flushes dirty documents on a
+750 ms debounce and on stop. `syncNodes` is the one stateless reconcile (state vectors in,
+diffs and the server's vectors out, plus the ids the caller did not name).
+`syncStoreDocument`, `applyStoreUpdate`, `syncNodeContents`, `setNodeText` and
+`ServerSyncManager` do not exist.
+`NodeFields::into_node` (`pimble-crdt`) is the one mapping of a document's stored fields
+to a `Node`; `LocalStore` reads nodes through it, on the desktop and in the browser's worker alike.
+
+### Search index
+
+Each open store has a rhypedb database at `<store>/index/rhypedb/`, derived and
+disposable (`rebuildIndex` RPC, "Rebuild search index" in the View menu). The server feeds
+it in-process from the same places it broadcasts change notifications, with a 2s per-node
+debounce on content. Nodes index `title` and `text` with `@fulltext`. Semantic search is
+on by default in `pimble-app` (`onnx-download`: the ONNX runtime is linked statically,
+the int8 `all-MiniLM-L6-v2` model downloads once into the user's data dir under
+`pimble/models`, and the server warms it before any store opens; it is loaded ONCE per process
+(`pimble_search::embed`: one model, one worker in batches of 8 that steps aside for a query;
+rhypedb is handed plain vectors, `ingest_vectors`/`search_vector`, and its schema has no
+`@vectorize`, so no store loads a model; before 2026-11-12 every open store loaded its own,
+about 600 MB each); if that fails the app
+runs keyword-only). Measured on the 674-node family store after rhypedb #18: model ready
+in about 4 s, peak 767 MB resident, UI responsive during the backfill. Content is chunked (about 200 words, block-aligned, heading context, per-chunk
+hash so an edit re-embeds one chunk) into `Chunk` objects with `all-MiniLM-L6-v2`
+embeddings. Chunking works over `IndexUnit`s (prose, heading, code, table row, field,
+other) produced by `NodeDoc::units()` or a plugin's `index_units`, so tables and
+structured node types can index later without redesign. Both fields use rhypedb's
+`english` analyzer (stemming), and the last typed word is searched as a prefix term so
+results update while typing (rhypedb #17).
+
+### Mounts (local, done 2026-09-14)
+
+A mount node (`node_type = "mount"`, `MountRef { source_store, source_node, source_path,
+source_remote }`
+in `metadata.custom`) is a placeholder in the mounting store: `getNode` returns it with no
+children or content, `getChildren` returns the source node's children, and
+`GetChildrenResponse.store_id` names the store they live in. Every node the app holds is
+addressed by that canonical `(StoreId, NodeId)`, so opening, editing, subscribing and
+renaming through a mount hit the source store. Tree values are path addresses
+(`node_{store}_{node}/{mount_store}_{mount_node}` per mount level) so the same node can
+appear in several places; `parse_tree_value` returns the canonical pair. The server opens
+a source store it needs (registry, then the `source_path` hint) and treats it as an
+ordinary open store; the app discovers it via `listStores` when it sees an unknown store
+id and adds it to the open-store list. Cycles are rejected at `createMount`. Creating a
+child of a mount node is an error; the app creates under the source instead. Contract:
+`docs/history/MOUNTS_CONTRACT.md`.
+
+### Remote mounts (done 2026-09-15)
+
+A mount whose source store is not on this machine resolves by making the source a replica
+here and then resolving locally. `RpcHandler::resolve_mount` is the one resolution path
+(`getMountState`, `getChildren` on a mount, `createMount`): the local chain first (open,
+registry, `source_path`), then `MountRef.source_remote` (a URL only, filled by `createMount`
+when the source is a linked replica), then the mounting store's own `sync.json` remote
+(a store and the stores it mounts usually live on the same server). A remote candidate
+means creating a replica exactly as `addRemoteStore` does (`create_replica_from`), in a
+detached task; the RPC answers `Connecting` at once and a per-source in-flight set makes
+two resolutions start one task. Mount state is derived from the source's link, never
+stored: no link or `Synced` is `Live` (a `sync.json` naming a plain link not started yet is
+a link that has not synced: the moment between opening a replica and starting its link
+read `Live` over an empty replica until 2026-09-22); `Syncing`/`Offline` is `Cached { last_sync }` once
+the link has ever synced (`SyncConfig.last_sync`, written on transitions into and out of
+`Synced`) and `Connecting` until then; nothing to try or a failed attempt is
+`Unavailable { reason }`. The server remembers which mounts it resolved per source
+(`resolved_mounts`, pruned when the mounting store closes or the mount node is deleted)
+and sends `StoreChangeKind::MountStateChanged { node_id, state }` on the mounting store
+when the source's link changes category or a background creation ends; links never
+forward it. A store opened implicitly (mount resolution, replica creation) gets everything
+`openStore` gives one: index, sync link from `sync.json`, tree repair (`adopt_newly_opened`).
+`getChildren` on a mount whose source is not open is an error naming the state. App:
+"Mount Remote Store Here..." (the Add Remote Store modal with a target node; two RPCs,
+`addRemoteStore` skipped when the store is already open here), label suffixes
+"(connecting...)", "(offline copy)", "(unavailable)", and a same-kind dedup on
+`MountStateChanged` (a down link flaps `Syncing`/`Offline` on every backoff tick). CLI:
+`mount-remote-store`, `mount-state` prints all four states. Contract:
+`docs/history/REMOTE_MOUNTS_CONTRACT.md`.
+
+### Replica sync (local ↔ remote server, done 2026-09-15)
+
+A local store can be a replica of the same store (same `StoreId`) on another Pimble
+server. One `SyncLink` per linked store lives in the local server
+(`pimble-server/src/sync_link.rs`), persisted as `<store>/sync.json` and restarted by
+`openStore`. It reconciles with the stateless primitive (`syncNodes`: state vectors in,
+diffs out; then push back only what the remote lacks; both notification channels are open
+before the reconcile starts) and then shuttles live updates both ways: remote
+`storeChanged` notifications carry the yrs bytes of the node document that changed and are
+applied through the handler's own `apply_node_update_from` with
+`client_id = "sync-link:<uuid>"`; local notifications reach the link through an in-process
+broadcast and are forwarded unless their source is this link's own id, so an edit travels
+a whole chain of servers; a bounce back to a server that already has the change is a no-op
+merge there and sends nothing, which is what stops echo storms. `addRemoteStore` creates an empty replica
+(never a fresh root: two roots for one store would merge into a duplicated tree) in
+`<data dir>/pimble/replicas/<store id>.pimble` and links it; `setStoreSync` links or
+unlinks an existing store. A store already open on this server is refused as a replica, and
+a store cannot be linked to the server it lives on. `removeReplica` stops, closes and
+deletes a replica (only inside the replicas directory; not while unsynced unless `force`).
+Partial replication and TLS are not done. Contract:
+`docs/history/SYNC_CONTRACT.md`; CLI: `server --addr --open --token-file`, `token`,
+`add-remote-store`, `link-store`, `unlink-store`, `sync-state`, `remote-stores`,
+`remove-replica`, `mount-remote-store`, `move-node`, `delete-node`, `PIMBLE_SERVER`,
+`PIMBLE_TOKEN`. `set-node-text` is an `applyEdit` of `NodeDoc::replace_plain_text`
+(an edit of the node's existing document). There is no `updateNodeContent` and no
+`updateNodeMetadata` (removed 2026-11-02, docs/API_CONTRACT.md wave 0): a rename, tags, an
+icon or a color is an `applyEdit` of the keys it names (`PimbleClient::edit_node`), and the
+importer and the editor's seed of an empty document send `ApplyUpdate`, an answered
+`applyEdit`.
+
+### Hardening (done 2026-09-14; the no-op and repair rules are invariants)
+
+Contract: `docs/history/HARDENING_CONTRACT.md`.
+
+- **Auth at the HTTP edge** (`pimble-server/src/auth.rs`): any request with an `Origin`
+  header is refused (403; browsers can open WebSockets to loopback), and a server with a
+  token requires `Authorization: Bearer` or `X-Api-Key` (401). A server without a token
+  refuses to bind beyond loopback; the app's embedded server is tokenless on
+  `127.0.0.1:7462`. Server token file: `<config dir>/pimble/server-token`.
+- **Credentials** a server uses for remotes live in `<config dir>/pimble/credentials.json`
+  (0600, keyed by origin), saved after a connection with them succeeds. Never in
+  `sync.json` (always `auth: none`), never in an RPC response. Clients never connect to a
+  remote: `listRemoteStores` goes through the local server.
+- **No-op updates change nothing.** A yrs diff is never empty (`[0, 0]` plus the whole delete
+  set), so `is_empty()` checks on diffs are always wrong. `NodeDoc::apply_update` reports
+  whether a merge changed anything (and what: structure, content, data), and
+  `diff_if_peer_lacks_it` decides whether a reconcile pushes. A reconnect between synced
+  servers sends no edits.
+- **Tree repair** (`Tree::repair`, deterministic, surgical list edits, per scope root on a
+  partial replica) runs at open and 250 ms after a structural merge; what it changed is
+  broadcast per document with `source_client_id: None`. `validate_tree` reports exactly
+  what repair fixes.
+- **Notifications name parents** (`NodeCreated`/`NodeDeleted { parent_id }`, `NodeMoved {
+  old_parent_id, new_parent_id }`, `TreeStructure { node_ids }`). The app fetches nothing
+  again for them (docs/API_CONTRACT.md wave 5): `pimble_api::Affected::of` says which rows
+  and lists a change touched, `Pimble::shown` reads them from the entries the API holds
+  after taking it (a node made elsewhere is held from the update that announces it; a
+  moved subtree's access is derived again from its new parent, `Change::Rejudged`), and
+  `BackendEvent::Shown` reaches `events::apply_view`, the one place the tree takes a
+  change: rows it shows, lists it loaded (a store's shown roots always), every loaded mount
+  of them, subtrees gone. This window's own structural calls show theirs before their
+  answer (`Pimble::shown_after`); the browser runs the same server and the same
+  adapter, so it takes changes the same way. Only what no document says is asked
+  again: a store's changed access sends one `Rejudge` for the nodes shown. Deleting a node deletes its subtree; the root cannot be deleted.
+- **`closeStore` releases the search index** before answering (the old flaky reopen test).
+- rinch's Tree re-renders a row only when its `TreeNodeData` changes: anything a row
+  snapshots at render time (context-menu `disabled` states) must be reflected in that data
+  (the store row's unrendered label carries the link state).
+
+### Dependencies
+
+- `rinch` (git main), declared in `crates/pimble-app/Cargo.toml`: default features off, `native` adds `desktop, gpu, file-dialogs, clipboard, debug, collaboration`, `web` adds `rinch-web` with `collaboration`. The desktop renders on the GPU (vello over wgpu): the CPU renderer repaints the whole window after every layout change, about 100 ms a frame at 4K. rinch carries its own wgpu and winit (rinch `main` 57bc511d+, #1960/#1965), so Pimble has no `[patch.crates-io]` block; name wgpu or vello types through `rinch::wgpu` / `rinch::vello`, never as Pimble's own dependencies. The software renderer is in the same binary: `pimble --cpu` (or `--renderer cpu`, or `RINCH_RENDERER=cpu`) presents with it, and when the GPU will not start the window falls back to it with a warning in the log (rinch `App::renderer`, `Renderer::Auto`; `--renderer gpu` panics instead).
+- `rinch-editor-core` (git main)
+- `yrs` 0.28 for node documents (there is no store document); `rinch-editor-collab`
+  (git main) wraps it for the `content` root's rich-text schema, and the other roots use
+  `yrs` directly (Maps and Arrays)
+- `jsonrpsee` 0.24
+- `rhypedb-engine`/`-schema`/`-query`/`-embed` (git master) for `pimble-search`; `semantic` turns on the code paths, `onnx-download` or `onnx-dynamic` picks the ONNX link mode
+
 
 ## Overview
 

@@ -8,6 +8,53 @@ move, a click keeps the keyboard in the tree, outdent leaves the following sibli
 one refusal refuses a multi-move, and `Place` replaces `position` outright. Wave 1 started
 on 2026-10-19.
 
+## In brief: tree appearance, icons and colors (done 2026-09-15; moved from `CLAUDE.md` 2026-12-17)
+
+A node's custom icon and colour live in `metadata.custom` under
+`pimble_core::custom_keys::{ICON, COLOR}` (`NodeMetadata::icon/color/set_icon/set_color`):
+a Tabler icon name and a `#rrggbb`, replicated with the store like any metadata and
+written through `Pimble::edit` as an `applyEdit` of the keys it names (`BackendCommand::SetNodeAppearance`). The app's
+`appearance.rs` holds the picker's curated icon table and palette; `icon_by_name` resolves
+any Tabler icon (`ALL_ICONS`), and the picker's search box (`icons_matching`) offers all
+of them, rendered through the `IconGlyph` component so a reactive `for` can draw icons.
+A store row takes its root node's icon and colour (`register_opened_store` fetches the
+root; the store row's menu has "Appearance..." too). Rows snapshot icon and colour at
+render time, so the row's `TreeNodeData` label carries them (with the paste flag) and
+`NodeLoaded` bumps the tree when they change. `display_color` lifts a dark stored colour
+on the dark theme and caps a light one on the light theme, at render time and reactively
+on `AppStore::dark_mode`; the stored value is never altered. "Appearance..." opens the
+picker (every click applies at once; tags left it for the Properties panel, docs/PROPERTIES_CONTRACT.md). A background color
+(`custom_keys::BACKGROUND`, "Background" in the picker beside "Text", docs/IMPORT_CONTRACT.md "Background colors")
+tints the whole row behind its text, a band the label draws over the
+`position: relative` row. Tags are
+not shown in the tree. The Scrivener importer maps a binder item's label to colour plus a
+tag with the label's name, and its `IconFileName` to an icon where one matches. View >
+"Toggle Dark Mode" switches the theme at runtime (`rinch::update_theme`, the editor's
+`set_dark_mode`, `state.json` `dark_mode`); the app stylesheet uses only rinch's semantic
+colour variables, never the dark palette directly, so both schemes work.
+
+
+## In brief: the explorer tree as built (waves 1-3, 2026-10-19; merged 2026-10-22) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/TREE_CONTRACT.md` (decisions answered by Joe 2026-10-19; four waves:
+drops, keyboard, multi-select, undo). A move's place is a `pimble_core::Place` (`First`,
+`Last`, `After(sibling)`), never an index, everywhere a move is made (`moveNode`,
+`transplantNode`, `Tree`, the CLI's `--first`/`--after`, MCP `after`/`first`). rinch's
+`Tree` owns the drag (`draggable`, `judge_drop`, `ondropchange`, `ondrop`; rinch #1589,
+on `main`): before,
+inside or after a row, the depth at the end of a group from the pointer's indent column.
+`pimble-app/src/tree_drop.rs` `plan_drop` is the one judgement of a drop; the strip at the
+foot of the explorer (`AppStore::drop_hint`) says where it lands, or why not, before the
+release. Wave 2 (keyboard, rinch #1601): the Tree moves a cursor and
+offers keys to `handle_key` first; `pimble-app/src/tree_keys.rs` binds Pimble's (Enter,
+F2, Alt+Shift+arrows through `plan_drop`, new sibling/child, Delete, cut/paste); the
+document follows the cursor; creating takes a `Place` too. `start_rename` is the one way a
+rename starts. Wave 3 (multi-select, rinch #1598): Ctrl/Shift
+clicks and keys select several rows; drops, keyboard moves, Delete, cut/paste and the row
+menu act on the selection; several nodes of one store move with the `moveNodes` RPC (all
+judged first, one refusal refuses all).
+
+
 ## Where it stands (the review, 2026-10-19)
 
 - rinch's `Tree` (`rinch-components/src/tree.rs`) draws nested `li` rows, owns expanded and

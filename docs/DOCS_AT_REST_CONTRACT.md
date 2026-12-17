@@ -12,6 +12,27 @@ three stores that is about 307 MB of the desktop app's 448 MB at idle (the 2026-
 memory round). After Step 2 the server holds, per open store, the structure index (under
 1 MB for Personal) and a bounded working set of decoded documents.
 
+## In brief: documents at rest as built (Step 2 of docs/EFFICIENCY_STUDY.md, 2026-12-10) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/DOCS_AT_REST_CONTRACT.md`. A server holds every document's entry and only a
+bounded working set of decoded documents. A held document is **resident** (decoded) or
+**at rest** (its entry alone, the document in its file). Opening a store streams
+`nodes/` into entries and decodes nothing (`Tree::from_entries`). `LocalStore`'s cache
+(`local/cache.rs`) pins what is dirty and what presence says is open, and trims the rest
+least recently used against `pimble_store::DOC_BUDGET` (2 MiB of file bytes per server,
+across its stores). A write wakes what it needs: a `Tree` operation that would touch a
+document at rest refuses with `CrdtError::AtRest(ids)` before changing anything, and
+`LocalStore::resident` wakes those and runs it again. Reads that need fields or structure
+read entries; reads of content `peek` (decode, read, drop). Never read `tree.resident(id)`
+as "does the store hold it": that is `is_held`. Each computer keeps a private copy of every
+document it writes in `<data dir>/pimble/stores/<id>/docs/`, merged in when a document is
+read from its file, so a sync tool putting an older file over a newer one loses nothing;
+it is never the store's truth (Joe, 2026-12-10). A document whose file and copy both lack
+what its entry said is "regressed", and the server asks the store's link for it again.
+Tests run at a zero budget (`pimble-store` feature `test-budget`;
+`PIMBLE_TEST_DOC_BUDGET=unlimited` keeps everything).
+
+
 ## 1. The rules this keeps
 
 - **Nothing about storage changes.** A node's document is still `nodes/{id}.yrs`, written

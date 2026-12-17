@@ -7,6 +7,37 @@ document in the browser, which was not run (it needs a second account and a read
 share); Firefox was not run. Where the build differs from the text, the section says so in
 a line marked "As built".
 
+## In brief: the split view as built (2026-10-06; merged and shipped) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/SPLIT_VIEW_CONTRACT.md`. The area beside the explorer is a `Tiling`
+(`pimble-app/src/panes.rs`: a binary tree of at most four `PaneId` leaves, with pure
+`split`/`close`/`rects`/`dividers`/`drag_ratio` and serde). `pane_view/` renders four pane
+slots and three divider slots once and positions them in percent from the tiling; a slot
+not in the tiling is `display: none`. Splitting, closing and dragging change styles only.
+`AppStore` holds `tiling`, `focused_pane` and `panes: [PaneState; 4]` (`selected`,
+`show_editor`, `active_edit`, `pending_anchor`, `restore`); there is no single
+`active_edit`. `selected_id` is the tree's selected row and is the focused pane's
+`selected`: only `select_in_pane` and `focus_pane` write the pair. A pane takes the focus
+on a press in it and on a key in its editor. In the browser rinch-web's editor keeps its
+own presses, so there a release in a pane focuses it too, but only when no pane heard the
+press (`PRESS_HEARD`): a split button's press focuses the new pane, and its release is
+still over the old one. `open_node` opens in the focused pane,
+`open_node_in` in a named one ("Open in Split View", a link followed from a pane, which
+`AppStore::link_from` carries to `LinkOpen.pane`). There is ONE toolbar, above the panes, for
+the focused pane (`toolbar/mod.rs`: `TARGET` follows `focused_pane`; dimmed while that pane has
+no document or a read-only one; Joe, 2026-10-08). The keyboard follows the pane focus
+(`editor::give_keyboard_to`: the focused pane's editor when it holds a document, no editor
+when it holds none; rinch `EditorHandle::blur`).
+The layout is `state.json`'s `panes` (`localStorage` `pimble.panes` in the browser), saved
+on every change and at the end of a divider drag; at start the tiling comes back at once
+and each pane's document when its store opens and `resolveLink` says it is live
+(`events::restore_pane_documents`), with nothing said when it is gone. A divider's
+press is heard by an element covering its split's whole space with `pointer-events: none`
+(the line inside it takes the press), so the drag reads its ratio from the click context's
+element bounds on both backends: rinch-web feeds no `bounds_signal`. rinch gives a percent
+`Drag`'s `on_end` raw pixels, so the last `on_move` is the drag's answer.
+
+
 ## The decisions (Joe, 2026-10-06)
 
 1. **Free tiling, up to four panes.** Any pane can be split right or down; the dividers
@@ -82,7 +113,7 @@ and closing only change styles. Nothing ever moves an editor's DOM node to a new
 so an editor is never re-mounted by a layout change, keeps its caret and scroll position,
 and rinch's `Editor {}` component is mounted exactly four times in the app's life.
 
-## Editors and collaboration (CLAUDE.md "Collaboration shape", restated for panes)
+## Editors and collaboration (docs/COLLABORATION.md, restated for panes)
 
 - **One `EditorHandle` per pane slot**, created lazily, held in a thread-local table keyed
   by `PaneId`. `editor()` with no argument goes away: callers name a pane or ask for the

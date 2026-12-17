@@ -12,6 +12,63 @@ starts from an empty replica; the accounts service's `rpc_url` only resolves beh
 edge that routes `/rpc`, so the interop test runs a tiny proxy; `run_on_main_thread` from
 the main thread runs synchronously, so "defer past the menu close" uses a zero timer.
 
+## In brief: end-to-end encryption as built (phase 2a, code 2026-09-16, since deployed) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/CRYPTO_CONTRACT.md` (status header lists the decisions and the open
+store-name question). Pimble Cloud holds ciphertext only.
+
+- **`pimble-crypto`** (native and wasm): Argon2id (32 MiB, 3 passes) split by HKDF into
+  `auth_key` (sent as the password; the server hashes it again) and `kek`; X25519 and
+  Ed25519 account keys wrapped under the password KEK and a recovery-code KEK; signed
+  sealed-box `KeyEnvelope`s; the `PB` blob layout over XChaCha20-Poly1305 with
+  `"{store_id}/{doc_id}"` as associated data; `verify_envelope` for servers.
+- **Vault stores** (`Store.kind = vault`): no node documents, tree or index on the
+  server; per document an append-only log plus a snapshot under `<store>/vault/{doc}/`;
+  RPCs `vaultAppend/Fetch/Snapshot/ListDocs` (reader/editor), `VaultAppended`
+  notifications carry the blob; a snapshot deletes every log entry at or below its
+  number, so it may only be stamped with `VaultCursor::applied_through` (every entry up
+  to it applied locally, never "my latest append"), its request says so
+  (`covers_prefix`; one without it is acknowledged and ignored), and a snapshot not newer
+  than the held one changes nothing; every other store-scoped RPC answers `-32005`; `createStore`
+  takes `kind` and a chosen `store_id`. Limits: 4 MiB per blob, 64 MiB per log before
+  `-32006 snapshot_required`.
+- **Accounts service**: users carry kdf parameters, public keys and the wrapped key blobs;
+  `GET /kdf` (HMAC decoy for unknown emails), signup and login with `auth_key`,
+  `GET /me/keys`, `GET /users/lookup`, `POST /stores { name, kind, store_id? }`,
+  `GET`/`PUT /stores/{id}/keys` with ownership rules and signature checks. The account
+  pages live in the web app (`/app/signup`, `/app/login`, `/app/account`); the site's
+  pages redirect there.
+- **Desktop**: `AuthMethod::CloudSession` mints a JWT before every connect; `keys.json`
+  (0600) holds the unwrapped account and store keys; Service-only RPCs `cloudSignIn/
+  SignOut/Status/HostStore/ListHostedStores/AddHostedStore`; `VaultLink` (mode `vault` in
+  `sync.json`, per-document `last_seq`) pulls, decrypts and applies blobs, encrypts and
+  appends local updates, drops echoes by seq, snapshots every 200 appends; it keeps its
+  local-change subscription across disconnects and records in the store's `sync-state.json` (`vault` section, in `<data dir>/pimble/stores/<store id>/`; docs/ONE_CODEBASE_CONTRACT.md wave 0)
+  what the remote is known to hold (a state vector per document, advanced only by
+  updates that continue from it) plus the documents that changed while it was down, and
+  every reconnect pushes what the remote lacks (the hosted twin is ciphertext and cannot
+  answer with a state vector; before 2026-09-17 an edit made while the link was down was
+  never sent, and every later edit from that device sat pending on every other one);
+  `Store.sync_mode`/`GetStoreSyncResponse.sync_mode` tell the app it is encrypted. CLI
+  `cloud-*` commands. The desktop sign-in UI was built the same day
+  (docs/DESKTOP_ACCOUNT_CONTRACT.md).
+- **Web app**: the browser's own server (above, `web/`) holds the account's keys and runs
+  the same `VaultLink` as the desktop; the page's vault client of phase 2a (keys in the
+  page, its own decrypted `Tree`, a `Router` between it and the hosted server) was removed
+  in wave 5 of docs/ONE_CODEBASE_CONTRACT.md. The explorer's `+` creates an encrypted store
+  on that server and hosts it (`cloudHostStore`); menus are data in
+  `crates/pimble-app/src/menus.rs` and the browser mounts them through
+  `rinch_web::mount_into_with_menu_bar`.
+- **Verified by the PM** in a browser through trunk's proxies against the real stack:
+  signup with the recovery code, verification, unlock, an encrypted store, a node typed in
+  one tab, only `PB` ciphertext on the hosted disk (no typed words, title or store name in
+  the vault), a second tab decrypting and receiving edits live.
+- **Phase 2b, sharing**: a first cut (a share as a mirror store the owner's devices
+  projected) was built on `cloud/phase-2b` and rejected on 2026-09-17 because recipients
+  could not co-author the tree. That branch is a record and is never merged. What replaced
+  it is the next section.
+
+
 ## Goal
 
 A person signs up, signs in on the desktop, and hosts a store on Pimble Cloud. Every byte of
