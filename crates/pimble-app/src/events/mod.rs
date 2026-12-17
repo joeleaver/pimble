@@ -182,7 +182,7 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
                 // succeed (`pane_view::opening::retry`).
                 let sentence = crate::plain_words::plain_words(message);
                 if crate::pane_view::opening::failed(store, *store_id, *node_id, &sentence) {
-                    tracing::warn!("A pane's document could not be opened: {message}");
+                    tracing::warn!("A pane's document could not be opened: {}", crate::protocol::unquoted(&message));
                 } else {
                     connection::error(store, message);
                 }

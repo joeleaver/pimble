@@ -90,7 +90,7 @@ pub(super) fn disconnected(store: AppStore) {
 /// `Disconnected` that says how the connection is. It stands in the status
 /// bar until the next `Connected`.
 pub(super) fn connection_failed(store: AppStore, message: &str) {
-    tracing::error!("No connection to the server: {message}");
+    tracing::error!("No connection to the server: {}", crate::protocol::unquoted(message));
     crate::inbox::answers_lost();
     store.connection.set(ConnectionState::Error(message.to_string()));
     store.connection_status.set(format!("Error: {message}"));
