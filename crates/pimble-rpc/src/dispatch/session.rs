@@ -433,7 +433,7 @@ impl<S: PimbleApiServer + BlobApi> Connection<S> {
             return Vec::new();
         };
         let Some(live) = self.subscriptions.get(&key) else { return Vec::new() };
-        let payload = SubscriptionPayload { subscription: live.id.clone(), result: msg.into_raw() };
+        let payload = SubscriptionPayload { subscription: live.id.clone(), result: msg.as_raw() };
         let Some(text) = text_of(&SubscriptionResponse::new(live.notification.into(), payload)) else { return Vec::new() };
         match self.limits.max_message_bytes {
             // A notification over the limit cannot be sent, and one left out
