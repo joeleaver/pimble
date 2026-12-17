@@ -47,6 +47,13 @@ pub trait PimbleApi {
     #[method(name = "closeStore", with_extensions)]
     async fn close_store(&self, request: CloseStoreRequest) -> Result<EmptyResponse, ErrorObjectOwned>;
 
+    /// Write every edit of a store that is not on disk yet, now rather than
+    /// at the next debounced flush, and say which nodes could not be
+    /// (an import asks it last). What failed is tried again while the store
+    /// is open. Write.
+    #[method(name = "saveStore", with_extensions)]
+    async fn save_store(&self, request: SaveStoreRequest) -> Result<SaveStoreResponse, ErrorObjectOwned>;
+
     /// List all open stores. A user principal sees only the stores it has a
     /// grant on.
     #[method(name = "listStores", with_extensions)]
@@ -94,12 +101,12 @@ pub trait PimbleApi {
     /// Delete a node and its subtree (tombstones,
     /// docs/NODE_DOCUMENT_CONTRACT.md section 2). Write.
     #[method(name = "deleteNode", with_extensions)]
-    async fn delete_node(&self, request: DeleteNodeRequest) -> Result<EmptyResponse, ErrorObjectOwned>;
+    async fn delete_node(&self, request: DeleteNodeRequest) -> Result<TreeEditResponse, ErrorObjectOwned>;
 
     /// Bring a deleted node and what the same deletion took with it back,
     /// at the end of its parent's list. Write.
     #[method(name = "undeleteNode", with_extensions)]
-    async fn undelete_node(&self, request: UndeleteNodeRequest) -> Result<EmptyResponse, ErrorObjectOwned>;
+    async fn undelete_node(&self, request: UndeleteNodeRequest) -> Result<TreeEditResponse, ErrorObjectOwned>;
 
     /// Move a node to a new parent. Write. A move that would take the node
     /// out of a share is a transplant (docs/MOVE_CONTRACT.md): a tombstone

@@ -108,6 +108,7 @@ impl RpcHandler {
                 mcp.close();
             }
             handler.stop_folder_watches();
+            handler.stop_flush_retries();
             handler.stop_links().await;
             handler.relay().stop().await;
             if let Err(e) = handler.store_manager.write().await.flush_all().await {

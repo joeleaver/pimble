@@ -1,6 +1,7 @@
 //! `BlobStore`'s tests (the module documentation says what a blob is).
 
 use super::*;
+use pimble_host::disk::faulty::{Faulted, FaultyDisk};
 use pimble_host::disk::testfs as fs;
 use tempfile::TempDir;
 
@@ -203,4 +204,28 @@ async fn an_abandoned_upload_is_swept() {
     // A store with no blobs directory sweeps nothing.
     let (_dir, empty) = store();
     assert_eq!(empty.sweep_partial().await.unwrap(), 0);
+}
+
+/// A picture whose bytes could not be put on the disk, or in their place, is
+/// an error and leaves nothing behind that counts as held; the same picture
+/// is taken once the disk works (what every Windows install failed at until
+/// the sync opened its file to write).
+#[tokio::test]
+async fn a_picture_that_cannot_be_stored_is_an_error_and_can_be_sent_again() {
+    let (disk, faults) = FaultyDisk::over(Disk::memory());
+    let blobs = BlobStore::new_on(&disk, &Runtime::default(), StoreId::new(), Path::new("/store.pimble"));
+    for of in [Faulted::Sync, Faulted::Rename] {
+        faults.fail(of, "blobs", 1);
+        assert!(blobs.put("image/png", png(2000, 1)).await.is_err(), "{of:?}");
+        let id = blobs.put("image/png", png(2000, 1)).await.unwrap();
+        assert_eq!(blobs.get(id).await.unwrap().unwrap().bytes, png(2000, 1));
+
+        // In chunks, the last of which puts it in place.
+        let image = png(10_000, 2);
+        let total = image.len() as u64;
+        let first = blobs.upload_chunk(None, "image/png", total, 0, image[..5000].to_vec()).await.unwrap();
+        faults.fail(of, "blobs", 1);
+        assert!(blobs.upload_chunk(Some(first.id), "image/png", total, 5000, image[5000..].to_vec()).await.is_err(), "{of:?}");
+        assert!(!blobs.has(first.id).await, "{of:?}");
+    }
 }

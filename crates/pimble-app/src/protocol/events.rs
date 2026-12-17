@@ -70,7 +70,9 @@ pub enum BackendEvent {
 
     // Node events
     /// `request` is the `NodeInit::request` the node was made with.
-    NodeCreated { store_id: StoreId, parent_id: Option<NodeId>, node_id: NodeId, request: Option<u64> },
+    /// `unsaved` is the sentence that says no file holds it yet, when that is
+    /// so; the server keeps trying.
+    NodeCreated { store_id: StoreId, parent_id: Option<NodeId>, node_id: NodeId, request: Option<u64>, unsaved: Option<String> },
     /// An attachment was made (`CreateAttachment`); `request` is its init's.
     AttachmentCreated { store_id: StoreId, host_id: NodeId, node_id: NodeId, request: Option<u64> },
     /// A node's live attachments, oldest first, each with its content.
@@ -275,11 +277,14 @@ pub enum BackendEvent {
     HostedStoreCreated { name: String, store_id: Option<StoreId> },
 
     /// An `Import` finished: `node_id` is the top node it made under
-    /// `parent_id`, and `count` how many nodes it made in all.
-    Imported { store_id: StoreId, parent_id: Option<NodeId>, node_id: NodeId, title: String, count: usize },
-    /// An `Import` stopped, with a sentence that says why (and how much of it
-    /// was written before it did).
+    /// `parent_id`, `count` how many nodes it made in all, and `left_out`
+    /// what it could not write.
+    Imported { store_id: StoreId, parent_id: Option<NodeId>, node_id: NodeId, title: String, count: usize, left_out: crate::import::LeftOut },
+    /// An `Import` made nothing, with a sentence that says why.
     ImportFailed { message: String },
+    /// Answer to `SaveStore`: the nodes no file holds the latest edits of
+    /// yet, and why.
+    StoreSaved { store_id: StoreId, unsaved: Vec<NodeId>, reason: Option<String> },
 
     // AI agents (docs/AGENTS_CONTRACT.md).
     /// This device's agents, after any agent command but a create.

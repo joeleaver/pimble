@@ -10,9 +10,10 @@ use futures::channel::oneshot;
 use futures::stream::AbortHandle;
 use pimble_api::backend::{ChangeStream, SyncedDoc};
 use pimble_api::rpc::RpcBackend;
-use pimble_api::{ApiError, Backend, Change, Entries, Moved, NodeInit, Pimble};
+use pimble_api::{ApiError, Backend, Change, Entries, Made, Moved, NodeInit, Pimble, Unsaved};
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, Node, NodeId, Place, Store, StoreId};
+use pimble_host::Disk;
 use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem};
 use pimble_server::{PimbleServer, ServerConfig};
 
@@ -24,10 +25,13 @@ pub(crate) struct Stack {
 }
 
 pub(crate) async fn stack() -> Stack {
+    stack_on(Disk::default()).await
+}
+
+/// [`stack`], its stores on `disk`.
+pub(crate) async fn stack_on(disk: Disk) -> Stack {
     let dir = tempfile::tempdir().unwrap();
-    let mut server = PimbleServer::with_config(ServerConfig {
-        ..ServerConfig::in_dir(dir.path())
-    });
+    let mut server = PimbleServer::with_config(ServerConfig { disk, ..ServerConfig::in_dir(dir.path()) });
     server.start().await.expect("server starts");
     let url = format!("http://{}", server.addr());
     let service = PimbleClient::connect(&url).await.expect("service connects");
@@ -139,10 +143,10 @@ impl Backend for Counting {
         self.applies.fetch_add(1, Ordering::SeqCst);
         self.inner.apply(store, node, update, client_id).await
     }
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError> {
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError> {
         self.inner.create_node(store, parent, init, place).await
     }
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError> {
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError> {
         self.inner.create_attachment(store, host, init).await
     }
     async fn move_node(&self, store: StoreId, node: NodeId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
@@ -154,10 +158,10 @@ impl Backend for Counting {
     async fn transplant(&self, from: StoreId, node: NodeId, to: StoreId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
         self.inner.transplant(from, node, to, parent, place).await
     }
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         self.inner.delete(store, node).await
     }
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         self.inner.undelete(store, node).await
     }
     async fn resolve_link(&self, store: StoreId, node: NodeId) -> Result<LinkResolution, ApiError> {

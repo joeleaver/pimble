@@ -307,7 +307,7 @@ fn pick(store: AppStore, pane: PaneId, anchor: SelectionAnchor) {
                     add_picture(store, pane, bytes, alt_from_name(Some(&name), false), anchor);
                 }
                 Err(e) => {
-                    tracing::warn!("reading {name} failed: {e:?}");
+                    tracing::warn!("A picked picture could not be read: {e:?}");
                     crate::events::show_notice(store, format!("\"{name}\" could not be read."));
                 }
             }

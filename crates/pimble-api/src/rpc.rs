@@ -13,10 +13,15 @@ use base64::Engine as _;
 use futures::StreamExt;
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, MountRef, MountState, Node, NodeId, Place, Store, StoreId};
-use pimble_rpc::{EditOperation, MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
+use pimble_rpc::{CreateMountRequest, CreateNodeResponse, EditOperation, MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
 
-use crate::backend::{Backend, ChangeStream, Entries, MaybeSend, MaybeSync, Moved, NodeInit, PresenceStream, StoreChange, SyncedDoc};
+use crate::backend::{Backend, ChangeStream, Entries, Made, MaybeSend, MaybeSync, Moved, NodeInit, PresenceStream, StoreChange, SyncedDoc, Unsaved};
 use crate::ApiError;
+
+/// `createNode`'s and `createAttachment`'s answer, as the API has it.
+fn made(answer: CreateNodeResponse) -> Made {
+    Made { node: answer.node_id, unsaved: answer.unsaved }
+}
 
 /// How the RPC backend gets a live client.
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -143,44 +148,46 @@ impl Backend for RpcBackend {
         c.apply_edit(store, node, client_id, EditOperation::IncrementalChanges { changes }).await.map_err(|e| self.err_at(&c, e, store, node))
     }
 
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError> {
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError> {
         let c = self.client().await?;
         c.create_node_with(store, Some(parent), init.node_type, init.title, init.content, init.custom.into_iter().collect(), place)
             .await
+            .map(made)
             .map_err(|e| self.err(&c, e))
     }
 
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError> {
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError> {
         let c = self.client().await?;
         c.create_attachment(store, host, init.node_type, init.title, init.content, init.custom.into_iter().collect())
             .await
+            .map(made)
             .map_err(|e| self.err(&c, e))
     }
 
     async fn move_node(&self, store: StoreId, node: NodeId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
         let c = self.client().await?;
         let r = c.move_node(store, node, parent, place).await.map_err(|e| self.err(&c, e))?;
-        Ok(Moved { node: r.node_id, left_shares: r.left_shares })
+        Ok(Moved { node: r.node_id, left_shares: r.left_shares, unsaved: r.unsaved })
     }
 
     async fn move_nodes(&self, store: StoreId, nodes: Vec<NodeId>, parent: NodeId, place: Place) -> Result<Vec<Moved>, ApiError> {
         let c = self.client().await?;
         let r = c.move_nodes(store, nodes, parent, place).await.map_err(|e| self.err(&c, e))?;
-        Ok(r.moved.into_iter().map(|m| Moved { node: m.node_id, left_shares: m.left_shares }).collect())
+        Ok(r.moved.into_iter().map(|m| Moved { node: m.node_id, left_shares: m.left_shares, unsaved: m.unsaved }).collect())
     }
 
     async fn transplant(&self, from: StoreId, node: NodeId, to: StoreId, parent: NodeId, place: Place) -> Result<Moved, ApiError> {
         let c = self.client().await?;
         let r = c.transplant_node(from, node, to, parent, place).await.map_err(|e| self.err(&c, e))?;
-        Ok(Moved { node: r.node_id, left_shares: r.left_shares })
+        Ok(Moved { node: r.node_id, left_shares: r.left_shares, unsaved: r.unsaved })
     }
 
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         let c = self.client().await?;
         c.delete_node(store, node).await.map_err(|e| self.err(&c, e))
     }
 
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         let c = self.client().await?;
         c.undelete_node(store, node).await.map_err(|e| self.err(&c, e))
     }
@@ -291,9 +298,11 @@ impl Backend for RpcBackend {
         c.who_can_open(store, node).await.map_err(|e| self.err_at(&c, e, store, node))
     }
 
-    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(NodeId, MountRef), ApiError> {
+    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(Made, MountRef), ApiError> {
         let c = self.client().await?;
-        c.create_mount(store, parent, source_store, source_node, title).await.map_err(|e| self.err(&c, e))
+        let request = CreateMountRequest { store_id: store, parent_id: parent, source_store_id: source_store, source_node_id: source_node, title };
+        let m = c.make_mount(request).await.map_err(|e| self.err(&c, e))?;
+        Ok((Made { node: m.node_id, unsaved: m.unsaved }, m.mount_ref))
     }
 
     async fn mount_state(&self, store: StoreId, node: NodeId) -> Result<(MountState, MountRef), ApiError> {

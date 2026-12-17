@@ -17,7 +17,7 @@
 //! Engine and platform agnostic: the desktop runs [`execute`] on its backend
 //! thread, and the browser's host (wave 3) will run it in the page.
 
-use pimble_api::backend::ChangeStream;
+use pimble_api::backend::{ChangeStream, Unsaved};
 use pimble_api::{ApiError, Backend};
 use pimble_core::StoreId;
 use pimble_plugin_abi::api::{plugin_client_id, ApiCall, ApiReply, Bytes, Capabilities, Reach, Synced};
@@ -144,17 +144,31 @@ pub fn asking_sentence(plugin: &str, asks: &Permissions, store_name: &str) -> St
 /// is narrowed to the approved stores, children read through a mount into a
 /// store not approved are refused, a match's hits are cut to the approved
 /// stores). A subscription is [`subscribe`]'s.
-pub async fn execute(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Approval, call: ApiCall) -> ApiReply {
+///
+/// Beside the reply, the sentence for a change that was made and is on no file
+/// yet. The plugin is not told (its reply is that the change was made, which
+/// is so): telling the person is the host's, whatever viewer they are in.
+pub async fn execute(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Approval, call: ApiCall) -> (ApiReply, Unsaved) {
     if let Err(e) = approval.check(plugin, &call) {
-        return ApiReply::error(e);
+        return (ApiReply::error(e), None);
     }
-    match run(backend, plugin_id, plugin, approval, call).await {
+    let mut unsaved = None;
+    let reply = match run(backend, plugin_id, plugin, approval, call, &mut unsaved).await {
         Ok(reply) => reply,
         Err(e) => ApiReply::error(e),
-    }
+    };
+    (reply, unsaved)
 }
 
-async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Approval, call: ApiCall) -> Result<ApiReply, ApiError> {
+/// Make the call. `unsaved` takes what a change to the tree says of its files.
+async fn run(
+    backend: &dyn Backend,
+    plugin_id: &str,
+    plugin: &str,
+    approval: &Approval,
+    call: ApiCall,
+    unsaved: &mut Unsaved,
+) -> Result<ApiReply, ApiError> {
     use ApiCall as C;
     Ok(match call {
         C::ListStores => {
@@ -195,20 +209,37 @@ async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Ap
             backend.apply(store, node, update.0, &plugin_client_id(plugin_id)).await?;
             ApiReply::Done
         }
-        C::CreateNode { store, parent, init, place } => ApiReply::Id { node: backend.create_node(store, parent, init.into(), place).await? },
-        C::CreateAttachment { store, host, init } => ApiReply::Id { node: backend.create_attachment(store, host, init.into()).await? },
-        C::MoveNode { store, node, parent, place } => ApiReply::Moved { moved: backend.move_node(store, node, parent, place).await?.into() },
+        C::CreateNode { store, parent, init, place } => {
+            let made = backend.create_node(store, parent, init.into(), place).await?;
+            *unsaved = made.unsaved;
+            ApiReply::Id { node: made.node }
+        }
+        C::CreateAttachment { store, host, init } => {
+            let made = backend.create_attachment(store, host, init.into()).await?;
+            *unsaved = made.unsaved;
+            ApiReply::Id { node: made.node }
+        }
+        C::MoveNode { store, node, parent, place } => {
+            let mut moved = backend.move_node(store, node, parent, place).await?;
+            *unsaved = moved.unsaved.take();
+            ApiReply::Moved { moved: moved.into() }
+        }
         C::MoveNodes { store, nodes, parent, place } => {
             let moved = backend.move_nodes(store, nodes, parent, place).await?;
+            *unsaved = moved.iter().find_map(|m| m.unsaved.clone());
             ApiReply::MovedMany { moved: moved.into_iter().map(Into::into).collect() }
         }
-        C::Transplant { from, node, to, parent, place } => ApiReply::Moved { moved: backend.transplant(from, node, to, parent, place).await?.into() },
+        C::Transplant { from, node, to, parent, place } => {
+            let mut moved = backend.transplant(from, node, to, parent, place).await?;
+            *unsaved = moved.unsaved.take();
+            ApiReply::Moved { moved: moved.into() }
+        }
         C::Delete { store, node } => {
-            backend.delete(store, node).await?;
+            *unsaved = backend.delete(store, node).await?;
             ApiReply::Done
         }
         C::Undelete { store, node } => {
-            backend.undelete(store, node).await?;
+            *unsaved = backend.undelete(store, node).await?;
             ApiReply::Done
         }
         C::ResolveLink { store, node } => ApiReply::Link { resolution: backend.resolve_link(store, node).await? },
@@ -238,8 +269,9 @@ async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Ap
         }
         C::People { store } => ApiReply::People { people: backend.people(store).await? },
         C::CreateMount { store, parent, source_store, source_node, title } => {
-            let (node, mount) = backend.create_mount(store, parent, source_store, source_node, title).await?;
-            ApiReply::Mounted { node, mount }
+            let (made, mount) = backend.create_mount(store, parent, source_store, source_node, title).await?;
+            *unsaved = made.unsaved;
+            ApiReply::Mounted { node: made.node, mount }
         }
         C::MountState { store, node } => {
             let (state, mount) = backend.mount_state(store, node).await?;

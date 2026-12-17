@@ -59,7 +59,7 @@ fn pump(r: &Running, f: &Fixture, done: impl Fn(&Running) -> bool) -> Duration {
                     });
                 }
                 call => {
-                    let reply = f.rt.block_on(execute(f.app.backend(), &r.plugin.0, &r.plugin.1, &approval, call));
+                    let (reply, _) = f.rt.block_on(execute(f.app.backend(), &r.plugin.0, &r.plugin.1, &approval, call));
                     let started = Instant::now();
                     r.instance.resolve(id, reply);
                     inside += started.elapsed();

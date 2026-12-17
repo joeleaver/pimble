@@ -17,7 +17,7 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::Pimble;
+use super::{told, Pimble};
 
 /// A message's time: RFC 3339 UTC with milliseconds, the one shape every
 /// writer uses (messages sort by it as a string, as the app writes it).
@@ -296,7 +296,7 @@ impl Pimble {
         let init = recipes::discussion(&topic, anchor.as_ref(), Some(first))?;
         match (host, &p.parent) {
             (Some(host), None) => {
-                let addr = self.api.create_attached(host, init).await?;
+                let (addr, unsaved) = self.api.create_attached(host, init).await?;
                 let mut answer = format!("Started the discussion {} on {}", addr.link(), self.describe(host).await);
                 if p.inline {
                     let url = pimble_core::PimbleUrl::node(addr.store, addr.node);
@@ -318,12 +318,12 @@ impl Pimble {
                     }
                 }
                 answer.push('.');
-                Ok(answer)
+                Ok(told(answer, unsaved))
             }
             (None, Some(parent)) => {
                 let parent = self.resolve(parent).await?;
-                let addr = self.api.create(parent, pimble_core::Place::Last, init).await?;
-                Ok(format!("Created the discussion {}.", self.describe(addr).await))
+                let (addr, unsaved) = self.api.create_telling(parent, pimble_core::Place::Last, init).await?;
+                Ok(told(format!("Created the discussion {}.", self.describe(addr).await), unsaved))
             }
             _ => Err("Give `on` (the node it is about) or `parent` (where a discussion node of its own goes), not both.".into()),
         }

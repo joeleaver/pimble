@@ -163,7 +163,8 @@ impl RpcHandler {
             return;
         };
 
-        if let Err(e) = self.store_manager.write().await.flush(store_id).await {
+        let flushed = self.flush_now(&mut *self.store_manager.write().await, store_id).await;
+        if let Err(e) = flushed {
             warn!("Failed to flush store {} after tree repair: {}", store_id, e);
         }
         info!("Repaired tree for store {}: {} document(s) touched", store_id, repair.touched.len());
