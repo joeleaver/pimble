@@ -82,8 +82,8 @@ async fn forward(messages: &mut tokio::sync::mpsc::Receiver<SubscriptionMessage>
         tokio::select! {
             msg = messages.recv() => {
                 let Some(msg) = msg else { break };
-                // A `Box<RawValue>` serializes as the text it holds.
-                let Ok(msg) = jsonrpsee::SubscriptionMessage::from_json(&msg.into_raw()) else { break };
+                // A `RawValue` serializes as the text it holds.
+                let Ok(msg) = jsonrpsee::SubscriptionMessage::from_json(&msg.as_raw()) else { break };
                 if sink.send(msg).await.is_err() {
                     break;
                 }
