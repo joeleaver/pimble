@@ -70,8 +70,7 @@ fn what_is_typed_during_a_burst_of_reads_reaches_the_server() {
 }
 
 /// Someone else types while this window is busy drawing and a sync announces
-/// thousands of changes: the note shows all they typed, in order, and the
-/// window has nothing to ask for again.
+/// thousands of changes: the note shows all they typed, in order.
 #[test]
 fn what_others_type_during_a_burst_of_changes_reaches_the_window() {
     let (store, side) = window();

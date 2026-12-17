@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(asked(&commands, url), 0, "held, so never fetched again");
     }
 
-    /// A `GetBlob` that could not be sent (the command queue was full) is
+    /// A `GetBlob` that could not be sent (the command queue was long) is
     /// not waited on: the next look sends it. One that was sent is waited
     /// on until it has been on its way too long to still come.
     #[test]
@@ -434,8 +434,8 @@ mod tests {
     }
 
     /// Nobody has to look again for a picture to come: an ask whose
-    /// `GetBlob` could not be sent, or whose answer was lost on a full event
-    /// queue, is sent again by the retry pass, and the timer runs while any
+    /// `GetBlob` could not be sent, or whose answer was dropped behind a long
+    /// event queue, is sent again by the retry pass, and the timer runs while any
     /// ask is outstanding. The answer then reaches every waiter (canvases
     /// and boards hear `BlobLoaded`).
     #[test]

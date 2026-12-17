@@ -43,11 +43,13 @@ impl BackendCommand {
 }
 
 impl BackendEvent {
-    /// Whether this arrives again by itself: where someone else is (their next
+    /// Whether this arrives again by itself: where another window is (its next
     /// heartbeat), and a picture's bytes (asked for again when no answer came).
+    /// An agent has no heartbeat, only a frame per call that holds for less
+    /// than a window's, so that one is kept.
     fn comes_again(&self) -> bool {
         match self {
-            BackendEvent::PresenceFrame { frame } => !frame.left,
+            BackendEvent::PresenceFrame { frame } => !frame.left && frame.ttl_ms >= pimble_rpc::PRESENCE_TTL_MS,
             BackendEvent::BlobLoaded { .. } => true,
             _ => false,
         }
@@ -127,7 +129,7 @@ mod tests {
         BackendCommand::PublishPresence { store_id: StoreId::new(), node_id: NodeId::new(), session: "0".into(), focused: true, left, text: None, board: None }
     }
 
-    fn frame(left: bool) -> BackendEvent {
+    fn frame(left: bool, ttl_ms: u64) -> BackendEvent {
         let frame = pimble_rpc::PresenceFrame {
             store_id: StoreId::new(),
             doc_id: NodeId::new(),
@@ -137,7 +139,7 @@ mod tests {
             left,
             body: String::new(),
             sealed: false,
-            ttl_ms: pimble_rpc::PRESENCE_TTL_MS,
+            ttl_ms,
         };
         BackendEvent::PresenceFrame { frame }
     }
@@ -165,16 +167,19 @@ mod tests {
         assert!(ui.send(presence(false)), "the backlog is gone");
 
         let blob = || BackendEvent::BlobLoaded { url: url(), result: Err("not here".into()) };
-        assert!(backend.events.send(frame(false)));
+        use pimble_api::presence::AGENT_TTL_MS;
+        use pimble_rpc::PRESENCE_TTL_MS;
+        assert!(backend.events.send(frame(false, PRESENCE_TTL_MS)));
         assert!(backend.events.send(blob()));
         while ui.event_rx.len() < LONG_EVENTS {
             assert!(backend.events.send(BackendEvent::Disconnected));
         }
-        assert!(!backend.events.send(frame(false)));
+        assert!(!backend.events.send(frame(false, PRESENCE_TTL_MS)));
         assert!(!backend.events.send(blob()));
-        assert!(backend.events.send(frame(true)));
+        assert!(backend.events.send(frame(true, PRESENCE_TTL_MS)));
+        assert!(backend.events.send(frame(false, AGENT_TTL_MS)), "an agent says where it is once");
         assert!(backend.events.send(BackendEvent::Disconnected));
-        assert_eq!(ui.event_rx.len(), LONG_EVENTS + 2);
+        assert_eq!(ui.event_rx.len(), LONG_EVENTS + 3);
     }
 
     /// With the other end gone nothing is sent, and nothing panics or waits.
