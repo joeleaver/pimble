@@ -15,9 +15,11 @@ receives a document's updates in the app (moved from `CLAUDE.md` 2026-12-17). Ev
   `collab_receive` of every pane holding that node (and the board, sheet, discussion and
   in-text views holding it). `crates/pimble-app/src/doc_session.rs` is the one plumbing
   for every view of a document: send, ask (reconcile), the answer, remote updates, and
-  reconciling after a reconnect or a `Resynced` store. The same delta also goes to every
-  other pane of the window holding the node (the server does not relay back to the
-  sender), a turn later (`editor::hand_across`: handed over from inside the edit, rinch's
+  reconciling after a reconnect or a `Resynced` store. The queues under it
+  (`protocol/channels.rs`, one pair for both targets) are unbounded; what may be dropped
+  behind a long one (presence, a picture's bytes) is named there and nowhere else. The same
+  delta also goes to every other pane of the window holding the node (the server does not
+  relay back to the sender), a turn later (`editor::hand_across`: handed over from inside the edit, rinch's
   editor handle panicked on a `RefCell` in the browser); a pane never receives its own
   delta.
 - There is no subscription per node (removed 2026-11-02, docs/API_CONTRACT.md wave 5):

@@ -437,7 +437,7 @@ mod tests {
         let store = AppStore::new();
         let (cmd_tx, commands) = bounded::<BackendCommand>(8);
         let (_event_tx, event_rx) = bounded(8);
-        store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+        store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
 
         let url = pimble_core::PimbleUrl::node(pimble_core::StoreId::new(), pimble_core::NodeId::new());
         assert_eq!(follow_href(store, &url.to_string()), Followed::Resolving);

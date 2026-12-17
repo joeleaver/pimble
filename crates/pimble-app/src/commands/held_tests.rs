@@ -24,7 +24,8 @@ async fn an_attachment_on_no_file_yet_is_put_in_once_and_said_to_be_unsaved() {
     let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
     let host_id = c.create_node(store_id, Some(root), "document", "Note").await.unwrap();
 
-    let (event_tx, events) = crossbeam_channel::unbounded();
+    let (window, crate::protocol::BackendSide { events: event_tx, .. }) = crate::protocol::channels();
+    let events = window.event_rx;
     let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(&url).await.unwrap()), "test"));
     let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };
@@ -72,7 +73,8 @@ async fn a_plugins_change_on_no_file_yet_is_said_to_be_unsaved() {
     let one = c.create_node(store, Some(root), "document", "One").await.unwrap();
     let two = c.create_node(store, Some(root), "document", "Two").await.unwrap();
 
-    let (event_tx, events) = crossbeam_channel::unbounded();
+    let (window, crate::protocol::BackendSide { events: event_tx, .. }) = crate::protocol::channels();
+    let events = window.event_rx;
     let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(&url).await.unwrap()), "test"));
     let calls = crate::plugin_calls::PluginCalls::default();

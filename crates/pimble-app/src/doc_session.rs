@@ -116,3 +116,6 @@ fn rejoin(store: AppStore, only: Option<StoreId>) {
     crate::sheets::reads::reconnected(store, only);
     crate::sheets::embeds_reconnected(store, only);
 }
+
+#[cfg(all(test, feature = "native"))]
+mod tests;

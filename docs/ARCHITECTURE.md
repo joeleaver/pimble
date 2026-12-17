@@ -755,6 +755,8 @@ The app uses Rinch reactive signals for UI state and a background thread with `c
 // UI ←→ Backend communication
 pub enum BackendCommand { ... }  // UI sends to backend
 pub enum BackendEvent { ... }    // Backend sends to UI
+// Both queues are unbounded and neither end waits: an edit, a remote update or an
+// answer is never dropped (protocol/channels.rs, which names the two kinds that may be).
 
 // App state uses Rinch signals
 pub struct AppState {
