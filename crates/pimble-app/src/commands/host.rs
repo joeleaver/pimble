@@ -39,18 +39,30 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             }
         }
 
-        BackendCommand::CloseStore { store_id } => {
+        BackendCommand::CloseStore { store_id, force } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(BackendEvent::Error { message: "Not connected".into() });
+                return Some(BackendEvent::StoreNotClosed { store_id, unsaved: None, message: "Not connected".into() });
             };
-            match c.close_store(store_id).await {
+            let closed = if force { c.close_store_anyway(store_id).await } else { c.close_store(store_id).await };
+            match closed {
                 Ok(()) => {
                     ctx.api.forget(store_id);
                     Some(BackendEvent::StoreClosed { store_id })
                 }
-                Err(e) => Some(BackendEvent::Error { message: e.to_string() }),
+                Err(e) => {
+                    let message = e.to_string();
+                    let unsaved = match e {
+                        pimble_client::ClientError::UnsavedChanges { stores, .. } => stores.into_iter().find(|s| s.store_id == store_id),
+                        _ => None,
+                    };
+                    Some(BackendEvent::StoreNotClosed { store_id, unsaved, message })
+                }
             }
         }
+
+        // The desktop's loop answers this itself, on the server it owns
+        // (`crate::backend`); a browser tab never asks.
+        BackendCommand::SaveAll { .. } => None,
 
         BackendCommand::SaveStore { store_id } => {
             let Some(c) = ctx.host.as_ref() else {

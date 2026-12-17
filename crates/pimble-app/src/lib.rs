@@ -85,6 +85,7 @@ pub mod toolbar_fit;
 #[cfg(feature = "native")]
 pub mod update;
 pub mod update_required;
+pub mod unsaved;
 /// The desktop window's life: opening, bringing to the front, closing into
 /// the tray or out of the app.
 #[cfg(feature = "native")]
@@ -102,6 +103,8 @@ mod shown_notices;
 /// The tray icon and closing the window into it.
 #[cfg(feature = "native")]
 pub mod tray;
+#[cfg(feature = "native")]
+mod leaving;
 /// The Ed25519 key releases are signed with, the raw 32 bytes in base64
 /// (`tools/update-key.sh` writes it): desktop updates and the plugin library's
 /// plugins verify against it. Anything that is not such a key refuses both.

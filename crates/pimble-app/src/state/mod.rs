@@ -473,6 +473,9 @@ pub struct AppStoreData {
     /// state: the connection is fine, the command was simply not allowed
     /// (docs/NODE_DOCUMENT_CONTRACT.md section 5, "Roles").
     pub notice: Signal<String>,
+    /// Closing a store, or the app, while changes are on no disk: the dialog
+    /// that asks (`crate::unsaved`).
+    pub unsaved: Signal<crate::unsaved::Unsaved>,
     /// A verified update staged beside a managed install, waiting for "Restart
     /// to update" (docs/UPDATE_CONTRACT.md); `None` everywhere else.
     pub update_ready: Signal<Option<String>>,

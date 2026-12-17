@@ -38,7 +38,13 @@ pub enum BackendCommand {
     // Store operations
     CreateStore { path: String, name: String },
     OpenStore { path: String },
-    CloseStore { store_id: StoreId },
+    /// Close a store: `StoreClosed`, or `StoreNotClosed` when its changes
+    /// could not be written to disk. `force` closes it without them.
+    CloseStore { store_id: StoreId, force: bool },
+    /// The app is being left: write every store this process's own server
+    /// holds. Answers `AllSaved` with the same `ask`; only a backend that
+    /// owns a server answers.
+    SaveAll { ask: u64 },
     /// Write what is not on disk yet, now. Answers `StoreSaved`.
     SaveStore { store_id: StoreId },
     /// List every store the server currently has open. Used to discover a

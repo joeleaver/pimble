@@ -141,15 +141,18 @@ pub fn describe_connect_error(url: &Url, err: &ClientError) -> String {
 fn rpc_error(e: jsonrpsee::core::client::Error) -> ClientError {
     match e {
         jsonrpsee::core::client::Error::Call(obj) => {
-            // A format refusal keeps the store it names (its data), so an
-            // app can say so where that store is shown.
-            let named = (obj.code() == pimble_rpc::UPDATE_REQUIRED_CODE)
-                .then(|| obj.data().and_then(|data| serde_json::from_str::<pimble_rpc::UpdateRequiredData>(data.get()).ok()))
-                .flatten();
-            match named {
-                Some(data) => ClientError::UpdateRequired { data, message: obj.message().to_string() },
-                None => ClientError::Server { code: obj.code(), message: obj.message().to_string() },
+            // A refusal that names stores keeps them (its data), so an app
+            // can say so where those stores are shown.
+            let (code, message) = (obj.code(), obj.message().to_string());
+            let data = obj.data().map(|data| data.get()).unwrap_or_default();
+            match code {
+                pimble_rpc::UPDATE_REQUIRED_CODE => serde_json::from_str(data).ok().map(|data| ClientError::UpdateRequired { data, message: message.clone() }),
+                pimble_rpc::UNSAVED_CHANGES_CODE => serde_json::from_str::<pimble_rpc::UnsavedChangesData>(data)
+                    .ok()
+                    .map(|data| ClientError::UnsavedChanges { stores: data.stores, message: message.clone() }),
+                _ => None,
             }
+            .unwrap_or(ClientError::Server { code, message })
         }
         other => ClientError::Rpc(other.to_string()),
     }

@@ -10,6 +10,11 @@ pub enum ServerError {
     #[error("Store error: {0}")]
     Store(#[from] pimble_store::StoreError),
 
+    /// The server stopped, but these stores had changes that could not be
+    /// written to disk, and they are lost.
+    #[error("{}", .0.iter().map(pimble_core::UnsavedStore::sentence).collect::<Vec<_>>().join(" "))]
+    Unsaved(Vec<pimble_core::UnsavedStore>),
+
     #[error("RPC error: {0}")]
     Rpc(#[from] pimble_rpc::RpcError),
 

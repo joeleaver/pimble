@@ -65,6 +65,12 @@ pub enum BackendEvent {
     /// the store's subscription is never missed (docs/STARTUP_CONTRACT.md).
     IndexStateChanged { store_id: StoreId, state: pimble_core::IndexState },
     StoreClosed { store_id: StoreId },
+    /// A `CloseStore` that closed nothing. `unsaved` when the store has
+    /// changes that could not be written to disk (`crate::unsaved`); any
+    /// other trouble is `message` alone.
+    StoreNotClosed { store_id: StoreId, unsaved: Option<pimble_core::UnsavedStore>, message: String },
+    /// Answer to `SaveAll`: the stores with changes on no disk.
+    AllSaved { ask: u64, unsaved: Vec<pimble_core::UnsavedStore> },
     /// Answer to `ListStores`: every store the server currently has open.
     StoresListed { stores: Vec<Store> },
 

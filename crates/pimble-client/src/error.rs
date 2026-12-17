@@ -20,6 +20,12 @@ pub enum ClientError {
     #[error("{message}")]
     UpdateRequired { data: pimble_rpc::UpdateRequiredData, message: String },
 
+    /// The server did not close a store, or hand over, because changes could
+    /// not be written to disk (`-32013 unsaved_changes`), with the stores
+    /// holding them: whoever asked says so and asks again, or closes anyway.
+    #[error("{message}")]
+    UnsavedChanges { stores: Vec<pimble_core::UnsavedStore>, message: String },
+
     /// A transport failure during a call, or an answer this client could
     /// not read.
     #[error("{0}")]
@@ -41,6 +47,7 @@ impl ClientError {
         match self {
             ClientError::Server { code, .. } => Some(*code),
             ClientError::UpdateRequired { .. } => Some(pimble_rpc::UPDATE_REQUIRED_CODE),
+            ClientError::UnsavedChanges { .. } => Some(pimble_rpc::UNSAVED_CHANGES_CODE),
             _ => None,
         }
     }

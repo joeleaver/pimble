@@ -21,7 +21,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use pimble_api::rpc::{Connector, RpcBackend};
 use pimble_api::{ApiError, Pimble};
 use pimble_client::PimbleClient;
-use pimble_server::local::{ensure_connected, reconnect, server_addr, shut_down};
+use pimble_server::local::{ensure_connected, reconnect, save_owned, server_addr, shut_down};
 use pimble_server::PimbleServer;
 use tokio::runtime::Runtime;
 
@@ -211,6 +211,12 @@ impl Local {
         });
     }
 
+    /// Write every store the server this process owns holds, and say which
+    /// could not be. A server another process owns lives on and keeps trying.
+    async fn save_all(&self) -> Vec<pimble_core::UnsavedStore> {
+        save_owned(&self.inner.lock().await.owned).await
+    }
+
     /// The app is quitting: stop the server this process owns, writing every
     /// document it holds.
     async fn shut_down(&self) {
@@ -280,6 +286,15 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<Backend
             Some(cmd) => cmd,
             None => continue,
         };
+        // The app is being left (`crate::leaving`): asked of the server this
+        // process owns, in its turn, so every edit sent before it is in, and
+        // without the connection, which may be the trouble.
+        if let BackendCommand::SaveAll { ask } = cmd {
+            let unsaved = local.save_all().await;
+            let _ = event_tx.try_send(BackendEvent::AllSaved { ask, unsaved });
+            signal_ui();
+            continue;
+        }
         // What only the server's operator does goes over the connection
         // itself; asking for it here connects again first if it closed.
         let host = local.client().await.ok();

@@ -493,17 +493,16 @@ fn deliver() {
     }
 }
 
-/// "Restart to update": move the staged binaries into place, start the new
-/// one, and close this window.
+/// "Restart to update": once the stores are saved, the staged binaries are
+/// moved into place, the new one is started and this one exits
+/// (`crate::leaving`).
 pub fn restart_to_update(store: AppStore) {
-    match apply(&std::env::args().skip(1).collect::<Vec<_>>()) {
-        Ok(()) => close_current_window(),
-        Err(e) => {
-            tracing::warn!("restart to update: {e}");
-            store.update_ready.set(None);
-            store.notice.set(format!("The update could not be installed: {e}"));
-        }
-    }
+    crate::leaving::ask_to_leave(store, crate::unsaved::Leave::Update);
+}
+
+/// The part of "Restart to update" that cannot be taken back.
+pub(crate) fn install_and_start() -> Result<(), String> {
+    apply(&std::env::args().skip(1).collect::<Vec<_>>())
 }
 
 fn apply(args: &[String]) -> Result<(), String> {

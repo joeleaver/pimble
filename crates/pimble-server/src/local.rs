@@ -370,9 +370,7 @@ fn start_server_log() {
 /// Try to reconnect after a connection loss, optionally starting a new server.
 pub async fn reconnect(owned_server: &mut Option<PimbleServer>) -> Result<PimbleClient, ConnectError> {
     // If we owned the server previously, stop it first (it may be dead anyway)
-    if let Some(mut server) = owned_server.take() {
-        let _ = server.stop().await;
-    }
+    shut_down(owned_server).await;
 
     let join_only = HANDED_OVER.swap(false, Ordering::SeqCst);
     let (client, new_server) = connect_or_start(join_only).await?;
@@ -380,13 +378,24 @@ pub async fn reconnect(owned_server: &mut Option<PimbleServer>) -> Result<Pimble
     Ok(client)
 }
 
-/// Stop a server this process owns, and write every document it holds.
+/// Stop a server this process owns, and write every document it holds. What
+/// could not be written goes with the process, so the log says which stores:
+/// whoever can ask a person asks first (`save_owned`).
 pub async fn shut_down(owned_server: &mut Option<PimbleServer>) {
     if let Some(mut server) = owned_server.take() {
-        let store_manager = server.store_manager();
-        let _ = server.stop().await;
-        let mut manager = store_manager.write().await;
-        let _ = manager.flush_all().await;
+        if let Err(e) = server.stop().await {
+            tracing::error!("Stopping this computer's Pimble server: {e}");
+        }
+    }
+}
+
+/// Write every store the server this process owns holds, and say which still
+/// have changes on no disk. Nothing when the server is another process's:
+/// it goes on holding them after this one ends.
+pub async fn save_owned(owned_server: &Option<PimbleServer>) -> Vec<pimble_core::UnsavedStore> {
+    match owned_server {
+        Some(server) => server.store_manager().write().await.flush_all().await,
+        None => Vec::new(),
     }
 }
 

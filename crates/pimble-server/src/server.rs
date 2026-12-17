@@ -348,7 +348,9 @@ impl PimbleServer {
         true
     }
 
-    /// Stop the server
+    /// Stop the server: its links end, every store is written, and its port
+    /// is free. [`ServerError::Unsaved`](crate::ServerError::Unsaved) when a
+    /// store could not be written; the server has stopped all the same.
     pub async fn stop(&mut self) -> Result<()> {
         // No agent's MCP session outlives the server it reached.
         #[cfg(not(target_arch = "wasm32"))]
@@ -374,10 +376,7 @@ impl PimbleServer {
         // Flush any pending tree/content changes before the handle stops, so
         // an app shutdown never depends on the caller remembering to flush
         // (debounced content flushes in particular may still be pending).
-        {
-            let mut manager = self.store_manager.write().await;
-            manager.flush_all().await?;
-        }
+        let unsaved = self.store_manager.write().await.flush_all().await;
 
         // Stopped means the port is free: jsonrpsee's `stop` only asks, and
         // its listener stays bound until every connection has drained, so a
@@ -393,7 +392,11 @@ impl PimbleServer {
             }
             info!("Pimble server stopped");
         }
-        Ok(())
+        if unsaved.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::ServerError::Unsaved(unsaved))
+        }
     }
 
     /// Wait for the server to finish
@@ -522,12 +525,5 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
     wait_for_shutdown_signal().await;
 
     info!("Shutting down...");
-    server.stop().await?;
-
-    // Flush all stores
-    let manager = server.store_manager();
-    let mut manager = manager.write().await;
-    manager.flush_all().await.map_err(crate::ServerError::Store)?;
-
-    Ok(())
+    server.stop().await
 }

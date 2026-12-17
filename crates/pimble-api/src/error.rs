@@ -189,6 +189,7 @@ impl From<ClientError> for ApiError {
             ClientError::Server { code: -32010, message } => ApiError::NotAvailable { sentence: message },
             ClientError::UpdateRequired { data, .. } => ApiError::UpdateRequired { store: Some(data.store_id) },
             ClientError::Server { code: pimble_rpc::UPDATE_REQUIRED_CODE, .. } => ApiError::UpdateRequired { store: None },
+            ClientError::UnsavedChanges { message, .. } => ApiError::Server { code: pimble_rpc::UNSAVED_CHANGES_CODE, message },
             ClientError::Server { code, message } => ApiError::Server { code, message },
             ClientError::Connection(m) => ApiError::Offline { sentence: format!("Pimble's server could not be reached: {m}") },
             ClientError::NotConnected | ClientError::Timeout => {

@@ -43,10 +43,16 @@ pub struct OpenStoreResponse {
     pub store: Store,
 }
 
-/// Request to close a store
+/// Request to close a store. A store whose last changes cannot be written to
+/// its folder is not closed: the answer is `-32013 unsaved_changes`
+/// ([`crate::unsaved_changes_error`]), and the store stays open as it was.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloseStoreRequest {
     pub store_id: StoreId,
+    /// Close it even so, and drop what could not be written. For a person
+    /// who was told.
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// Request to write what is not on disk yet (`saveStore`).

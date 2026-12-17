@@ -337,7 +337,10 @@ impl RpcHandler {
         // (checked above), so this internal call carries a `Service`
         // extension rather than forwarding the caller's — there is no HTTP
         // request behind it to have attached one in the first place.
-        self.close_store(&service_extensions(), CloseStoreRequest { store_id: request.store_id }).await?;
+        // Whatever its folder will not take is not refused over: the folder
+        // is deleted next, and the server it is a replica of has the changes
+        // (or `force` said to go on without).
+        self.close_store(&service_extensions(), CloseStoreRequest { store_id: request.store_id, force: true }).await?;
 
         // This computer's state for the replica goes with it
         // (docs/STORE_FOLDERS_CONTRACT.md rule 1): its index, its link's
@@ -354,7 +357,9 @@ impl RpcHandler {
             }
         }
         if let Some(path) = path {
-            if let Err(e) = self.disk.remove_dir_all(&path).await {
+            // A folder somebody already deleted is as removed as it gets.
+            let removed = self.disk.remove_dir_all(&path).await;
+            if let Err(e) = removed.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
                 // The store is already closed and unlinked at this point,
                 // so this can't be silently swallowed into a success: the
                 // caller (app or CLI) needs to know the directory is still

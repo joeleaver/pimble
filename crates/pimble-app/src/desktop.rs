@@ -76,7 +76,10 @@ pub fn run(renderer: Renderer, activation_token: Option<String>) {
     // app quit (`crate::tray::close_requested`), writing first what this
     // device remembers of how things looked. It runs on the main thread, and
     // reads only thread-locals there, so it captures nothing.
-    let on_close: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(crate::tray::close_requested);
+    let on_close: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| {
+        crate::tray::close_requested();
+        false
+    });
 
     // The size and place it closed at on this device.
     let saved_window = crate::persistence::load_window();
@@ -144,7 +147,5 @@ pub(crate) fn remember_views(store: Option<AppStore>) {
 /// close by the system does. Rinch's own close control exits without asking
 /// `on_close_requested`, so the question is asked here.
 pub(crate) fn close_window() {
-    if crate::tray::close_requested() {
-        close_current_window();
-    }
+    crate::tray::close_requested();
 }

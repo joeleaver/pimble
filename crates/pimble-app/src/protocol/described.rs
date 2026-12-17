@@ -93,11 +93,12 @@ impl BackendCommand {
             | C::ListWatches
             | C::RegisterPush { .. }
             | C::UnregisterPush { .. }
+            | C::SaveAll { .. }
             | C::CloudListHostedStores
             | C::CloudListShares
             | C::CloudSetDisplayName { .. } => (None, None),
 
-            C::CloseStore { store_id }
+            C::CloseStore { store_id, .. }
             | C::SaveStore { store_id }
             | C::ListDiscussions { store_id }
             | C::Rejudge { store_id, .. }

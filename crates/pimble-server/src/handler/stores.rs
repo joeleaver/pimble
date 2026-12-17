@@ -34,6 +34,14 @@ fn open_refused(e: pimble_store::StoreError, manifest: &pimble_core::StoreManife
     }
 }
 
+/// A close refused because the store's changes are on no disk (`-32013`).
+fn close_refused(e: pimble_store::StoreError) -> ErrorObjectOwned {
+    match e {
+        pimble_store::StoreError::Unsaved(unsaved) => pimble_rpc::unsaved_changes_error(vec![*unsaved], "The store is still open."),
+        other => to_rpc_error(other),
+    }
+}
+
 impl RpcHandler {
     /// A `Store` as `principal` is to see it (docs/NODE_DOCUMENT_CONTRACT.md
     /// section 5): a share's member is shown the roots of their grant, never
@@ -89,10 +97,11 @@ impl RpcHandler {
             self.release_index(store_id).await;
         }
         let mut manager = self.store_manager.write().await;
+        // Every store was written a moment ago, or the hand-over was refused;
+        // the newer server is waiting, and what a folder stops taking in
+        // between is said in the log.
         for store_id in manager.list_stores() {
-            if let Err(e) = manager.close_store(store_id).await {
-                warn!("Handing over: store {} could not be closed cleanly: {}", store_id, e);
-            }
+            manager.close_store_anyway(store_id).await;
         }
     }
 
@@ -285,7 +294,17 @@ impl RpcHandler {
         request: CloseStoreRequest,
     ) -> Result<EmptyResponse, ErrorObjectOwned> {
         authorize_service_only(&principal_of(ext), "closeStore")?;
-        info!("Closing store {}", request.store_id);
+        info!("Closing store {} (force: {})", request.store_id, request.force);
+
+        // Before anything is stopped: a store refused here goes on exactly as
+        // it was, its links running, and is written as soon as it can be.
+        if !request.force {
+            let mut manager = self.store_manager.write().await;
+            if manager.is_plain(request.store_id) {
+                let saved = self.flush_now(&mut manager, request.store_id).await;
+                saved.map_err(close_refused)?;
+            }
+        }
 
         self.stop_link(request.store_id).await;
         self.stop_vault_link(request.store_id).await;
@@ -302,12 +321,23 @@ impl RpcHandler {
         self.forget_mounting_store(request.store_id);
         self.unwatch_folder(request.store_id);
 
-        let mut manager = self.store_manager.write().await;
-        manager
-            .close_store(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
-        drop(manager);
+        let closed = {
+            let mut manager = self.store_manager.write().await;
+            if request.force {
+                manager.close_store_anyway(request.store_id).await;
+                Ok(())
+            } else {
+                manager.close_store(request.store_id).await
+            }
+        };
+        if let Err(e) = closed {
+            // An edit came in after the save above, and the folder has since
+            // stopped taking writes: the store is still open, so it gets back
+            // what was just stopped.
+            self.retry_flush(request.store_id);
+            self.adopt_newly_opened(vec![request.store_id]).await;
+            return Err(close_refused(e));
+        }
         self.pictures.forget_store(request.store_id);
         self.presence.forget_store(request.store_id);
         self.record_stores_soon();
