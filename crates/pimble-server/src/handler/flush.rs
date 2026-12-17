@@ -294,6 +294,7 @@ mod tests {
             assert_eq!(path.join("nodes").join(format!("{node_id}.yrs")).exists(), !stops, "stops: {stops}");
         }
     }
+
     /// An edit of a node's metadata stands though its file takes no write
     /// (the share marker, say), so every window is told of it.
     #[tokio::test]
