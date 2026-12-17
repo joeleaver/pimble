@@ -22,6 +22,9 @@
 //! - [`LinkFaults::set_inbox_bytes`]: the link's inbox holds this little of
 //!   what the remote says before it lets go and asks again
 //!   (`crate::vault_link`, `Inbox`).
+//! - [`LinkFaults::set_recheck_every`]: the link asks for what lost
+//!   notifications said this often rather than every 2 s, so a test can tell
+//!   what brought a document.
 //! - [`LinkFaults::set_report_debounce`]: reports go this soon after a change
 //!   rather than 5 s, so a test settles in seconds.
 //! - [`LinkFaults::set_deaf_to_reports`]: the link answers no other device's
@@ -53,6 +56,7 @@ pub struct LinkFaults {
     inbox_bytes: AtomicU64,
     /// Times a link asked again because its inbox had let go.
     asked_again: AtomicU32,
+    recheck_ms: AtomicU64,
     report_debounce_ms: AtomicU64,
     deaf_to_reports: AtomicBool,
     /// How many of each fault actually happened, for a test to say what it
@@ -111,6 +115,12 @@ impl LinkFaults {
         self.asked_again.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// The periodic recheck runs this often (zero: the 2 s of a link under
+    /// faults).
+    pub fn set_recheck_every(&self, every: Duration) {
+        self.recheck_ms.store(every.as_millis() as u64, Ordering::SeqCst);
+    }
+
     /// Reports go `after` a change (zero: the usual 5 s).
     pub fn set_report_debounce(&self, after: Duration) {
         self.report_debounce_ms.store(after.as_millis() as u64, Ordering::SeqCst);
@@ -166,6 +176,10 @@ impl LinkFaults {
 
     pub(crate) fn inbox_bytes(&self) -> Option<usize> {
         Some(self.inbox_bytes.load(Ordering::SeqCst)).filter(|n| *n > 0).map(|n| n as usize)
+    }
+
+    pub(crate) fn recheck_every(&self) -> Option<Duration> {
+        Some(self.recheck_ms.load(Ordering::SeqCst)).filter(|n| *n > 0).map(Duration::from_millis)
     }
 
     pub(crate) fn report_debounce(&self) -> Option<Duration> {

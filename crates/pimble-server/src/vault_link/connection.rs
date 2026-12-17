@@ -276,7 +276,7 @@ pub(super) async fn connect_and_sync(
     let mut fault_tick = runtime.interval(Duration::from_millis(100));
     // What a lost notification would have brought (wave 3, found by the
     // fault test): asked again every so often, never only at a reconnect.
-    let recheck_every = if faults_on { RECHECK_EVERY_UNDER_FAULTS } else { RECHECK_EVERY };
+    let recheck_every = handler.link_faults().map_or(RECHECK_EVERY, |faults| faults.recheck_every().unwrap_or(RECHECK_EVERY_UNDER_FAULTS));
     let mut recheck_tick = runtime.interval_at(runtime.now() + recheck_every, recheck_every);
 
     loop {
@@ -303,7 +303,7 @@ pub(super) async fn connect_and_sync(
                 let now = runtime.now();
                 judge_steps(handler, store_id, progress, now - steps_last).await;
                 steps_last = now;
-                settle_parked(handler, &client, store_id, key_id, link_id, &echoes, progress).await?;
+                local.during(store_id, link_id, settle_parked(handler, &client, store_id, key_id, link_id, &echoes, progress)).await?;
             }
             _ = runtime.sleep_until(next_report.unwrap_or_else(|| runtime.now())), if next_report.is_some() => {
                 let due = progress.take_due_reports();
@@ -331,7 +331,7 @@ pub(super) async fn connect_and_sync(
                         debug!("Vault link for store {}: a notification from the remote was lost (a fault the test injected)", store_id);
                     }
                     Arrival::Notification(notif) => {
-                        handle_remote_notification(handler, &client, store_id, key_id, link_id, *notif, &echoes, progress).await?;
+                        local.during(store_id, link_id, handle_remote_notification(handler, &client, store_id, key_id, link_id, *notif, &echoes, progress)).await?;
                         set_state(handler, link, SyncState::Synced { last_sync: Utc::now() }).await;
                     }
                     Arrival::Behind => {
@@ -356,7 +356,10 @@ pub(super) async fn connect_and_sync(
                         // A store risen above what the remote reads sends it
                         // nothing more (`append_blob`'s format gate), and
                         // the document is carried by the next link.
-                        if let Err(e) = forward_local_change(handler, &client, store_id, key_id, link_id, local_change, &echoes, progress).await {
+                        // More than one append's worth may change while one
+                        // goes out (an import, a deleted subtree).
+                        let forwarded = local.during(store_id, link_id, forward_local_change(handler, &client, store_id, key_id, link_id, local_change, &echoes, progress)).await;
+                        if let Err(e) = forwarded {
                             // Taken off the channel and not delivered: the
                             // next reconcile has to carry it.
                             if let Some(doc) = doc {
@@ -384,7 +387,7 @@ pub(super) async fn connect_and_sync(
             // reads the grant and mints a token from it.
             _ = grant_tick.tick() => {
                 spawn_people_refresh(handler, store_id);
-                let now = crate::grant::grant_shape(handler, store_id).await;
+                let now = local.during(store_id, link_id, crate::grant::grant_shape(handler, store_id)).await;
                 if now.is_some() && now != connected_as {
                     info!("Vault link for store {}: the account's grant on it has changed; connecting again", store_id);
                     progress.save_if_unsaved().await;

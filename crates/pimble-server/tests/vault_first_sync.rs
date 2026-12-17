@@ -24,7 +24,7 @@ use pimble_server::{PimbleServer, ServerConfig};
 
 /// Enough that the appends alone pass the 1024 messages a subscription
 /// buffers, and so do one device's applies of them.
-const DOCUMENTS: usize = 1200;
+const DOCUMENTS: usize = 1500;
 const FOLDERS: usize = 12;
 /// Far past what the sync takes on a loaded machine.
 const SYNC_DEADLINE: Duration = Duration::from_secs(300);
@@ -81,9 +81,11 @@ async fn a_large_store_syncs_first_time_over_one_connection() {
     let (_a, alice, a_dir) = start_local_server().await;
     env.sign_in(&alice, ALICE).await;
     let (store_id, root_id) = alice.create_store(a_dir.path().join("a.pimble"), "Notes").await.unwrap();
-    let mut docs = vec![root_id];
+    // Everything under one node, for the burst at the end.
+    let all = alice.create_node(store_id, Some(root_id), "folder", "All").await.unwrap();
+    let mut docs = vec![root_id, all];
     for f in 0..FOLDERS {
-        let folder = alice.create_node(store_id, Some(root_id), "folder", format!("Folder {f}")).await.unwrap();
+        let folder = alice.create_node(store_id, Some(all), "folder", format!("Folder {f}")).await.unwrap();
         docs.push(folder);
         for n in 0..DOCUMENTS / FOLDERS {
             docs.push(alice.create_node(store_id, Some(folder), "document", format!("Note {f}.{n}")).await.unwrap());
@@ -93,10 +95,12 @@ async fn a_large_store_syncs_first_time_over_one_connection() {
     // The first upload: every document and every report, and the link stays.
     let uploading = watch_states(&alice, store_id).await;
     alice.cloud_host_store(store_id).await.unwrap();
-    // A change made here while the upload runs goes out with it.
-    let edited = docs[DOCUMENTS / 2];
+    // A change made while the upload runs, to a document already uploaded, so
+    // that the upload itself does not carry it.
     let uploading_now = wait_until(Duration::from_secs(30), || async { heads(&env, store_id).await.len() > 5 }).await;
     assert!(uploading_now, "the upload starts");
+    let there = heads(&env, store_id).await;
+    let edited = *docs.iter().skip(2).find(|doc| there.get(&VaultDocId::Node(**doc)).is_some_and(|head| *head > 0)).expect("a document is uploaded");
     seed_content(&alice, store_id, edited, "test", "typed during the first upload").await;
     all_reported(&env, store_id, &docs, 1).await;
     assert!(synced(&alice, store_id).await, "the link is up after the first upload: {:?}", uploading.lock().unwrap());
@@ -118,6 +122,19 @@ async fn a_large_store_syncs_first_time_over_one_connection() {
     let after = heads(&env, store_id).await;
     let again: Vec<_> = after.iter().filter(|(doc, head)| uploaded.get(*doc) != Some(*head)).collect();
     assert!(again.is_empty(), "a first pull appends nothing: {} documents moved, {:?}", again.len(), again.iter().take(5).collect::<Vec<_>>());
+
+    // Then every document changes at once, faster than they are sent.
+    alice.delete_node(store_id, all).await.unwrap();
+    let sent = wait_until(SYNC_DEADLINE, || async {
+        let now = heads(&env, store_id).await;
+        docs[1..].iter().all(|doc| now.get(&VaultDocId::Node(*doc)) > after.get(&VaultDocId::Node(*doc)))
+    })
+    .await;
+    assert!(sent, "every deletion is on the twin");
+    assert!(wait_until(SYNC_DEADLINE, || async { child_ids(&bob, store_id, root_id).await.is_empty() }).await, "and reached the other device");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(drops(&uploading), 0, "the burst never dropped the link that sent it: {:?}", uploading.lock().unwrap());
+    assert_eq!(drops(&pulling), 0, "nor the one that read it: {:?}", pulling.lock().unwrap());
 }
 
 /// More comes from the remote than the link holds at once: it lets go, asks
@@ -132,6 +149,10 @@ async fn a_link_that_lets_go_of_notifications_asks_for_what_they_said() {
     let faults = Arc::new(LinkFaults::new());
     // Room for one notification and no more.
     faults.set_inbox_bytes(1);
+    // Nothing else brings what it let go of: not the periodic recheck, not
+    // another device's report.
+    faults.set_recheck_every(Duration::from_secs(3600));
+    faults.set_deaf_to_reports(true);
     let b_dir = tempfile::tempdir().unwrap();
     let mut b = PimbleServer::with_config(ServerConfig { link_faults: Some(Arc::clone(&faults)), ..device_config(b_dir.path()) });
     b.start().await.unwrap();

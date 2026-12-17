@@ -454,18 +454,34 @@ async fn interleaved_edits_from_two_servers_on_one_hosted_document_converge() {
     // the text unchanged — it's silent there). If either link ever forwarded
     // its own echoed append back out as if it were a new local edit, the
     // node document's log would hold more than one append per edit. What
-    // is in the log: the seeded document, the 8 edits, and each side's
-    // `modified_at` stamp (a person's edits earn one per flush window per
-    // node; a side's four edits land within one window, unless the machine
-    // stalls between two of them, which makes one more). Counted once the
-    // stamps have had their window and their append.
+    // is in the log at most: the seeded document, the 8 edits, and each
+    // side's `modified_at` stamp (a person's edits earn one per flush window
+    // per node; a side's four edits land within one window, unless the
+    // machine stalls between two of them, which makes one more). Fewer when
+    // edits made while a link was busy went out as one append; that none is
+    // missing is what the text above says. Counted once the stamps have had
+    // their window and their append.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let final_head = env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.unwrap().head;
+    let raced = env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.unwrap().head;
     assert!(
-        (11..=12).contains(&final_head),
-        "1 seed + 8 interleaved edits + one modified_at stamp per side must reach the hosted log, got {final_head}; \
-         many more would mean a link re-forwarded an echo of its own (or the other side's) append"
+        raced <= 12,
+        "1 seed + 8 interleaved edits + one modified_at stamp per side may reach the hosted log, got {raced}; \
+         more means a link re-forwarded an echo of its own (or the other side's) append"
     );
+
+    // And exactly, one edit at a time: each is its append and its stamp.
+    let mut before = raced;
+    for (marker, client, peer, node, peer_node) in
+        [("india-from-a", &client_a, &client_b, doc_id, b_doc_id), ("juliet-from-b", &client_b, &client_a, b_doc_id, doc_id)]
+    {
+        seed_content(client, store_id, node, "editor", marker).await;
+        let arrived = wait_until(Duration::from_secs(15), || async { node_text(peer, store_id, peer_node).await.contains(marker) }).await;
+        assert!(arrived, "{marker} must reach the other side");
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let head = env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.unwrap().head;
+        assert!((1..=2).contains(&(head - before)), "{marker} made {} appends; more than its own and its stamp's is an echo sent back out", head - before);
+        before = head;
+    }
 
     a.stop().await.unwrap();
     b.stop().await.unwrap();
@@ -492,9 +508,8 @@ async fn wait_children_nonempty(client: &PimbleClient, store_id: StoreId, node_i
 /// the last edit's text. Not one entry per edit: edits made while the link is
 /// busy with something long go as one (`LocalChanges`).
 async fn type_until_head(env: &Env, client: &PimbleClient, store_id: StoreId, doc_id: NodeId, head: u64) -> String {
-    let mut last = String::new();
     for i in 0..2000 {
-        last = format!("edit {i}.");
+        let last = format!("edit {i}.");
         seed_content(client, store_id, doc_id, "editor", &last).await;
         if i % 10 == 9 && env.h_admin.vault_fetch(store_id, VaultDocId::Node(doc_id), 0).await.unwrap().head >= head {
             return last;

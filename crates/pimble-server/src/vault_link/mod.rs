@@ -417,7 +417,7 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
         let mut reached: Option<Reached> = None;
         let result =
             connect_and_sync(&handler, &endpoint, key_id, &link_id, &link, &mut local, &mut progress, &mut reached_synced, &mut reached, owner_offline, &mut shares).await;
-        local.leave_to_reconcile(&mut progress);
+        local.leave_to_reconcile(&mut progress).await;
         if reached_synced && backoff.connected() {
             info!("Vault link for store {}: Pimble Cloud answers again, and the link is back", store_id);
         }

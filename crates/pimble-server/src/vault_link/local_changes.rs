@@ -121,8 +121,10 @@ impl LocalChanges {
     }
 
     /// The connection is gone: what was to be sent is for the next one's
-    /// reconcile.
-    pub(super) fn leave_to_reconcile(&mut self, progress: &mut Progress) {
+    /// reconcile. Written down at once: the wait for that connection can be
+    /// long, and a new document of a share's member whose mark was lost with
+    /// the process is never offered again.
+    pub(super) async fn leave_to_reconcile(&mut self, progress: &mut Progress) {
         while let Some(doc_id) = self.next_to_send() {
             progress.mark_dirty(&doc_id);
         }
@@ -131,6 +133,7 @@ impl LocalChanges {
         }
         self.changed.clear();
         self.last = None;
+        progress.save_if_unsaved().await;
     }
 }
 
@@ -180,5 +183,34 @@ mod tests {
         assert_eq!(local.waiting(), 2, "only what others changed is to be sent, each once");
         assert_eq!(local.next_to_send(), Some(VaultDocId::Node(first)));
         assert_eq!(local.next_to_send(), Some(VaultDocId::Node(second)));
+    }
+
+    /// The connection ended before what changed meanwhile was sent: it is
+    /// marked on the disk before the wait for the next one begins, so a
+    /// process that ends during that wait still offers it afterwards.
+    #[tokio::test]
+    async fn what_was_not_sent_is_marked_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(tokio::sync::RwLock::new(pimble_store::StoreManager::with_state_root(dir.path().join("state"))));
+        let handler = RpcHandler::in_dir(Arc::clone(&manager), dir.path());
+        let store_id = manager.write().await.create_local_store(dir.path().join("a.pimble"), "Notes").await.unwrap();
+
+        let (tx, rx) = broadcast::channel(16);
+        let mut local = LocalChanges::new(rx);
+        let made = NodeId::new();
+        local
+            .during(store_id, "me", async {
+                tx.send(change(store_id, made, "a person")).unwrap();
+                tokio::task::yield_now().await;
+            })
+            .await;
+        let mut progress = Progress::load(&handler, store_id).await;
+        assert!(!progress.is_dirty(&VaultDocId::Node(made)));
+        local.leave_to_reconcile(&mut progress).await;
+        drop(progress);
+
+        let again = Progress::load(&handler, store_id).await;
+        assert!(again.is_dirty(&VaultDocId::Node(made)), "the mark outlives the process");
+        assert!(!again.is_dirty(&VaultDocId::Node(NodeId::new())), "and only what changed is marked");
     }
 }
