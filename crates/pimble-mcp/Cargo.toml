@@ -56,6 +56,8 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+# A disk that refuses writes, as a held file does (src/tools/unsaved_tests.rs).
+pimble-host = { workspace = true, features = ["test-disk"] }
 tempfile = "3"
 # Raw requests at `/mcp`, for what an MCP client would never send (src/http_tests.rs).
 reqwest = { version = "0.13", default-features = false }

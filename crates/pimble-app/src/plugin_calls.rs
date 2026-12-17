@@ -52,10 +52,12 @@ impl PluginCalls {
         match cmd {
             BackendCommand::PluginCall { instance, plugin_id, plugin_name, approval, call_id, call } => {
                 let (through, event_tx, signal_ui, calls) = (through.clone(), event_tx.clone(), signal_ui.clone(), self.clone());
-                let reply = move |reply: ApiReply| {
-                    let _ = event_tx.try_send(BackendEvent::PluginReply { instance, call_id, reply });
+                let emit = move |event: BackendEvent| {
+                    let _ = event_tx.try_send(event);
                     signal_ui();
                 };
+                let answered = emit.clone();
+                let reply = move |reply: ApiReply| answered(BackendEvent::PluginReply { instance, call_id, reply });
                 let work = async move {
                     let backend = through.backend();
                     match call {
@@ -70,7 +72,13 @@ impl PluginCalls {
                             }
                             Err(e) => reply(ApiReply::error(e)),
                         },
-                        call => reply(bridge::execute(backend, &plugin_id, &plugin_name, &approval, call).await),
+                        call => {
+                            let (answer, unsaved) = bridge::execute(backend, &plugin_id, &plugin_name, &approval, call).await;
+                            reply(answer);
+                            if let Some(message) = unsaved {
+                                emit(BackendEvent::Notice { message });
+                            }
+                        }
                     }
                     calls.done(instance, call_id);
                 };
@@ -95,6 +103,12 @@ impl PluginCalls {
             }
             other => Some(other),
         }
+    }
+
+    /// How many calls are still being made.
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> usize {
+        self.0.lock().unwrap().values().map(HashMap::len).sum()
     }
 
     fn done(&self, instance: u64, call_id: u64) {

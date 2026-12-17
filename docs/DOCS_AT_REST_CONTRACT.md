@@ -289,8 +289,10 @@ and the server writes it again every 30 seconds while the store is open.
 - **The answer's `unsaved`** is the sentence that says no file holds the change yet, and
   why; it is absent when one does. A create looks at the new node's file alone, any other
   change at every document it touched. A caller that shows things to a person says it (the
-  app's status bar, the command line, an import's count); any other may leave it, since the
-  node is there and takes edits.
+  app's status bar, the command line, an import's count), and the MCP says it to the agent
+  after the tool's answer. A plugin is not told, since its ABI has no word for it: the app
+  that runs the viewer says it in the status bar, and a plugin's tool has it after its
+  answer. Any other may leave it, since the node is there and takes edits.
 - **`saveStore`** writes everything now and answers the nodes no file holds yet.
 - **`manifest.json` is read before it is replaced**, to take in what another computer wrote
   there. When it is there and cannot be read it is not replaced; a later flush does both.

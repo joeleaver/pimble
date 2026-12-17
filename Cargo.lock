@@ -5482,6 +5482,7 @@ dependencies = [
  "pimble-core",
  "pimble-crdt",
  "pimble-discussion",
+ "pimble-host",
  "pimble-image",
  "pimble-plugin-abi",
  "pimble-plugin-host",

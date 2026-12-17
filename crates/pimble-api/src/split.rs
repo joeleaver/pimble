@@ -25,7 +25,7 @@ pub struct Split {
 pub struct Joined {
     pub gone: Addr,
     pub delta: Option<Vec<u8>>,
-    /// Said of the deletion.
+    /// Said of the deletion, or of the children's moves.
     pub unsaved: Unsaved,
 }
 
@@ -35,6 +35,8 @@ pub struct Joined {
 pub struct SplitByHeadings {
     pub level: i64,
     pub children: Vec<(Addr, String)>,
+    /// Said of the new notes.
+    pub unsaved: Unsaved,
 }
 
 /// A title as the text of a Markdown link.
@@ -125,10 +127,12 @@ impl Pimble {
         }
         let explicit = vec![(pimble_core::custom_keys::EXPLICIT_TITLE.to_string(), serde_json::Value::Bool(true))];
         let mut children = Vec::with_capacity(split.parts.len());
+        let mut unsaved = None;
         for part in &split.parts {
             let title = if part.title.is_empty() { "Untitled".to_string() } else { part.title.clone() };
             let init = NodeInit { node_type: node_types::DOCUMENT.to_string(), title: title.clone(), content: None, custom: explicit.clone() };
-            let child = self.create(addr, Place::Last, init).await?;
+            let (child, child_unsaved) = self.create_telling(addr, Place::Last, init).await?;
+            unsaved = unsaved.or(child_unsaved);
             if !part.markdown.trim().is_empty() {
                 let (from, keys, md) = (NodeDoc::load(&doc.save()).map_err(ApiError::unreadable)?, part.keys.clone(), part.markdown.clone());
                 self.edit(child, move |new, _| {
@@ -142,7 +146,7 @@ impl Pimble {
         let list = links.then(|| children.iter().map(|(a, t)| format!("- [{}]({})\n", link_text(t), a.link())).collect::<String>());
         let level = split.level;
         self.edit(addr, move |doc, _| doc.cut_parts(level, list.as_deref()).map(drop)).await?;
-        Ok(SplitByHeadings { level, children })
+        Ok(SplitByHeadings { level, children, unsaved })
     }
 
     /// Join the node right below `addr` (its next sibling) into it: that
@@ -164,8 +168,10 @@ impl Pimble {
         let edited = self
             .edit(addr, move |doc, _| doc.append_content_of(&theirs))
             .await?;
+        let mut unsaved = None;
         for child in children {
-            self.move_node(Addr { store: addr.store, node: child }, addr, Place::Last).await?;
+            let moved = self.move_node(Addr { store: addr.store, node: child }, addr, Place::Last).await?;
+            unsaved = unsaved.or(moved.unsaved);
         }
         let here = PimbleUrl::node(addr.store, addr.node);
         self.edit(below, move |doc, _| -> Result<(), ApiError> {
@@ -173,7 +179,7 @@ impl Pimble {
             Ok(())
         })
         .await?;
-        let unsaved = self.backend().delete(below.store, below.node).await?;
+        let unsaved = self.delete(below).await?.or(unsaved);
         Ok(Joined { gone: below, delta: edited.delta, unsaved })
     }
 }

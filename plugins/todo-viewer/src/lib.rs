@@ -439,7 +439,7 @@ impl Todo {
                 return k.say(e.sentence());
             }
             match k.api.delete(addr).await {
-                Ok(()) => {
+                Ok(_) => {
                     if untracked(|| k.chosen.get()) == Some(addr) {
                         k.choose(None);
                     }

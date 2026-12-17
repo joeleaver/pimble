@@ -90,6 +90,8 @@ pub struct MovedTo {
     /// It has a new id (it left a share, or its store).
     pub new_link: bool,
     pub left_shares: usize,
+    /// What to tell the person when no file holds the move yet.
+    pub unsaved: Unsaved,
 }
 
 /// One node of a walk through a store (`Pimble::walk`): where it is in the
@@ -333,11 +335,12 @@ impl Pimble {
         Ok((Addr { store: parent.store, node: made.node }, made.unsaved))
     }
 
-    /// Make an attachment of `host` (a discussion on it) from `init`.
-    pub async fn create_attached(&self, host: Addr, init: NodeInit) -> Result<Addr, ApiError> {
+    /// Make an attachment of `host` (a discussion on it) from `init`; with
+    /// it, what to tell the person when no file holds it yet.
+    pub async fn create_attached(&self, host: Addr, init: NodeInit) -> Result<(Addr, Unsaved), ApiError> {
         let host = self.attachment_host(host).await?;
-        let node = self.backend.create_attachment(host.store, host.node, init).await?.node;
-        Ok(Addr { store: host.store, node })
+        let made = self.backend.create_attachment(host.store, host.node, init).await?;
+        Ok((Addr { store: host.store, node: made.node }, made.unsaved))
     }
 
     /// Move a node under `parent` (a mount's source for a mount) at
@@ -348,16 +351,18 @@ impl Pimble {
     pub async fn move_node(&self, node: Addr, parent: Addr, place: Place) -> Result<MovedTo, ApiError> {
         let plan = self.plan_move(&[node], parent, place).await?;
         let moved = self.move_nodes(&plan).await?;
-        Ok(moved.into_iter().next().unwrap_or(MovedTo { addr: node, new_link: false, left_shares: 0 }))
+        Ok(moved.into_iter().next().unwrap_or(MovedTo { addr: node, new_link: false, left_shares: 0, unsaved: None }))
     }
 
-    /// Delete a node and its subtree (a tombstone; [`Pimble::undelete`]).
-    pub async fn delete(&self, addr: Addr) -> Result<(), ApiError> {
-        self.backend.delete(addr.store, addr.node).await.map(drop)
+    /// Delete a node and its subtree (a tombstone; [`Pimble::undelete`]). The
+    /// answer is what to tell the person when no file holds that yet.
+    pub async fn delete(&self, addr: Addr) -> Result<Unsaved, ApiError> {
+        self.backend.delete(addr.store, addr.node).await
     }
 
-    pub async fn undelete(&self, addr: Addr) -> Result<(), ApiError> {
-        self.backend.undelete(addr.store, addr.node).await.map(drop)
+    /// Take a deletion back, answering as [`Pimble::delete`] does.
+    pub async fn undelete(&self, addr: Addr) -> Result<Unsaved, ApiError> {
+        self.backend.undelete(addr.store, addr.node).await
     }
 
     // ── Pass-throughs ────────────────────────────────────────────────────

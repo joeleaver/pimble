@@ -237,7 +237,7 @@ impl Timeline {
                 return t.say(e.sentence());
             }
             match t.api.delete(addr).await {
-                Ok(()) => {
+                Ok(_) => {
                     t.choose(None);
                     t.say(format!("Deleted \u{201c}{label}\u{201d}. View > Recently Deleted puts it back."));
                 }
