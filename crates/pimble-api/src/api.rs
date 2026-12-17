@@ -25,7 +25,7 @@ use crate::backend::{Backend, Entries, MaybeSend, NodeInit, StoreChange};
 use crate::held::Held;
 use crate::identity::Me;
 use crate::presence::{PresenceFrames, Whereabouts, AGENT_TTL_MS};
-use crate::{Addr, ApiError};
+use crate::{made, Addr, ApiError};
 
 pub(crate) mod entries;
 pub use entries::Footprint;
@@ -323,14 +323,14 @@ impl Pimble {
     /// at `place`, in the one `createNode` that makes it.
     pub async fn create(&self, parent: Addr, place: Place, init: NodeInit) -> Result<Addr, ApiError> {
         let parent = self.create_parent(parent).await?;
-        let node = self.backend.create_node(parent.store, parent.node, init, place).await?;
+        let (node, _) = made(self.backend.create_node(parent.store, parent.node, init, place).await)?;
         Ok(Addr { store: parent.store, node })
     }
 
     /// Make an attachment of `host` (a discussion on it) from `init`.
     pub async fn create_attached(&self, host: Addr, init: NodeInit) -> Result<Addr, ApiError> {
         let host = self.attachment_host(host).await?;
-        let node = self.backend.create_attachment(host.store, host.node, init).await?;
+        let (node, _) = made(self.backend.create_attachment(host.store, host.node, init).await)?;
         Ok(Addr { store: host.store, node })
     }
 

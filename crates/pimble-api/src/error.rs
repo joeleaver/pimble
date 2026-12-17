@@ -58,6 +58,18 @@ pub enum ApiError {
     Failed { sentence: String },
 }
 
+/// What a create made. A node that stands but is on no file yet
+/// ([`ApiError::NotSaved`]) was made like any other, and whatever comes next
+/// (its children, the rest of a split) goes on from it; the second half is
+/// then the sentence that says so. The server keeps trying to save it.
+pub fn made(answer: Result<pimble_core::NodeId, ApiError>) -> Result<(pimble_core::NodeId, Option<String>), ApiError> {
+    match answer {
+        Ok(node) => Ok((node, None)),
+        Err(ApiError::NotSaved { node, sentence }) => Ok((node, Some(sentence))),
+        Err(e) => Err(e),
+    }
+}
+
 impl ApiError {
     /// What a person reads.
     pub fn sentence(&self) -> String {

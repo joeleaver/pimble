@@ -7,10 +7,15 @@ mod isolated;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use pimble_core::{NodeId, StoreId};
+use pimble_crdt::NodeDoc;
 use pimble_host::disk::faulty::{Faulted, Faults, FaultyDisk};
 use pimble_host::Disk;
-use pimble_rpc::{CreateNodeRequest, CreateStoreRequest, GetChildrenRequest, NotSavedData, PimbleApiServer, SaveStoreRequest, NOT_SAVED_CODE};
+use pimble_rpc::{
+    ApplyEditRequest, CloseStoreRequest, CreateNodeRequest, CreateStoreRequest, EditOperation, GetChildrenRequest, NotSavedData, OpenStoreRequest,
+    PimbleApiServer, SaveStoreRequest, StoreChangeKind, StoreChangedNotification, NOT_SAVED_CODE,
+};
 use pimble_server::{service_extensions, RpcHandler};
 use pimble_store::StoreManager;
 use tokio::sync::RwLock;
@@ -95,4 +100,50 @@ async fn a_node_that_was_saved_is_answered_though_another_could_not_be() {
     assert!(t.on_disk(second).await);
     let saved = t.handler.save_store(&service_extensions(), SaveStoreRequest { store_id: t.store_id }).await.unwrap();
     assert_eq!(saved.unsaved, vec![t.root]);
+}
+
+/// A store of format 1 whose manifest another program holds: an edit that
+/// makes it format 2 is taken and announced the first time it is sent, and
+/// no document goes to disk ahead of the manifest.
+#[tokio::test]
+async fn an_edit_is_announced_though_the_manifest_cannot_be_written() {
+    let t = held().await;
+    let service = service_extensions();
+    let node_id = t.handler.create_node(&service, t.create()).await.unwrap().node_id;
+    t.handler.close_store(&service, CloseStoreRequest { store_id: t.store_id }).await.unwrap();
+    let store = t.dir.path().join("t.pimble");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(store.join("manifest.json")).unwrap()).unwrap();
+    manifest["version"] = 4.into();
+    manifest.as_object_mut().unwrap().remove("format");
+    std::fs::write(store.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    t.handler.open_store(&service, OpenStoreRequest { path: store.clone() }).await.unwrap();
+
+    let file = store.join("nodes").join(format!("{node_id}.yrs"));
+    let before = std::fs::read(&file).unwrap();
+    let mut doc = NodeDoc::load(&before).unwrap();
+    let update = doc.replace_plain_text("Typed").unwrap();
+    let mut module = t.handler.clone().into_rpc();
+    module.extensions_mut().insert(pimble_server::Principal::Service);
+    let mut heard = module.subscribe_unbounded("pimble_subscribeStoreChanges", (t.store_id,)).await.unwrap();
+    t.faults.fail(Faulted::Rename, "manifest.json", usize::MAX);
+    let edit = ApplyEditRequest {
+        store_id: t.store_id,
+        node_id,
+        client_id: "test".into(),
+        operation: EditOperation::IncrementalChanges { changes: base64::engine::general_purpose::STANDARD.encode(&update) },
+        format: None,
+    };
+    t.handler.apply_edit(&service, edit).await.unwrap();
+    let (told, _) = tokio::time::timeout(Duration::from_secs(5), heard.next::<StoreChangedNotification>()).await.unwrap().unwrap().unwrap();
+    assert!(matches!(told.change_kind, StoreChangeKind::ContentUpdated { node_id: n, .. } if n == node_id), "{told:?}");
+
+    let saved = t.handler.save_store(&service, SaveStoreRequest { store_id: t.store_id }).await.unwrap();
+    assert_eq!(saved.unsaved, vec![node_id]);
+    assert_eq!(std::fs::read(&file).unwrap(), before, "ahead of a manifest that says format 1");
+    t.faults.clear();
+    let saved = t.handler.save_store(&service, SaveStoreRequest { store_id: t.store_id }).await.unwrap();
+    assert!(saved.unsaved.is_empty(), "{saved:?}");
+    assert_eq!(NodeDoc::text_of(&std::fs::read(&file).unwrap()).trim(), "Typed");
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(store.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["format"], 2);
 }

@@ -195,8 +195,8 @@ async fn run(backend: &dyn Backend, plugin_id: &str, plugin: &str, approval: &Ap
             backend.apply(store, node, update.0, &plugin_client_id(plugin_id)).await?;
             ApiReply::Done
         }
-        C::CreateNode { store, parent, init, place } => ApiReply::Id { node: backend.create_node(store, parent, init.into(), place).await? },
-        C::CreateAttachment { store, host, init } => ApiReply::Id { node: backend.create_attachment(store, host, init.into()).await? },
+        C::CreateNode { store, parent, init, place } => ApiReply::Id { node: pimble_api::made(backend.create_node(store, parent, init.into(), place).await)?.0 },
+        C::CreateAttachment { store, host, init } => ApiReply::Id { node: pimble_api::made(backend.create_attachment(store, host, init.into()).await)?.0 },
         C::MoveNode { store, node, parent, place } => ApiReply::Moved { moved: backend.move_node(store, node, parent, place).await?.into() },
         C::MoveNodes { store, nodes, parent, place } => {
             let moved = backend.move_nodes(store, nodes, parent, place).await?;

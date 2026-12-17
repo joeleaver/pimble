@@ -292,7 +292,7 @@ fn pick(store: AppStore, format: Format) {
                         files.insert(relative, js_sys::Uint8Array::new(&buffer).to_vec());
                     }
                     Err(e) => {
-                        tracing::warn!("reading {relative} failed: {e:?}");
+                        tracing::warn!("A file picked to import could not be read: {e:?}");
                         crate::events::show_notice(store, format!("\"{relative}\" could not be read."));
                         return;
                     }

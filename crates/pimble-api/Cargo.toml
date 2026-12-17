@@ -40,3 +40,5 @@ uuid = { workspace = true }
 pimble-server = { workspace = true }
 tokio = { workspace = true }
 tempfile = "3"
+# The disk whose writes fail.
+pimble-host = { workspace = true, features = ["test-disk"] }

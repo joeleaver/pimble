@@ -13,6 +13,7 @@ use pimble_api::rpc::RpcBackend;
 use pimble_api::{ApiError, Backend, Change, Entries, Moved, NodeInit, Pimble};
 use pimble_client::PimbleClient;
 use pimble_core::{BlobId, BlobUrl, DeletedNode, LinkResolution, Node, NodeId, Place, Store, StoreId};
+use pimble_host::Disk;
 use pimble_rpc::{MatchNodesRequest, MatchNodesResponse, PresenceFrame, SearchResultItem};
 use pimble_server::{PimbleServer, ServerConfig};
 
@@ -24,10 +25,13 @@ pub(crate) struct Stack {
 }
 
 pub(crate) async fn stack() -> Stack {
+    stack_on(Disk::default()).await
+}
+
+/// [`stack`], its stores on `disk`.
+pub(crate) async fn stack_on(disk: Disk) -> Stack {
     let dir = tempfile::tempdir().unwrap();
-    let mut server = PimbleServer::with_config(ServerConfig {
-        ..ServerConfig::in_dir(dir.path())
-    });
+    let mut server = PimbleServer::with_config(ServerConfig { disk, ..ServerConfig::in_dir(dir.path()) });
     server.start().await.expect("server starts");
     let url = format!("http://{}", server.addr());
     let service = PimbleClient::connect(&url).await.expect("service connects");

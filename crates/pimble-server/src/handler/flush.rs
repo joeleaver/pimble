@@ -86,6 +86,18 @@ impl RpcHandler {
         flushed
     }
 
+    /// Flush after `node_id` was made. The answer is what to refuse with when
+    /// no file holds the node yet; another document's failure is not this
+    /// node's, and is tried again like any.
+    pub(super) async fn flush_made(&self, manager: &mut StoreManager, store_id: StoreId, node_id: NodeId) -> Option<ErrorObjectOwned> {
+        let e = self.flush_now(manager, store_id).await.err()?;
+        if !manager.unsaved_nodes(store_id).is_ok_and(|unsaved| unsaved.contains(&node_id)) {
+            return None;
+        }
+        warn!("Node {} of store {} was made but is on no file yet: {}", node_id, store_id, e);
+        Some(pimble_rpc::not_saved_error(node_id, e))
+    }
+
     fn retry_flush(&self, store_id: StoreId) {
         let mut retries = self.flush_debouncer.retries.lock().unwrap();
         if retries.stopped {
@@ -219,6 +231,55 @@ impl RpcHandler {
 
         for (store_id, node_id, edit) in stamped {
             self.broadcast_tree_edit(store_id, &edit, &[(node_id, StoreChangeKind::MetadataUpdated { node_id })], None).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pimble_host::disk::faulty::{Faulted, FaultyDisk};
+    use pimble_host::Disk;
+    use pimble_rpc::{CreateNodeRequest, CreateStoreRequest, NotSavedData, PimbleApiServer};
+    use tokio::sync::RwLock;
+
+    use super::*;
+
+    /// A server that stopped writes no more: another may have the store by
+    /// then. One that runs on does write, with nobody editing anything.
+    #[tokio::test]
+    async fn a_failed_flush_is_tried_again_until_the_server_stops() {
+        for stops in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (disk, faults) = FaultyDisk::over(Disk::default());
+            let handler = RpcHandler::in_dir(Arc::new(RwLock::new(StoreManager::new().on_disk(disk))), dir.path());
+            let ext = crate::service_extensions();
+            let path = dir.path().join("t.pimble");
+            let store = handler.create_store(&ext, CreateStoreRequest { kind: Default::default(), store_id: None, path: path.clone(), name: "T".into() }).await.unwrap();
+            // The folder watch flushes too when it sees the folder change;
+            // a stopping server ends it first, as here.
+            handler.stop_folder_watches();
+            handler.retry_flushes_after(Duration::from_millis(300));
+
+            faults.fail(Faulted::Rename, "/nodes/", usize::MAX);
+            let request = CreateNodeRequest {
+                store_id: store.store_id,
+                parent_id: Some(store.root_node_id),
+                node_type: "document".into(),
+                title: "Note".into(),
+                content: None,
+                custom: Default::default(),
+                place: Default::default(),
+            };
+            let refused = handler.create_node(&ext, request).await.unwrap_err();
+            let NotSavedData { node_id } = serde_json::from_str(refused.data().unwrap().get()).unwrap();
+            if stops {
+                handler.stop_flush_retries();
+            }
+            faults.clear();
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            assert_eq!(path.join("nodes").join(format!("{node_id}.yrs")).exists(), !stops, "stops: {stops}");
         }
     }
 }

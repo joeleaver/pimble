@@ -2,22 +2,12 @@
 //! and joining nodes, deleting and putting back, moves inside a store and
 //! between stores, and mounts.
 
-use pimble_api::{Addr, ApiError, Pimble};
+use pimble_api::{made, Addr, ApiError, Pimble};
 use pimble_core::{node_types, NodeId, StoreId};
 
 use super::changes::show_after;
 use super::{failed, Context};
 use crate::protocol::{BackendCommand, BackendEvent};
-
-/// What a create made: the node, and the sentence that says no file holds it
-/// yet when that is how the server answered.
-fn made(answer: Result<NodeId, ApiError>) -> Result<(NodeId, Option<String>), ApiError> {
-    match answer {
-        Ok(node_id) => Ok((node_id, None)),
-        Err(ApiError::NotSaved { node, sentence }) => Ok((node, Some(sentence))),
-        Err(e) => Err(e),
-    }
-}
 
 /// Answer `cmd` when it changes the shape of a store's tree; any other
 /// command comes back untouched (boxed: a command is large to carry back).

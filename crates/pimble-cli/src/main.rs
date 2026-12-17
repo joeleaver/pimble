@@ -1377,9 +1377,13 @@ async fn create_node(store_id: &str, parent_id: &str, node_type: &str, title: &s
     let parent_id = parse_node_id(parent_id)?;
 
     let client = connect().await?;
-    let node_id = client
-        .create_node(store_id, Some(parent_id), node_type, title)
-        .await?;
+    let node_id = match client.create_node(store_id, Some(parent_id), node_type, title).await {
+        Err(pimble_client::ClientError::NotSaved { data, message }) => {
+            eprintln!("{message}");
+            data.node_id
+        }
+        answer => answer?,
+    };
     println!("Created node: {}", node_id);
     Ok(())
 }

@@ -27,22 +27,22 @@ impl LocalStore {
     /// Record that this build, which writes format `writes`, encodes one of
     /// the store's documents: the manifest's `format` rises to it (and its
     /// version to 5 the first time it reaches 2) and is written at once, so
-    /// it is on disk before the document is. Whether it rose; a store
-    /// already at `writes` or above is not touched. When the manifest could
-    /// not be written it did not rise, here either: the next document write
-    /// tries again rather than go ahead of the manifest.
+    /// it is on disk before the document is. Whether it was written; a store
+    /// whose file says `writes` or above is not touched.
+    ///
+    /// When the file could not be written the format stands raised here all
+    /// the same, since the store holds such edits (the gate judges by it),
+    /// and the next call tries the file again: no document is written ahead
+    /// of it.
     pub async fn raise_format(&mut self, writes: u32) -> Result<bool> {
-        let before = (self.manifest.format, self.manifest.version, self.manifest.modified_at);
-        if !self.manifest.raise_format(writes) {
+        if self.manifest.raise_format(writes) {
+            self.manifest.modified_at = chrono::Utc::now();
+        }
+        // The base is the manifest as the file last had it.
+        if self.manifest_base.format >= self.manifest.format {
             return Ok(false);
         }
-        self.manifest.modified_at = chrono::Utc::now();
-        if let Err(e) = self.write_manifest().await {
-            (self.manifest.format, self.manifest.version, self.manifest.modified_at) = before;
-            // Another computer's manifest may have been merged on the way.
-            self.manifest.keep_highest_format(&self.manifest_base);
-            return Err(e);
-        }
+        self.write_manifest().await?;
         tracing::info!("Store {}: now holds documents of format {} (manifest version {})", self.id, self.manifest.format, self.manifest.version);
         Ok(true)
     }
@@ -124,9 +124,9 @@ mod tests {
         assert_eq!(store.format(), 2);
     }
 
-    /// A manifest that could not be written did not rise: no document is
-    /// written ahead of it, then or at the next flush, and the next flush
-    /// that can write does both.
+    /// While the manifest cannot be written no document is written ahead of
+    /// it, at the first flush or the next, though the store's format stands
+    /// raised in memory; the flush that can write does both.
     #[tokio::test]
     async fn no_document_is_written_while_the_manifest_cannot_say_its_format() {
         let dir = tempdir().unwrap();
@@ -142,7 +142,7 @@ mod tests {
         for _ in 0..2 {
             assert!(store.flush().await.is_err());
             assert!(!file.exists(), "a document of format 2 in a store that says 1");
-            assert_eq!((store.format(), manifest_on_disk(&path).format), (1, 1));
+            assert_eq!((store.format(), manifest_on_disk(&path).format), (2, 1));
         }
         faults.clear();
         store.flush().await.unwrap();

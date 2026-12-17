@@ -143,6 +143,7 @@ async fn a_folder_that_takes_nothing_ends_it_with_everything_counted() {
     let mut store = Store { does_not_save: all.to_vec(), ..Default::default() };
     let (count, left_out) = imported(&mut store, &tree()).await;
     assert_eq!((count, left_out.unsaved, left_out.notes.len()), (4, 3, 3));
+    assert!(left_out.reason.is_some());
     assert!(left_out.sentences().contains("3 notes are not saved to disk yet"), "{}", left_out.sentences());
 }
 

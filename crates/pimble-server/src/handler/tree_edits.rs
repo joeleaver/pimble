@@ -119,12 +119,7 @@ impl RpcHandler {
         // When its file cannot be written the node still stands, in memory
         // until a later flush writes it: it is announced like any other, and
         // the answer says so and names it, so nobody makes it twice.
-        let not_saved = match self.flush_now(&mut manager, request.store_id).await {
-            Err(e) if manager.unsaved_nodes(request.store_id).map_err(to_rpc_error)?.contains(&node_id) => Some(e),
-            // What failed was some other document's, which its own writer is
-            // told of or will be.
-            _ => None,
-        };
+        let not_saved = self.flush_made(&mut manager, request.store_id, node_id).await;
 
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::NodeCreated { node_id, parent_id })], None).await;
@@ -133,10 +128,7 @@ impl RpcHandler {
             self.notice_write(request.store_id, node_id, None);
         }
 
-        match not_saved {
-            Some(e) => Err(pimble_rpc::not_saved_error(node_id, e)),
-            None => Ok(CreateNodeResponse { node_id }),
-        }
+        not_saved.map_or(Ok(CreateNodeResponse { node_id }), Err)
     }
 
     pub(super) async fn handle_create_attachment(
@@ -181,14 +173,14 @@ impl RpcHandler {
             return Err(read_only_error());
         }
         let (node_id, edit) = manager.create_attachment(request.store_id, node, host_id).await.map_err(to_rpc_error)?;
-        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
+        let not_saved = self.flush_made(&mut manager, request.store_id, node_id).await;
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::AttachmentChanged { node_id, host_id, live: true })], None).await;
         self.enqueue_index_event(request.store_id, IndexEvent::Upsert(node_id)).await;
         if notices_wanted {
             self.notice_write(request.store_id, node_id, None);
         }
-        Ok(CreateNodeResponse { node_id })
+        not_saved.map_or(Ok(CreateNodeResponse { node_id }), Err)
     }
 
     pub(super) async fn handle_delete_node(

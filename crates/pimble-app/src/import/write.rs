@@ -90,6 +90,11 @@ impl<R: Runner> Writer<'_, R> {
         let node_id = match self.runner.run(create).await {
             Some(BackendEvent::NodeCreated { node_id, unsaved, .. }) => {
                 self.in_a_row = if unsaved.is_some() { self.in_a_row + 1 } else { 0 };
+                // Giving up for it is a reason to tell, whatever the last
+                // save then manages.
+                if let (true, Some(sentence)) = (self.in_a_row >= GIVES_UP_AFTER, unsaved) {
+                    self.left_out.because(sentence);
+                }
                 node_id
             }
             // Never asked twice: a create whose answer was lost may have

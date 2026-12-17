@@ -21,7 +21,7 @@ pub struct NativeDisk;
 /// Do `op` on `path` off the runtime's threads, waiting out a held file.
 async fn on_file<T: Send + 'static>(held: Held, path: &Path, op: impl Fn(&Path) -> io::Result<T> + Send + 'static) -> io::Result<T> {
     let path: PathBuf = path.to_path_buf();
-    tokio::task::spawn_blocking(move || patiently(held, || op(&path))).await.map_err(io::Error::other)?
+    tokio::task::spawn_blocking(move || patiently(held, &path, || op(&path))).await.map_err(io::Error::other)?
 }
 
 /// Open a file as `options` say.
@@ -145,8 +145,9 @@ impl DiskBackend for NativeDisk {
     }
 
     async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let to = to.to_path_buf();
-        on_file(Held::Replacing, from, move |from| std::fs::rename(from, &to)).await
+        // The file replaced is the one that may be held.
+        let from = from.to_path_buf();
+        on_file(Held::Replacing, to, move |to| std::fs::rename(&from, to)).await
     }
 
     async fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
