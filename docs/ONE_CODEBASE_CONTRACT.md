@@ -1656,6 +1656,15 @@ document, not for every keystroke). Test: `share.rs`
 `a_members_create_made_while_down_reaches_the_owner_after_a_stop_inside_the_wait` (fails on
 the code before: the owner never has the create; passes now).
 
+The mark was still the only record, so a create made while *connected* and not sent yet when
+the process ended was lost the same way (nothing writes a mark then). Since 2026-12-17 no mark
+is needed: an unlisted document is passed over only when this device has it on record that the
+remote held it (`Progress::was_on_remote`: something of it was read or sent), which is true of
+one its owner moved out of the share and never of one made here and not sent. Nothing is
+written when a document is made, and notes left behind before this go out at the next connect.
+They are offered parents first, as the remote takes a member's new document only under a parent
+it knows to be in the share. Tests: `share/unsent.rs`, `relay/unsent.rs`.
+
 ### Hashed worker files
 
 Trunk hashes no worker. `web/build/post_build.sh`, a trunk `post_build` hook (`Trunk.toml`,

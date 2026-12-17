@@ -195,6 +195,10 @@ pub(super) async fn append_blob(
         }
         Ok::<_, pimble_client::ClientError>(answer.expect("a blob always seals to at least one"))
     };
+    // A test's fault: the network is too slow for anything to go out.
+    while handler.link_faults().is_some_and(|faults| faults.appends_held()) {
+        handler.runtime().sleep(Duration::from_millis(50)).await;
+    }
     let mut appended = send().await;
     // The remote lost the group half way (it restarted): once more, whole.
     if matches!(&appended, Err(e) if group_lost(e)) {
