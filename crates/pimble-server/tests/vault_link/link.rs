@@ -454,18 +454,34 @@ async fn interleaved_edits_from_two_servers_on_one_hosted_document_converge() {
     // the text unchanged — it's silent there). If either link ever forwarded
     // its own echoed append back out as if it were a new local edit, the
     // node document's log would hold more than one append per edit. What
-    // is in the log: the seeded document, the 8 edits, and each side's
-    // `modified_at` stamp (a person's edits earn one per flush window per
-    // node; a side's four edits land within one window, unless the machine
-    // stalls between two of them, which makes one more). Counted once the
-    // stamps have had their window and their append.
+    // is in the log at most: the seeded document, the 8 edits, and each
+    // side's `modified_at` stamp (a person's edits earn one per flush window
+    // per node; a side's four edits land within one window, unless the
+    // machine stalls between two of them, which makes one more). Fewer when
+    // edits made while a link was busy went out as one append; that none is
+    // missing is what the text above says. Counted once the stamps have had
+    // their window and their append.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let final_head = env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.unwrap().head;
+    let raced = env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.unwrap().head;
     assert!(
-        (11..=12).contains(&final_head),
-        "1 seed + 8 interleaved edits + one modified_at stamp per side must reach the hosted log, got {final_head}; \
-         many more would mean a link re-forwarded an echo of its own (or the other side's) append"
+        raced <= 12,
+        "1 seed + 8 interleaved edits + one modified_at stamp per side may reach the hosted log, got {raced}; \
+         more means a link re-forwarded an echo of its own (or the other side's) append"
     );
+
+    // And exactly, one edit at a time: each is its append and its stamp.
+    let mut before = raced;
+    for (marker, client, peer, node, peer_node) in
+        [("india-from-a", &client_a, &client_b, doc_id, b_doc_id), ("juliet-from-b", &client_b, &client_a, b_doc_id, doc_id)]
+    {
+        seed_content(client, store_id, node, "editor", marker).await;
+        let arrived = wait_until(Duration::from_secs(15), || async { node_text(peer, store_id, peer_node).await.contains(marker) }).await;
+        assert!(arrived, "{marker} must reach the other side");
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let head = env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.unwrap().head;
+        assert!((1..=2).contains(&(head - before)), "{marker} made {} appends; more than its own and its stamp's is an echo sent back out", head - before);
+        before = head;
+    }
 
     a.stop().await.unwrap();
     b.stop().await.unwrap();
@@ -488,6 +504,20 @@ async fn wait_children_nonempty(client: &PimbleClient, store_id: StoreId, node_i
     }
 }
 
+/// Type into `doc_id` until its hosted log holds `head` entries, answering
+/// the last edit's text. Not one entry per edit: edits made while the link is
+/// busy with something long go as one (`LocalChanges`).
+async fn type_until_head(env: &Env, client: &PimbleClient, store_id: StoreId, doc_id: NodeId, head: u64) -> String {
+    for i in 0..2000 {
+        let last = format!("edit {i}.");
+        seed_content(client, store_id, doc_id, "editor", &last).await;
+        if i % 10 == 9 && env.h_admin.vault_fetch(store_id, VaultDocId::Node(doc_id), 0).await.unwrap().head >= head {
+            return last;
+        }
+    }
+    panic!("2000 edits left the hosted log under {head} entries");
+}
+
 #[tokio::test]
 async fn a_snapshot_is_uploaded_after_200_updates_and_a_fresh_server_reads_it() {
     let env = spawn_env().await;
@@ -500,11 +530,8 @@ async fn a_snapshot_is_uploaded_after_200_updates_and_a_fresh_server_reads_it() 
     let seeded = wait_until(Duration::from_secs(10), || async { env.h_admin.vault_list_docs(store_id).await.map(|d| !d.is_empty()).unwrap_or(false) }).await;
     assert!(seeded, "hosting must seed at least the tree document");
 
-    // 200 more appends to the node document (the seed above was already
-    // one). Small, distinct texts so a merge failure would be obvious.
-    for i in 0..200 {
-        seed_content(&client_a, store_id, doc_id, "editor", &format!("edit {i}")).await;
-    }
+    // Small, distinct texts so a merge failure would be obvious.
+    let last_edit = type_until_head(&env, &client_a, store_id, doc_id, 200).await;
 
     let doc_key = VaultDocId::Node(doc_id);
     let snapshotted = wait_until(Duration::from_secs(20), || async {
@@ -526,7 +553,7 @@ async fn a_snapshot_is_uploaded_after_200_updates_and_a_fresh_server_reads_it() 
     assert_eq!(c_children.len(), 1);
     let c_doc_id = c_children[0].id;
 
-    let has_last_edit = wait_until(Duration::from_secs(10), || async { node_text(&client_c, store_id, c_doc_id).await.contains("edit 199") }).await;
+    let has_last_edit = wait_until(Duration::from_secs(10), || async { node_text(&client_c, store_id, c_doc_id).await.contains(&last_edit) }).await;
     assert!(has_last_edit, "a fresh server must recover the full content via the snapshot");
 
     a.stop().await.unwrap();
@@ -566,14 +593,7 @@ async fn a_snapshot_never_covers_an_entry_this_device_did_not_apply() {
         .await
         .expect("the other device's append is taken");
 
-    for i in 0..210 {
-        seed_content(&client_a, store_id, doc_id, "editor", &format!("edit {i}")).await;
-    }
-    let pushed = wait_until(Duration::from_secs(30), || async {
-        env.h_admin.vault_fetch(store_id, doc_key.clone(), 0).await.map(|f| f.head >= foreign_seq + 210).unwrap_or(false)
-    })
-    .await;
-    assert!(pushed, "A's edits reach the hosted log");
+    type_until_head(&env, &client_a, store_id, doc_id, foreign_seq + 210).await;
     // Long enough for a snapshot upload to have happened if one were coming.
     tokio::time::sleep(Duration::from_millis(500)).await;
 

@@ -39,11 +39,17 @@
 //!   own appends echoed back through that same subscription by their
 //!   `client_id` (`pimble_rpc::vault::should_apply`) and, as a second guard,
 //!   by the `(doc_id, seq)` pairs it remembers handing back from `vaultAppend`.
+//!   The subscription is read by a task of its own from before the reconcile
+//!   until the connection ends ([`Inbox`]), so it never fills up behind a
+//!   link that is busy; what the link says itself is dropped there.
 //! - **Outbound**: subscribes to this server's local-change broadcast; every
 //!   notification about a document carries that document's update bytes,
 //!   which are encrypted and appended as they are, structure and content
 //!   alike; one with no bytes (an older server's) pushes that document's
-//!   current whole state instead.
+//!   current whole state instead. What changes while the link is busy with
+//!   something long (a reconcile, a comparing of reports, share upkeep) is
+//!   heard as it happens and each document sent once after it
+//!   ([`LocalChanges`]).
 //! - **Snapshots**: whenever an append leaves a document's log
 //!   `pimble_rpc::vault::SNAPSHOT_EVERY` entries past its last snapshot, or
 //!   (by the sizes the append's answer gives) past twice its snapshot's size
@@ -396,7 +402,7 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
     // Subscribed once, for the life of the task: a change made while the link
     // is down still arrives here, which is how the link knows what to push
     // once it is back (see `Progress`).
-    let mut local_rx = handler.subscribe_local_changes().await;
+    let mut local = LocalChanges::new(handler.subscribe_local_changes().await);
     let mut progress = Progress::load(&handler, store_id).await;
     progress.waiting = waiting;
     let mut backoff = crate::link_retry::Backoff::new(handler.link_retry());
@@ -410,7 +416,8 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
         let mut reached_synced = false;
         let mut reached: Option<Reached> = None;
         let result =
-            connect_and_sync(&handler, &endpoint, key_id, &link_id, &link, &mut local_rx, &mut progress, &mut reached_synced, &mut reached, owner_offline, &mut shares).await;
+            connect_and_sync(&handler, &endpoint, key_id, &link_id, &link, &mut local, &mut progress, &mut reached_synced, &mut reached, owner_offline, &mut shares).await;
+        local.leave_to_reconcile(&mut progress).await;
         if reached_synced && backoff.connected() {
             info!("Vault link for store {}: Pimble Cloud answers again, and the link is back", store_id);
         }
@@ -428,7 +435,7 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
             progress.parts.clear();
             flush_waiting(&handler, &link, &progress).await;
             loop {
-                note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, UPDATE_REQUIRED_NOTE_EVERY).await;
+                note_local_changes_for(&mut local, &mut progress, store_id, &link_id, UPDATE_REQUIRED_NOTE_EVERY).await;
             }
         }
         if let Err(e) = result {
@@ -461,7 +468,7 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
                     info!("Vault link for store {} waits for a Pimble Cloud sign-in: {}", store_id, e);
                 }
                 while !crate::grant::may_mint(&handler).await {
-                    note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, SIGN_IN_CHECK).await;
+                    note_local_changes_for(&mut local, &mut progress, store_id, &link_id, SIGN_IN_CHECK).await;
                 }
                 backoff = crate::link_retry::Backoff::new(handler.link_retry());
                 continue;
@@ -478,7 +485,7 @@ async fn run_loop(handler: RpcHandler, endpoint: LinkEndpoint, key_id: Uuid, lin
             } else {
                 warn!("Vault link for store {} to {} dropped: {}", store_id, endpoint, e);
             }
-            note_local_changes_for(&mut local_rx, &mut progress, store_id, &link_id, next.wait).await;
+            note_local_changes_for(&mut local, &mut progress, store_id, &link_id, next.wait).await;
         }
     }
 }
@@ -490,6 +497,8 @@ mod convergence;
 mod keyring;
 mod reconcile;
 mod inbound;
+mod inbox;
+mod local_changes;
 mod outbound;
 mod reports;
 mod out_of_step;
@@ -503,6 +512,8 @@ use convergence::*;
 use keyring::*;
 use reconcile::*;
 use inbound::*;
+use inbox::*;
+use local_changes::*;
 use outbound::*;
 use reports::*;
 use out_of_step::*;
