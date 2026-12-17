@@ -34,7 +34,7 @@ use pimble_core::metanode::Query;
 use pimble_crdt::matching::compare;
 use pimble_rpc::{MatchHit, MatchNodesRequest, MatchPlace, MatchNodesResponse, PresenceFrame, SearchResultItem, StorePeople, WhoCanOpenResponse};
 
-use crate::backend::{Backend, ChangeStream, Entries, Moved, NodeInit, PresenceStream, StoreCapabilities, SyncedDoc};
+use crate::backend::{Backend, ChangeStream, Entries, Made, Moved, NodeInit, PresenceStream, StoreCapabilities, SyncedDoc, Unsaved};
 use crate::ApiError;
 
 /// Which of a router's backends: the order they were added in, the first
@@ -349,12 +349,12 @@ impl Backend for Router {
         self.of(store).apply(store, node, update, client_id).await
     }
 
-    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<NodeId, ApiError> {
+    async fn create_node(&self, store: StoreId, parent: NodeId, init: NodeInit, place: Place) -> Result<Made, ApiError> {
         self.gate(store, Write::Structure)?;
         self.of(store).create_node(store, parent, init, place).await
     }
 
-    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<NodeId, ApiError> {
+    async fn create_attachment(&self, store: StoreId, host: NodeId, init: NodeInit) -> Result<Made, ApiError> {
         let write = if init.node_type == node_types::DISCUSSION { Write::Discussion } else { Write::Structure };
         self.gate(store, write)?;
         self.of(store).create_attachment(store, host, init).await
@@ -385,12 +385,12 @@ impl Backend for Router {
         self.of(from).transplant(from, node, to, parent, place).await
     }
 
-    async fn delete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn delete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         self.gate(store, Write::Structure)?;
         self.of(store).delete(store, node).await
     }
 
-    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<(), ApiError> {
+    async fn undelete(&self, store: StoreId, node: NodeId) -> Result<Unsaved, ApiError> {
         self.gate(store, Write::Structure)?;
         self.of(store).undelete(store, node).await
     }
@@ -501,7 +501,7 @@ impl Backend for Router {
 
     /// Gated like any structural write; the store's backend says whether it
     /// can mount at all.
-    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(NodeId, MountRef), ApiError> {
+    async fn create_mount(&self, store: StoreId, parent: NodeId, source_store: StoreId, source_node: NodeId, title: Option<String>) -> Result<(Made, MountRef), ApiError> {
         self.gate(store, Write::Structure)?;
         self.of(store).create_mount(store, parent, source_store, source_node, title).await
     }

@@ -114,7 +114,7 @@ async fn through_the_relay_a_reader_cannot_write_and_nothing_outside_the_share_i
     assert_eq!(bob.list_stores().await.unwrap().iter().find(|s| s.id == store_id).unwrap().access, StoreAccess::Read);
     let refused = |result: Result<(), pimble_client::ClientError>| assert_eq!(result.expect_err("a reader's replica refuses writes").to_string(), StoreAccess::READ_ONLY_REFUSAL);
     refused(bob.create_node(store_id, Some(shared), "document", "no").await.map(|_| ()));
-    refused(bob.delete_node(store_id, fx.inside).await);
+    refused(bob.delete_node(store_id, fx.inside).await.map(|_| ()));
     let changes = base64::engine::general_purpose::STANDARD.encode(NodeDoc::from_plain_text("no").unwrap().save());
     refused(bob.apply_edit(store_id, fx.inside, "bob", EditOperation::IncrementalChanges { changes }).await);
     write_text(&alice, store_id, fx.inside, "alice", "and sunscreen").await;

@@ -183,7 +183,8 @@ impl From<Moved> for MovedWire {
 
 impl From<MovedWire> for Moved {
     fn from(m: MovedWire) -> Self {
-        Moved { node: m.node, left_shares: m.left_shares }
+        // Whether a file holds it yet does not cross: the node stands.
+        Moved { node: m.node, left_shares: m.left_shares, unsaved: None }
     }
 }
 

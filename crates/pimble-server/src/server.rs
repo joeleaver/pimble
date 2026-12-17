@@ -364,6 +364,7 @@ impl PimbleServer {
             // The folder watches too, for the same reason: each is a task
             // that merges into the stores this server holds.
             handler.stop_folder_watches();
+            handler.stop_flush_retries();
             handler.stop_notices();
             handler.stop_links().await;
             handler.relay().stop().await;

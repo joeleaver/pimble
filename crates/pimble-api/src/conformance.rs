@@ -49,10 +49,10 @@ pub async fn run(b: &dyn Backend, fx: Fixture, capabilities: StoreCapabilities) 
     passed.push("capabilities");
 
     // ── Create, at each kind of place ────────────────────────────────────
-    let a = b.create_node(store, root, document("A"), Place::Last).await.expect("create A");
-    let bb = b.create_node(store, root, document("B"), Place::Last).await.expect("create B");
-    let c = b.create_node(store, root, document("C"), Place::First).await.expect("create C");
-    let d = b.create_node(store, root, document("D"), Place::After(a)).await.expect("create D");
+    let a = b.create_node(store, root, document("A"), Place::Last).await.expect("create A").node;
+    let bb = b.create_node(store, root, document("B"), Place::Last).await.expect("create B").node;
+    let c = b.create_node(store, root, document("C"), Place::First).await.expect("create C").node;
+    let d = b.create_node(store, root, document("D"), Place::After(a)).await.expect("create D").node;
     assert_eq!(titles(b, fx, root).await, ["C", "A", "D", "B"], "create: places");
     passed.push("create");
 

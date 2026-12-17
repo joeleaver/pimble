@@ -25,6 +25,9 @@ pub struct CreateMountResponse {
     /// filled in from the registry). Callers use this directly rather than
     /// reconstructing one locally, since only the server knows the hint.
     pub mount_ref: MountRef,
+    /// As in `CreateNodeResponse`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
 }
 
 /// Request to get mount state

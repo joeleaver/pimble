@@ -210,23 +210,61 @@ impl LocalStore {
     /// change every other computer merges, and two computers rewriting it at
     /// once is how a sync tool makes conflict copies. Its `modified_at`
     /// follows the documents to within ten minutes.
+    ///
+    /// A document whose file cannot be written (another program holds it)
+    /// keeps no other from being written: it stays dirty, for the next
+    /// flush, and the first such error is the answer once the rest are
+    /// done. After [`LocalStore::FLUSH_GIVES_UP_AFTER`] failures in a row
+    /// the folder itself is refusing, and the flush stops there.
     pub async fn flush(&mut self) -> Result<()> {
         let dirty: Vec<NodeId> = self.dirty.iter().copied().collect();
-        let wrote = !dirty.is_empty();
+        let mut wrote = false;
+        let mut failed = None;
+        let mut in_a_row = 0;
         for node_id in dirty {
-            self.write_node(node_id).await?;
-            self.dirty.remove(&node_id);
+            match self.write_node(node_id).await {
+                Ok(()) => {
+                    self.dirty.remove(&node_id);
+                    wrote = true;
+                    in_a_row = 0;
+                }
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    in_a_row += 1;
+                    if in_a_row == Self::FLUSH_GIVES_UP_AFTER {
+                        break;
+                    }
+                }
+            }
         }
 
         let stale = Utc::now() - chrono::Duration::minutes(10);
-        if self.manifest_changed() || (wrote && self.manifest_base.modified_at < stale) {
+        if in_a_row < Self::FLUSH_GIVES_UP_AFTER && (self.manifest_changed() || (wrote && self.manifest_base.modified_at < stale)) {
             self.manifest.modified_at = Utc::now();
-            self.write_manifest().await?;
+            if let Err(e) = self.write_manifest().await {
+                failed.get_or_insert(e);
+            }
         }
 
         self.trim();
-        debug!("Flushed store {} to disk", self.id);
-        Ok(())
+        match failed {
+            Some(e) => Err(e),
+            None => {
+                debug!("Flushed store {} to disk", self.id);
+                Ok(())
+            }
+        }
+    }
+
+    /// How many documents in a row a flush fails to write before it stops:
+    /// each may have waited out a held file (`pimble_host::Disk::rename`).
+    const FLUSH_GIVES_UP_AFTER: usize = 3;
+
+    /// The documents whose latest edits no file holds yet, in id order.
+    pub fn unsaved_nodes(&self) -> Vec<NodeId> {
+        let mut ids: Vec<NodeId> = self.dirty.iter().copied().collect();
+        ids.sort_by_key(|id| id.0);
+        ids
     }
 
     /// Put `ids` on the disk now: each one not written yet is written (as
@@ -290,6 +328,8 @@ mod tests {
     use crate::local::test_support::*;
     use pimble_core::Place;
     use pimble_crdt::NodeDoc;
+    use pimble_host::disk::faulty::{Faulted, Faults, FaultyDisk};
+    use pimble_host::{Disk, Runtime};
     use pimble_host::disk::testfs as tfs;
     use tempfile::tempdir;
 
@@ -525,5 +565,55 @@ mod tests {
         store.flush().await.unwrap();
         assert_ne!(before(b_id), b_before);
         assert_eq!(LocalStore::open(&store_path).await.unwrap().get_node(b_id).await.unwrap().metadata.title, "B renamed");
+    }
+
+    /// A store on a disk that can be made to fail, with `n` saved children.
+    async fn on_a_faulty_disk(dir: &std::path::Path, n: usize) -> (LocalStore, Faults, Vec<NodeId>) {
+        let (disk, faults) = FaultyDisk::over(Disk::default());
+        let mut store = LocalStore::create_on(&disk, &Runtime::default(), &dir.join("s.pimble"), "Store", None, None, 2).await.unwrap();
+        let root = store.root_node_id();
+        let mut ids = Vec::new();
+        for _ in 0..n {
+            ids.push(store.create_node(Node::document("Note"), Some(root)).await.unwrap().0);
+        }
+        store.flush().await.unwrap();
+        (store, faults, ids)
+    }
+
+    /// Each of `ids` awake and to be written again.
+    async fn edit_all(store: &mut LocalStore, ids: &[NodeId]) {
+        store.set_open(ids.iter().copied().collect());
+        store.wake(ids).await.unwrap();
+        for id in ids {
+            store.mark_dirty(*id);
+        }
+    }
+
+    /// One file another program holds keeps no other note from being saved,
+    /// and is saved itself once it is let go.
+    #[tokio::test]
+    async fn a_file_that_cannot_be_written_holds_up_no_other() {
+        let dir = tempdir().unwrap();
+        let (mut store, faults, ids) = on_a_faulty_disk(dir.path(), 6).await;
+        edit_all(&mut store, &ids).await;
+        faults.fail(Faulted::Rename, &ids[2].to_string(), 1);
+        let error = store.flush().await.unwrap_err();
+        assert!(error.to_string().contains("Access is denied"), "{error}");
+        assert_eq!(store.unsaved_nodes(), vec![ids[2]]);
+        store.flush().await.unwrap();
+        assert!(store.unsaved_nodes().is_empty());
+    }
+
+    /// A folder that takes nothing is not tried for every document.
+    #[tokio::test]
+    async fn a_flush_stops_when_the_folder_takes_nothing() {
+        let dir = tempdir().unwrap();
+        let (mut store, faults, ids) = on_a_faulty_disk(dir.path(), 6).await;
+        edit_all(&mut store, &ids).await;
+        faults.fail(Faulted::Rename, "nodes", LocalStore::FLUSH_GIVES_UP_AFTER);
+        assert!(store.flush().await.is_err());
+        assert_eq!(store.unsaved_nodes().len(), 6, "it stopped at the third failure: no fourth was tried");
+        store.flush().await.unwrap();
+        assert!(store.unsaved_nodes().is_empty());
     }
 }

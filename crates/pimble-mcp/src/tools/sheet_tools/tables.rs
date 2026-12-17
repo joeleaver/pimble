@@ -11,6 +11,7 @@ use rmcp::{tool, tool_router};
 
 use super::params::*;
 use super::*;
+use crate::tools::told;
 
 #[tool_router(router = tables_router, vis = "pub(super)")]
 impl Pimble {
@@ -29,9 +30,9 @@ impl Pimble {
         // tables carry no note token, so its formulas do not depend on it.
         let home = NodeRef { store: parent.store, node: pimble_core::NodeId::new() };
         let content = ops::new_sheet_content(&name, &p.columns, &p.rows, p.keep_as_typed, home, SheetBook::local_today())?;
-        let addr = self.api.create(parent, pimble_core::Place::Last, recipes::sheet(&title, Some(content))?).await?;
+        let (addr, unsaved) = self.api.create_telling(parent, pimble_core::Place::Last, recipes::sheet(&title, Some(content))?).await?;
         self.present(addr).await;
-        Ok(format!("Created the sheet {}; get_table shows its table.", self.describe(addr).await))
+        Ok(told(format!("Created the sheet {}; get_table shows its table.", self.describe(addr).await), unsaved))
     }
 
     /// Create a table in a sheet node, with its columns and first rows, in

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use pimble_api::backend::Unsaved;
 use pimble_api::names::label;
 use pimble_api::rpc::RpcBackend;
 use pimble_api::{Addr, ApiError, Edited, Pimble as Api};
@@ -44,6 +45,8 @@ mod people_tests;
 mod presence_tests;
 #[cfg(test)]
 mod text_edit_tests;
+#[cfg(test)]
+mod unsaved_tests;
 
 const INSTRUCTIONS: &str = "\
 Pimble is the person's personal information manager: stores hold trees of nodes, each node \
@@ -395,6 +398,15 @@ pub struct StoreParam {
     pub store: String,
 }
 
+/// `said`, and after it that the change it tells of is on no file yet, when
+/// that is so (docs/DOCS_AT_REST_CONTRACT.md "When a file cannot be written"):
+/// the agent is told as the person would be.
+fn told(said: String, unsaved: Unsaved) -> String {
+    match unsaved {
+        Some(unsaved) => format!("{}\n{unsaved}", said.trim_end()),
+        None => said,
+    }
+}
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Pimble {

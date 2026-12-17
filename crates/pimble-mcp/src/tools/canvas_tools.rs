@@ -35,7 +35,7 @@ use serde::Deserialize;
 
 use pimble_api::{label, recipes, Addr};
 
-use super::{type_name, Pimble};
+use super::{told, type_name, Pimble};
 
 #[path = "canvas_copy.rs"]
 mod canvas_copy;
@@ -3674,14 +3674,14 @@ impl Pimble {
             .filter(|t| !t.trim().is_empty())
             .or_else(|| p.picture.as_deref().map(picture_title))
             .unwrap_or_else(|| "Canvas".to_string());
-        let addr = self.api.create(parent, Place::Last, recipes::canvas(&title, content, picture.is_some())).await?;
+        let (addr, unsaved) = self.api.create_telling(parent, Place::Last, recipes::canvas(&title, content, picture.is_some())).await?;
         let node = self.api.node(addr).await?;
         self.on_canvas(&Target { addr, node, text_canvas: None }, touched).await;
         let mut out = format!("Made the canvas {}.", self.describe(addr).await);
         if !ids.is_empty() {
             out.push_str(&format!("\nIts elements:\n{}", made(&p.elements, &ids)));
         }
-        Ok(out)
+        Ok(told(out, unsaved))
     }
 
     /// Put a canvas into a note's text: a picture file to mark up (the picture

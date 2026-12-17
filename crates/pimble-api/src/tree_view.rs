@@ -197,7 +197,7 @@ impl Pimble {
         let mut out = Vec::new();
         let went = |from: Addr, to: StoreId, moved: Moved| {
             let addr = Addr { store: to, node: moved.node };
-            MovedTo { addr, new_link: addr != from, left_shares: moved.left_shares.len() }
+            MovedTo { addr, new_link: addr != from, left_shares: moved.left_shares.len(), unsaved: moved.unsaved }
         };
         for step in &plan.steps {
             match step {

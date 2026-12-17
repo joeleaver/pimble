@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 
-use super::{crdt, NodeParam, Pimble};
+use super::{crdt, told, NodeParam, Pimble};
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SplitNoteParams {
@@ -86,9 +86,9 @@ impl Pimble {
             Some(markdown) => recipes::document_from_markdown(&p.title, markdown)?,
             None => recipes::document(&p.title),
         };
-        let addr = self.api.create(parent, Place::Last, init).await?;
+        let (addr, unsaved) = self.api.create_telling(parent, Place::Last, init).await?;
         self.present(addr).await;
-        Ok(format!("Created {}", self.describe(addr).await))
+        Ok(told(format!("Created {}", self.describe(addr).await), unsaved))
     }
 
     /// Split a long text note by its headings of one level (the highest level
@@ -116,7 +116,7 @@ impl Pimble {
         for (child, title) in &split.children {
             out.push_str(&format!("- {title} ({})\n", child.link()));
         }
-        Ok(out)
+        Ok(told(out, split.unsaved))
     }
 
     /// Rename a node.
@@ -210,7 +210,7 @@ impl Pimble {
                 out.push_str(&format!(" It left {} share(s): members there see it as deleted.", to.left_shares));
             }
         }
-        Ok(out)
+        Ok(told(out, moved.into_iter().find_map(|to| to.unsaved)))
     }
 
     /// Delete a node and everything under it. Undoable: undelete_node, or the app's
@@ -219,8 +219,8 @@ impl Pimble {
     pub(super) async fn delete_node(&self, Parameters(p): Parameters<NodeParam>) -> Result<String, String> {
         let addr = self.resolve(&p.node).await?;
         self.api.can_delete(&[addr]).await?;
-        self.api.delete(addr).await?;
-        Ok(format!("Deleted {} (undelete_node puts it back).", addr.link()))
+        let unsaved = self.api.delete(addr).await?;
+        Ok(told(format!("Deleted {} (undelete_node puts it back).", addr.link()), unsaved))
     }
 
     /// Put a deleted node back where it was.
@@ -231,8 +231,8 @@ impl Pimble {
             Some(url) => Addr { store: url.store, node: url.node },
             None => self.resolve(&p.node).await?,
         };
-        self.api.undelete(addr).await?;
-        Ok(format!("Put back {}", self.describe(addr).await))
+        let unsaved = self.api.undelete(addr).await?;
+        Ok(told(format!("Put back {}", self.describe(addr).await), unsaved))
     }
 }
 
