@@ -25,6 +25,8 @@ mod host;
 mod structure;
 mod themes;
 #[cfg(all(test, feature = "native"))]
+mod held_tests;
+#[cfg(all(test, feature = "native"))]
 mod theme_tests;
 
 pub use api::{api_command, presence_frame};
@@ -98,54 +100,16 @@ fn failed(e: ApiError) -> Option<BackendEvent> {
 pub async fn process_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<BackendEvent> {
     let asked = crate::protocol::Asked::of(&cmd);
     // What was asked, for the log when it fails: an error the window shows
-    // ("Node not found: ...") says nothing of which request met it. Cut
-    // short, since a command may carry a document's bytes.
-    let what = described(&cmd, 300);
+    // ("Node not found: ...") says nothing of which request met it. A
+    // warning reaches diagnostics, so it names the command and its ids and
+    // nothing the person wrote (docs/DIAGNOSTICS_CONTRACT.md).
+    let what = cmd.described();
     let answer = match api_command(ctx, cmd).await {
         Ok(event) => event,
         Err(cmd) => host_command(ctx, cmd).await,
     };
     if let Some(BackendEvent::Error { message }) = &answer {
-        tracing::warn!("{what} failed: {message}");
+        tracing::warn!("{what} failed: {}", crate::protocol::unquoted(message));
     }
     crate::protocol::Asked::answer(asked, answer)
-}
-
-/// `value`'s `Debug` text, at most `limit` bytes of it: formatting stops
-/// there, so a command carrying a document's bytes costs no more than a short one.
-fn described(value: &impl std::fmt::Debug, limit: usize) -> String {
-    struct Bounded {
-        text: String,
-        limit: usize,
-    }
-    impl std::fmt::Write for Bounded {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            for c in s.chars() {
-                if self.text.len() + c.len_utf8() > self.limit {
-                    self.text.push_str("...");
-                    return Err(std::fmt::Error);
-                }
-                self.text.push(c);
-            }
-            Ok(())
-        }
-    }
-    let mut out = Bounded { text: String::new(), limit };
-    let _ = std::fmt::write(&mut out, format_args!("{value:?}"));
-    out.text
-}
-
-#[cfg(test)]
-mod tests {
-    use super::described;
-
-    #[test]
-    fn a_command_is_described_short_whatever_it_carries() {
-        let short = described(&("GetNode", 7), 300);
-        assert_eq!(short, "(\"GetNode\", 7)");
-        let long = described(&vec![0u8; 100_000], 40);
-        assert!(long.len() <= 43 && long.ends_with("..."), "{long}");
-        let wide = described(&"ééééé", 4);
-        assert!(wide.starts_with("\"é") && wide.ends_with("..."), "{wide}");
-    }
 }

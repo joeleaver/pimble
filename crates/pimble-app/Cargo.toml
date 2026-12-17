@@ -128,6 +128,8 @@ web-sys = { version = "0.3", optional = true, features = [
 wasm-bindgen = { version = "0.2", optional = true }
 
 [dev-dependencies]
+# The disk whose writes fail, for the import's tests.
+pimble-host = { workspace = true, features = ["test-disk"] }
 tempfile = "3"
 # rinch's headless harness, for tests that mount a view (`app/tree_row_tests.rs`).
 rinch = { git = "https://github.com/joeleaver/rinch.git", branch = "main", default-features = false, features = [

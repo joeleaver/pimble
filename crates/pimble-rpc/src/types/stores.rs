@@ -49,6 +49,21 @@ pub struct CloseStoreRequest {
     pub store_id: StoreId,
 }
 
+/// Request to write what is not on disk yet (`saveStore`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveStoreRequest {
+    pub store_id: StoreId,
+}
+
+/// What is still not on disk after a `saveStore`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveStoreResponse {
+    /// The nodes whose latest edits no file holds yet.
+    pub unsaved: Vec<pimble_core::NodeId>,
+    /// Why, in the first failure's words; `None` when everything was saved.
+    pub reason: Option<String>,
+}
+
 /// Request to list all open stores
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListStoresRequest {}

@@ -157,7 +157,8 @@ async fn a_reply_in_a_discussion_tells_the_others_who_wrote_in_it() {
     let discussion = bob
         .create_attachment(fx.store_id, fx.inside, pimble_core::node_types::DISCUSSION, "Packing list", Some(pimble_discussion::new_content(None)), Default::default())
         .await
-        .expect("a discussion");
+        .expect("a discussion")
+        .node_id;
     post(&bob, fx.store_id, discussion, Author::new(&bob_id, "bob"), "Who brings the tent?", "2026-11-23T10:00:00.000Z").await;
     let arrived = wait_until(Duration::from_secs(30), || async {
         alice.get_node(fx.store_id, discussion).await.is_ok_and(|n| NodeDoc::load(&n.content).is_ok_and(|d| pimble_discussion::Discussion::of_node(&d).read().messages.len() == 1))

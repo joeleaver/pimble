@@ -49,11 +49,17 @@ const NOTICE_MS: u32 = 8000;
 /// and it says what the server said (docs/NODE_DOCUMENT_CONTRACT.md section 5,
 /// "Roles").
 pub(crate) fn show_notice(store: AppStore, message: String) {
+    show_notice_for(store, message, NOTICE_MS);
+}
+
+/// [`show_notice`], for `ms`: for one that takes longer to read and is said
+/// nowhere else.
+pub(crate) fn show_notice_for(store: AppStore, message: String, ms: u32) {
     if let Some(handle) = NOTICE_TIMEOUT.with(|slot| slot.borrow_mut().take()) {
         clear_timeout(handle);
     }
     store.notice.set(message);
-    let timeout = set_timeout(NOTICE_MS, move || {
+    let timeout = set_timeout(ms, move || {
         NOTICE_TIMEOUT.with(|slot| {
             slot.borrow_mut().take();
         });
@@ -201,8 +207,12 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
                 nodes::node_moved(store, tree_state, store_id, node_id, old_parent_id, new_parent_id);
             }
 
-            BackendEvent::NodeCreated { store_id, parent_id, node_id, request } => {
+            BackendEvent::NodeCreated { store_id, parent_id, node_id, request, unsaved } => {
                 nodes::node_created(store, tree_state, store_id, parent_id, node_id, request);
+                if let Some(sentence) = unsaved {
+                    tracing::warn!("Node {node_id:?} in store {store_id} was made but is not saved yet: {sentence}");
+                    show_notice(store, sentence.clone());
+                }
             }
 
             BackendEvent::AttachmentCreated { store_id, host_id, node_id, request } => {
@@ -355,17 +365,20 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
 
             BackendEvent::HostedStoreCreated { name, store_id } => stores::hosted_store_created(store, name, store_id),
 
-            BackendEvent::Imported { store_id, parent_id, node_id, title, count } => {
-                stores::imported(store, tree_state, store_id, parent_id, node_id, title, count);
+            BackendEvent::Imported { store_id, parent_id, node_id, title, count, left_out } => {
+                stores::imported(store, tree_state, store_id, parent_id, node_id, title, count, left_out);
             }
 
             BackendEvent::ImportFailed { message } => {
-                tracing::warn!("Import failed: {message}");
+                tracing::warn!("Import failed: {}", crate::protocol::unquoted(message));
                 show_notice(store, message.clone());
             }
 
+            // An import asks, and reads the answer itself.
+            BackendEvent::StoreSaved { .. } => {}
+
             BackendEvent::Notice { message } => {
-                tracing::info!("Notice: {message}");
+                tracing::info!("Notice: {}", crate::protocol::unquoted(message));
                 show_notice(store, message.clone());
             }
 

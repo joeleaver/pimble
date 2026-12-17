@@ -100,7 +100,7 @@ pub(super) fn connection_failed(store: AppStore, message: &str) {
 pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
     // The adapter says which request failed, so its modal gets
     // the sentence (docs/API_CONTRACT.md wave 5).
-    tracing::warn!("{asked:?} failed: {message}");
+    tracing::warn!("{asked:?} failed: {}", crate::protocol::unquoted(message));
     let message = &plain_words(message);
     use crate::protocol::Asked;
     match asked {
@@ -139,7 +139,7 @@ pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
 /// `BackendEvent::Error`: a request failed. The person is told in a passing
 /// notice; the connection that carried the answer is fine.
 pub(super) fn error(store: AppStore, message: &str) {
-    tracing::error!("Backend error: {}", message);
+    tracing::error!("Backend error: {}", crate::protocol::unquoted(message));
     crate::inbox::answers_lost();
     let message = plain_words(message);
     if untracked(|| store.deleted_modal_pending.get()) {

@@ -4,7 +4,7 @@
 use pimble_core::{MountRef, Node, NodeId, Place, StoreId};
 
 use pimble_rpc::{
-    ApplyEditRequest, CreateMountRequest, CreateNodeRequest, DeleteNodeRequest, EditOperation,
+    ApplyEditRequest, CreateMountRequest, CreateMountResponse, CreateNodeRequest, CreateNodeResponse, DeleteNodeRequest, EditOperation,
     GetChildrenRequest, GetMountStateRequest, GetNodeRequest, GetNodesRequest, ListDeletedRequest,
     MoveNodeRequest, MoveNodeResponse, MoveNodesRequest, MoveNodesResponse, PimbleApiClient,
     ResolveLinkRequest, TransplantNodeRequest, TransplantNodeResponse, UndeleteNodeRequest,
@@ -36,7 +36,8 @@ impl PimbleClient {
         Ok(response.nodes)
     }
 
-    /// Create a new node
+    /// Create a new node. Whether a file holds it yet is
+    /// [`PimbleClient::create_node_with`]'s to say.
     pub async fn create_node(
         &self,
         store_id: StoreId,
@@ -54,6 +55,7 @@ impl PimbleClient {
             Place::Last,
         )
         .await
+        .map(|made| made.node_id)
     }
 
     /// Create a new node that starts with `content` (a yrs update merged into
@@ -67,7 +69,7 @@ impl PimbleClient {
         content: Option<Vec<u8>>,
         custom: std::collections::HashMap<String, serde_json::Value>,
         place: Place,
-    ) -> Result<NodeId> {
+    ) -> Result<CreateNodeResponse> {
         use base64::Engine;
         let request = CreateNodeRequest {
             store_id,
@@ -79,9 +81,7 @@ impl PimbleClient {
             place,
         };
 
-        let response = self.client.create_node(request).await.map_err(rpc_error)?;
-
-        Ok(response.node_id)
+        self.client.create_node(request).await.map_err(rpc_error)
     }
 
     /// Create an attachment of `host_id` (a discussion on it) that starts
@@ -94,7 +94,7 @@ impl PimbleClient {
         title: impl Into<String>,
         content: Option<Vec<u8>>,
         custom: std::collections::HashMap<String, serde_json::Value>,
-    ) -> Result<NodeId> {
+    ) -> Result<CreateNodeResponse> {
         use base64::Engine;
         let request = pimble_rpc::types::CreateAttachmentRequest {
             store_id,
@@ -107,7 +107,6 @@ impl PimbleClient {
         self.client
             .create_attachment(request)
             .await
-            .map(|r| r.node_id)
             .map_err(rpc_error)
     }
 
@@ -168,25 +167,25 @@ impl PimbleClient {
             .map_err(rpc_error)
     }
 
-    /// Delete a node and its subtree (a tombstone; see `undelete_node`).
-    pub async fn delete_node(&self, store_id: StoreId, node_id: NodeId) -> Result<()> {
+    /// Delete a node and its subtree (a tombstone; see `undelete_node`). The
+    /// answer is the sentence that says no file holds the change yet, when
+    /// that is so.
+    pub async fn delete_node(&self, store_id: StoreId, node_id: NodeId) -> Result<Option<String>> {
         let request = DeleteNodeRequest { store_id, node_id };
 
-        self.client.delete_node(request).await.map_err(rpc_error)?;
-
-        Ok(())
+        self.client.delete_node(request).await.map(|done| done.unsaved).map_err(rpc_error)
     }
 
     /// Bring a deleted node and what the same deletion took with it back.
-    pub async fn undelete_node(&self, store_id: StoreId, node_id: NodeId) -> Result<()> {
+    /// Answers as `delete_node` does.
+    pub async fn undelete_node(&self, store_id: StoreId, node_id: NodeId) -> Result<Option<String>> {
         let request = UndeleteNodeRequest { store_id, node_id };
 
         self.client
             .undelete_node(request)
             .await
-            .map_err(rpc_error)?;
-
-        Ok(())
+            .map(|done| done.unsaved)
+            .map_err(rpc_error)
     }
 
     /// Move a node to a new parent. The answer names the id the node has
@@ -297,7 +296,8 @@ impl PimbleClient {
     // Mount Operations
     // ========================================================================
 
-    /// Create a mount point node in a store
+    /// Create a mount point node in a store. Whether a file holds it yet is
+    /// [`PimbleClient::make_mount`]'s to say.
     pub async fn create_mount(
         &self,
         store_id: StoreId,
@@ -314,9 +314,14 @@ impl PimbleClient {
             title,
         };
 
-        let response = self.client.create_mount(request).await.map_err(rpc_error)?;
+        let made = self.make_mount(request).await?;
 
-        Ok((response.node_id, response.mount_ref))
+        Ok((made.node_id, made.mount_ref))
+    }
+
+    /// [`PimbleClient::create_mount`], with the server's whole answer.
+    pub async fn make_mount(&self, request: CreateMountRequest) -> Result<CreateMountResponse> {
+        self.client.create_mount(request).await.map_err(rpc_error)
     }
 
     /// Get the state of a mount point

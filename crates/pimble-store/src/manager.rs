@@ -644,13 +644,21 @@ impl StoreManager {
         Ok(())
     }
 
-    /// Flush all stores to disk
+    /// The documents of `store_id` no file holds the latest edits of yet
+    /// (`LocalStore::unsaved_nodes`).
+    pub fn unsaved_nodes(&self, store_id: StoreId) -> Result<Vec<NodeId>> {
+        Ok(self.local(store_id)?.unsaved_nodes())
+    }
+
+    /// Flush all stores to disk: every one is tried, and the first error is
+    /// the answer.
     pub async fn flush_all(&mut self) -> Result<()> {
+        let mut answer = Ok(());
         for store in self.local_stores.values_mut() {
-            store.flush().await?;
+            answer = answer.and(store.flush().await);
         }
         self.trim();
-        Ok(())
+        answer
     }
 
     /// Get the root node ID for a store

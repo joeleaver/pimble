@@ -238,8 +238,14 @@ impl RpcHandler {
             // The store now holds bytes of the writer's format: it says so
             // before they are announced to anyone (and a no-op merge, which
             // holds nothing new, raises nothing).
+            // The manifest's file may be held by another program: the merge
+            // stands and the store is of that format from here on, so the
+            // edit is announced like any, and no document is written before
+            // a flush has written the manifest.
             if effect.changed || effect.stored {
-                manager.raise_format(store_id, writer.format).await.map_err(to_rpc_error)?;
+                if let Err(e) = manager.raise_format(store_id, writer.format).await {
+                    warn!("Store {}: its manifest could not be written yet: {}", store_id, e);
+                }
             }
             let tree = manager.tree(store_id).map_err(to_rpc_error)?;
             let missing = tree.entry(node_id).and_then(|e| e.parked.clone());

@@ -351,7 +351,12 @@ pub(super) fn hosted_store_created(store: AppStore, name: &String, store_id: &Op
     store.new_store_modal_error.set(String::new());
 }
 
+/// How long what an import left out stays in the status bar: it names notes,
+/// and is said once.
+const LEFT_OUT_NOTICE_MS: u32 = 120_000;
+
 /// `BackendEvent::Imported`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn imported(
     store: AppStore,
     tree_state: UseTreeReturn,
@@ -360,10 +365,23 @@ pub(super) fn imported(
     node_id: &NodeId,
     title: &String,
     count: &usize,
+    left_out: &crate::import::LeftOut,
 ) {
     tracing::info!("Imported {node_id:?} ({count} nodes)");
     let notes = if *count == 1 { "1 note".to_string() } else { format!("{count} notes") };
-    show_notice(store, format!("Imported \"{title}\" ({notes})."));
+    if left_out.is_empty() {
+        show_notice(store, format!("Imported \"{title}\" ({notes})."));
+    } else {
+        tracing::warn!(
+            "The import under {node_id:?} left out {} notes, the text of {} and {} pictures; {} are not saved yet: {}",
+            left_out.notes.len(),
+            left_out.texts.len(),
+            left_out.pictures,
+            left_out.unsaved,
+            crate::protocol::unquoted(left_out.reason.as_deref().unwrap_or("no reason given")),
+        );
+        super::show_notice_for(store, format!("Imported \"{title}\" ({notes}). {}", left_out.sentences()), LEFT_OUT_NOTICE_MS);
+    }
     // The parent's list has a new entry: fetch it, and open the
     // parent so the import is in view.
     let root = store.root_node_id(*store_id);

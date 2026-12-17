@@ -54,6 +54,8 @@ struct Headless {
     resolved: Rc<RefCell<VecDeque<Vec<u8>>>>,
     wake: Rc<tokio::sync::Notify>,
     last_error: RefCell<Option<String>>,
+    /// What the tool changed that is on no file yet, said after its answer.
+    unsaved: Rc<RefCell<Option<String>>>,
 }
 
 impl HostCalls for Headless {
@@ -94,11 +96,17 @@ impl HostCalls for Headless {
 
     fn api_call(&self, call: u64, bytes: &[u8]) {
         let (backend, plugin_id, name, approval) = (self.backend.clone(), self.plugin_id.clone(), self.name.clone(), self.approval.clone());
-        let (resolved, wake) = (self.resolved.clone(), self.wake.clone());
+        let (resolved, wake, untold) = (self.resolved.clone(), self.wake.clone(), self.unsaved.clone());
         let request = decode_json::<ApiCall>(bytes);
         tokio::task::spawn_local(async move {
             let reply = match request {
-                Ok(request) => execute(&*backend, &plugin_id, &name, &approval, request).await,
+                Ok(request) => {
+                    let (reply, unsaved) = execute(&*backend, &plugin_id, &name, &approval, request).await;
+                    if unsaved.is_some() {
+                        *untold.borrow_mut() = unsaved;
+                    }
+                    reply
+                }
                 Err(e) => pimble_plugin_abi::api::ApiReply::error(pimble_api::ApiError::Refused { sentence: format!("a call the host could not read: {e}") }),
             };
             resolved.borrow_mut().push_back(encode_json(&Resolution { call, reply }));
@@ -128,11 +136,18 @@ pub async fn run(plugin: &Plugin, backend: Arc<dyn Backend>, request: &ToolReque
         resolved: Rc::new(RefCell::new(VecDeque::new())),
         wake: Rc::new(tokio::sync::Notify::new()),
         last_error: RefCell::new(None),
+        unsaved: Rc::default(),
     });
     let calls: Rc<dyn HostCalls> = host.clone();
     let key = register_host(&calls);
     let answered = drive(plugin, key, &host, request).await;
     forget_host(key);
+    let answered = answered.map(|mut answer| {
+        if let Some(unsaved) = host.unsaved.borrow_mut().take() {
+            answer.said = format!("{}\n{unsaved}", answer.said);
+        }
+        answer
+    });
     answered.map_err(|failure| match failure {
         Failure::Trapped(why) => {
             let why = host.last_error.borrow().clone().unwrap_or(why);

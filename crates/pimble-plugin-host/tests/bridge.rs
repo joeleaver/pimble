@@ -136,7 +136,7 @@ fn entry_calls_cross_the_bridge_within_the_approval() {
     let f = fixture("hello");
     let backend = RpcBackend::over(f.rt.block_on(PimbleClient::connect(&f.url)).unwrap());
     let approval = Approval { stores: Approved::Only(vec![f.store]), write: false };
-    let run = |call: ApiCall| f.rt.block_on(execute(&backend, "hello-viewer", "Hello viewer", &approval, call));
+    let run = |call: ApiCall| f.rt.block_on(execute(&backend, "hello-viewer", "Hello viewer", &approval, call)).0;
     let titles = |reply: ApiReply| match reply {
         ApiReply::Entries { entries } => {
             assert_eq!(entries.store, f.store);

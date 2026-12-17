@@ -32,6 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+#[cfg(feature = "test-disk")]
+pub mod faulty;
+#[cfg(not(target_arch = "wasm32"))]
+mod held;
 mod memory;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -152,15 +156,18 @@ pub trait DiskBackend: Send + Sync + fmt::Debug {
     /// header, finished last).
     async fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()>;
 
-    /// Put a file's contents on the disk (`fsync`). `Ok(false)` when the file
-    /// could not be opened to sync (absent, most likely); an error only when
-    /// the sync itself failed.
+    /// Put a file's contents on the disk (`fsync`). `Ok(false)` when there is
+    /// no such file; an error when it could not be opened to sync, or the
+    /// sync failed: nothing then says its contents are on the disk.
     async fn sync_file(&self, path: &Path) -> io::Result<bool>;
     /// Put a directory's entries (a rename in it) on the disk. Best effort:
     /// not every platform opens a directory as a file.
     async fn sync_dir(&self, path: &Path);
 
-    /// Rename a file or directory, replacing a file at `to`.
+    /// Rename a file or directory, replacing a file at `to`. Every write that
+    /// replaces a file ends here, so the native disk waits out another
+    /// program holding `to` open for a moment (`held`, Windows); a lasting
+    /// refusal is an error.
     async fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Copy a file's bytes to `to`, answering how many.
     async fn copy(&self, from: &Path, to: &Path) -> io::Result<u64>;
@@ -212,7 +219,11 @@ pub trait DiskBackend: Send + Sync + fmt::Debug {
         tmp.push(".tmp");
         let tmp_path = PathBuf::from(tmp);
         self.write_private(&tmp_path, bytes).await?;
-        self.rename(&tmp_path, path).await
+        if let Err(e) = self.rename(&tmp_path, path).await {
+            let _ = self.remove_file(&tmp_path).await;
+            return Err(e);
+        }
+        Ok(())
     }
 }
 

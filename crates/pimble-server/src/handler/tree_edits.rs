@@ -5,7 +5,7 @@ use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
 use pimble_core::{Node, NodeId, StoreId};
 use pimble_crdt::TreeEdit;
-use pimble_rpc::{CreateAttachmentRequest, CreateNodeRequest, CreateNodeResponse, DeleteNodeRequest, EmptyResponse, StoreChangeKind, to_rpc_error, UndeleteNodeRequest};
+use pimble_rpc::{CreateAttachmentRequest, CreateNodeRequest, CreateNodeResponse, DeleteNodeRequest, StoreChangeKind, to_rpc_error, TreeEditResponse, UndeleteNodeRequest};
 use pimble_store::StoreManager;
 use tracing::info;
 
@@ -47,30 +47,31 @@ impl RpcHandler {
         let mut metadata = manager.get_node_without_content(store_id, node_id).map_err(to_rpc_error)?.metadata;
         change(&mut metadata);
         let edit = manager.update_node_metadata(store_id, node_id, metadata).await.map_err(to_rpc_error)?;
-        self.publish_metadata_edit(manager, store_id, node_id, edit).await
+        self.publish_metadata_edit(manager, store_id, node_id, edit).await;
+        Ok(())
     }
 
     /// The tail of every metadata write: flush, broadcast, index. Takes the
-    /// manager's lock from the caller that made `edit` under it.
+    /// manager's lock from the caller that made `edit` under it. A flush that
+    /// fails is logged and tried again: the edit stands.
     pub(super) async fn publish_metadata_edit(
         &self,
         mut manager: tokio::sync::RwLockWriteGuard<'_, StoreManager>,
         store_id: StoreId,
         node_id: NodeId,
         edit: TreeEdit,
-    ) -> Result<(), ErrorObjectOwned> {
+    ) {
         if edit.is_empty() {
             // The store writes only what differs, and nothing did: no
             // flush, no broadcast (decision 8 applies to a client's resend
             // of the same metadata as much as to a peer's).
-            return Ok(());
+            return;
         }
-        manager.flush(store_id).await.map_err(to_rpc_error)?;
+        self.flush_edit(&mut manager, store_id, &edit.node_ids()).await;
         drop(manager);
 
         self.broadcast_tree_edit(store_id, &edit, &[(node_id, StoreChangeKind::MetadataUpdated { node_id })], None).await;
         self.enqueue_index_event(store_id, IndexEvent::Upsert(node_id)).await;
-        Ok(())
     }
 
     pub(super) async fn handle_create_node(
@@ -82,10 +83,7 @@ impl RpcHandler {
         authorize(&principal, request.store_id, Access::Write)?;
         self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
-        info!(
-            "Creating {} node '{}' in store {}",
-            request.node_type, request.title, request.store_id
-        );
+        info!("Creating {} node in store {}", request.node_type, request.store_id);
 
         let notices_wanted = writes_here(ext, &principal) && request.content.is_some();
         let mut node = Node::new(&request.node_type);
@@ -119,10 +117,10 @@ impl RpcHandler {
 
         // A node that is created and never edited again has no other flush
         // point; without this it exists only in memory until shutdown.
-        manager
-            .flush(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
+        // When its file cannot be written the node still stands, in memory
+        // until a later flush writes it: it is announced and answered like any
+        // other, and the answer's `unsaved` says so.
+        let unsaved = self.flush_made(&mut manager, request.store_id, node_id).await;
 
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::NodeCreated { node_id, parent_id })], None).await;
@@ -131,7 +129,7 @@ impl RpcHandler {
             self.notice_write(request.store_id, node_id, None);
         }
 
-        Ok(CreateNodeResponse { node_id })
+        Ok(CreateNodeResponse { node_id, unsaved })
     }
 
     pub(super) async fn handle_create_attachment(
@@ -176,21 +174,21 @@ impl RpcHandler {
             return Err(read_only_error());
         }
         let (node_id, edit) = manager.create_attachment(request.store_id, node, host_id).await.map_err(to_rpc_error)?;
-        manager.flush(request.store_id).await.map_err(to_rpc_error)?;
+        let unsaved = self.flush_made(&mut manager, request.store_id, node_id).await;
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::AttachmentChanged { node_id, host_id, live: true })], None).await;
         self.enqueue_index_event(request.store_id, IndexEvent::Upsert(node_id)).await;
         if notices_wanted {
             self.notice_write(request.store_id, node_id, None);
         }
-        Ok(CreateNodeResponse { node_id })
+        Ok(CreateNodeResponse { node_id, unsaved })
     }
 
     pub(super) async fn handle_delete_node(
         &self,
         ext: &Extensions,
         request: DeleteNodeRequest,
-    ) -> Result<EmptyResponse, ErrorObjectOwned> {
+    ) -> Result<TreeEditResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
         self.require_readable(ext, request.store_id).await?;
@@ -225,10 +223,7 @@ impl RpcHandler {
         // one was not, and a deletion lived only in memory until something
         // else happened to flush the store, so a hard kill brought a deleted
         // node (a mount, in the bug report) back on restart.
-        manager
-            .flush(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
+        let unsaved = self.flush_edit(&mut manager, request.store_id, &edit.node_ids()).await;
 
         drop(manager);
         // A deleted subtree may contain mount nodes; stop reporting their
@@ -248,14 +243,14 @@ impl RpcHandler {
             self.enqueue_index_event(request.store_id, IndexEvent::Remove(node_id)).await;
         }
 
-        Ok(EmptyResponse {})
+        Ok(TreeEditResponse { unsaved })
     }
 
     pub(super) async fn handle_undelete_node(
         &self,
         ext: &Extensions,
         request: UndeleteNodeRequest,
-    ) -> Result<EmptyResponse, ErrorObjectOwned> {
+    ) -> Result<TreeEditResponse, ErrorObjectOwned> {
         let principal = principal_of(ext);
         authorize(&principal, request.store_id, Access::Write)?;
         self.require_readable(ext, request.store_id).await?;
@@ -263,7 +258,7 @@ impl RpcHandler {
         info!("Undeleting node {} in store {}", request.node_id, request.store_id);
         let (store_id, node_id) = (request.store_id, request.node_id);
 
-        let (edit, parent_id, restored) = {
+        let (edit, parent_id, restored, unsaved) = {
             let mut manager = self.store_manager.write().await;
             // The tombstone and the list it goes back into, like a delete.
             if let Some(reach) = Reach::of(&manager, &principal, store_id) {
@@ -280,8 +275,8 @@ impl RpcHandler {
             let node = manager.get_node_without_content(store_id, node_id).map_err(to_rpc_error)?;
             let parent_id = node.parent_id.unwrap_or_else(|| manager.root_node_id(store_id).unwrap_or(node_id));
             let restored = manager.tree(store_id).map_err(to_rpc_error)?.subtree_ids(node_id).unwrap_or_else(|_| vec![node_id]);
-            manager.flush(store_id).await.map_err(to_rpc_error)?;
-            (edit, parent_id, restored)
+            let unsaved = self.flush_edit(&mut manager, store_id, &edit.node_ids()).await;
+            (edit, parent_id, restored, unsaved)
         };
 
         // Back under its parent: `NodeCreated` is what a subscriber does
@@ -291,6 +286,6 @@ impl RpcHandler {
             self.enqueue_index_event(store_id, IndexEvent::Upsert(id)).await;
         }
 
-        Ok(EmptyResponse {})
+        Ok(TreeEditResponse { unsaved })
     }
 }

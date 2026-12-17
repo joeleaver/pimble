@@ -8,7 +8,7 @@ use pimble_core::{NodeId, RemoteEndpoint, Store, StoreAccess, StoreId, StoreKind
 use pimble_rpc::{
     AddRemoteStoreRequest, CloseStoreRequest, CreateStoreRequest, GetStoreSyncRequest,
     GetStoreSyncResponse, ListRemoteStoresRequest, OpenStoreRequest, PimbleApiClient,
-    RemoveReplicaRequest, SetStoreSyncRequest,
+    RemoveReplicaRequest, SaveStoreRequest, SaveStoreResponse, SetStoreSyncRequest,
 };
 
 use super::{rpc_error, PimbleClient};
@@ -75,6 +75,11 @@ impl PimbleClient {
         self.client.close_store(request).await.map_err(rpc_error)?;
 
         Ok(())
+    }
+
+    /// Write what is not on disk yet, and hear what could not be.
+    pub async fn save_store(&self, store_id: StoreId) -> Result<SaveStoreResponse> {
+        self.client.save_store(SaveStoreRequest { store_id }).await.map_err(rpc_error)
     }
 
     /// List all open stores

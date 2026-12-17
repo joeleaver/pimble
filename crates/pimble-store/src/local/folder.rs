@@ -337,16 +337,19 @@ impl LocalStore {
     }
 
     /// Write `manifest.json`, merging first what another computer wrote to
-    /// it since this process last read or wrote it (rule 2).
+    /// it since this process last read or wrote it (rule 2). A manifest that
+    /// is there and cannot be read is not written over: what it says now
+    /// would be lost. The manifest stays changed and a later flush writes it.
     pub(super) async fn write_manifest(&mut self) -> Result<()> {
         let path = self.path.join(Self::MANIFEST_FILE);
-        if let Ok(on_disk) = self.disk.read(&path).await {
-            if Some(content_hash(&on_disk)) != self.manifest_hash {
-                match serde_json::from_slice::<StoreManifest>(&on_disk) {
-                    Ok(theirs) => self.take_manifest(theirs),
-                    Err(e) => warn!("Store {}: manifest.json changed on disk but does not parse ({}); writing over it", self.id, e),
-                }
-            }
+        match self.disk.read(&path).await {
+            Ok(on_disk) if Some(content_hash(&on_disk)) != self.manifest_hash => match serde_json::from_slice::<StoreManifest>(&on_disk) {
+                Ok(theirs) => self.take_manifest(theirs),
+                Err(e) => warn!("Store {}: manifest.json changed on disk but does not parse ({}); writing over it", self.id, e),
+            },
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
         let json = serde_json::to_string_pretty(&self.manifest)?;
         atomic_write(&self.disk, &path, &json).await?;

@@ -52,7 +52,7 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
                 match answer {
                     Ok((children_store_id, children)) => ctx.emit(BackendEvent::ChildrenLoaded { store_id, parent_id: node_id, children_store_id, children }),
                     Err(e) => {
-                        tracing::info!("The children of {node_id} in store {store_id} could not be read: {}", error_message(&e));
+                        tracing::info!("The children of {node_id} in store {store_id} could not be read: {}", crate::protocol::unquoted(&error_message(&e)));
                         ctx.emit(BackendEvent::ChildrenNotLoaded { store_id, parent_id: node_id });
                     }
                 }
@@ -341,7 +341,7 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             Ok((state, mount_ref)) => Some(BackendEvent::MountStateChanged { store_id, node_id, state, mount_ref }),
             Err(e) if pressed => failed(e),
             Err(e) => {
-                tracing::info!("The state of mount {node_id} in store {store_id} could not be read: {}", error_message(&e));
+                tracing::info!("The state of mount {node_id} in store {store_id} could not be read: {}", crate::protocol::unquoted(&error_message(&e)));
                 None
             }
         },

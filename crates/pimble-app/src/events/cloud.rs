@@ -66,7 +66,7 @@ pub(super) fn status_changed(
 
 /// `BackendEvent::CloudError`.
 pub(super) fn error(store: AppStore, op: &CloudOp, message: &String) {
-    tracing::warn!("Cloud {:?} failed: {}", op, message);
+    tracing::warn!("Cloud {:?} failed: {}", op, crate::protocol::unquoted(message));
     match op {
         CloudOp::SignIn | CloudOp::SignOut => {
             store.account_modal_busy.set(false);

@@ -39,6 +39,8 @@ pub enum BackendCommand {
     CreateStore { path: String, name: String },
     OpenStore { path: String },
     CloseStore { store_id: StoreId },
+    /// Write what is not on disk yet, now. Answers `StoreSaved`.
+    SaveStore { store_id: StoreId },
     /// List every store the server currently has open. Used to discover a
     /// store the server opened implicitly to resolve a mount (decision 4) —
     /// the client sees its id in `ChildrenLoaded.children_store_id` before it

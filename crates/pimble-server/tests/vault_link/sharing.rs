@@ -359,7 +359,7 @@ async fn a_readers_replica_reads_everything_and_writes_nothing() {
     let heads_before: HashMap<VaultDocId, u64> = env.h_admin.vault_list_docs(store_id).await.unwrap().into_iter().map(|d| (d.doc_id, d.head)).collect();
     let refused = |result: Result<(), pimble_client::ClientError>| assert_eq!(result.expect_err("a reader's replica refuses writes").to_string(), pimble_core::StoreAccess::READ_ONLY_REFUSAL);
     refused(bob.create_node(store_id, Some(shared), "document", "no").await.map(|_| ()));
-    refused(bob.delete_node(store_id, inside).await);
+    refused(bob.delete_node(store_id, inside).await.map(|_| ()));
     let changes = base64::engine::general_purpose::STANDARD.encode(NodeDoc::from_plain_text("no").unwrap().save());
     refused(bob.apply_edit(store_id, inside, "bob", EditOperation::IncrementalChanges { changes }).await);
     refused(bob.edit_node(store_id, inside, "bob", |doc, now| doc.set_title("no", now)).await);

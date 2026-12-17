@@ -92,6 +92,10 @@ online**, the format is recorded with the store, not only judged between live pe
   format never goes down: every path that writes the manifest (rename, root change, the
   folder merge, which already takes the higher `version`) keeps the higher `format` and
   `version`.
+- **A manifest that cannot be written for now** (another program holds the file): the
+  format stands raised in memory, so the gate judges by it and the edit is announced like
+  any. Every document write tries the manifest first and is not made until it is written,
+  so the folder never holds a document its manifest does not name.
 - **The old apps' existing check does the rest on disk.** Today's apps refuse to open a
   manifest whose `version` is not 3 or 4 (`pimble-store/src/local/open.rs`,
   `StoreError::UnsupportedFormat`). So when a store's `format` first becomes 2, the manifest's

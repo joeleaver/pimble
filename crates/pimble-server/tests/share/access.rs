@@ -19,7 +19,7 @@ async fn a_reader_reads_the_share_and_cannot_write() {
     let refused = |result: Result<(), pimble_client::ClientError>| assert_eq!(result.expect_err("a reader's replica refuses writes").to_string(), StoreAccess::READ_ONLY_REFUSAL);
     refused(carol.create_node(store_id, Some(shared), "document", "no").await.map(|_| ()));
     refused(carol.move_node(store_id, fx.leaf, shared, Place::Last).await.map(|_| ()));
-    refused(carol.delete_node(store_id, fx.inside).await);
+    refused(carol.delete_node(store_id, fx.inside).await.map(|_| ()));
     refused(carol.edit_node(store_id, fx.inside, "carol", |doc, now| doc.set_title("no", now)).await);
     let changes = base64::engine::general_purpose::STANDARD.encode(NodeDoc::from_plain_text("no").unwrap().save());
     refused(carol.apply_edit(store_id, fx.inside, "carol", EditOperation::IncrementalChanges { changes }).await);
@@ -61,7 +61,7 @@ async fn a_commenter_starts_a_discussion_and_changes_nothing_else() {
 
     let refused = |result: Result<(), pimble_client::ClientError>| assert_eq!(result.expect_err("a commenter's replica refuses the note").to_string(), StoreAccess::COMMENT_ONLY_REFUSAL);
     refused(carol.create_node(store_id, Some(shared), "document", "no").await.map(|_| ()));
-    refused(carol.delete_node(store_id, fx.inside).await);
+    refused(carol.delete_node(store_id, fx.inside).await.map(|_| ()));
     let changes = base64::engine::general_purpose::STANDARD.encode(NodeDoc::from_plain_text("no").unwrap().save());
     refused(carol.apply_edit(store_id, fx.inside, "carol", EditOperation::IncrementalChanges { changes }).await);
 
@@ -69,7 +69,8 @@ async fn a_commenter_starts_a_discussion_and_changes_nothing_else() {
     let talk = carol
         .create_attachment(store_id, fx.inside, pimble_core::node_types::DISCUSSION, "Enough socks?", Some(new_content(None)), HashMap::new())
         .await
-        .expect("a commenter starts a discussion");
+        .expect("a commenter starts a discussion")
+        .node_id;
     post(&carol, store_id, talk, "Three pairs?", "carol").await.expect("a commenter posts in a discussion");
 
     // The owner sees it on the note, and answers.

@@ -215,7 +215,7 @@ impl Running {
                         });
                     }
                     call => {
-                        let reply = f.rt.block_on(execute(f.app.backend(), &self.plugin.0, &self.plugin.1, &approval, call));
+                        let (reply, _) = f.rt.block_on(execute(f.app.backend(), &self.plugin.0, &self.plugin.1, &approval, call));
                         self.instance.resolve(id, reply);
                     }
                 }

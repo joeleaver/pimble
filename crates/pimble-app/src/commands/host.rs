@@ -52,6 +52,16 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             }
         }
 
+        BackendCommand::SaveStore { store_id } => {
+            let Some(c) = ctx.host.as_ref() else {
+                return Some(BackendEvent::Error { message: "Not connected".into() });
+            };
+            match c.save_store(store_id).await {
+                Ok(saved) => Some(BackendEvent::StoreSaved { store_id, unsaved: saved.unsaved, reason: saved.reason }),
+                Err(e) => Some(BackendEvent::Error { message: e.to_string() }),
+            }
+        }
+
         BackendCommand::ListStores => {
             let Some(c) = ctx.host.as_ref() else {
                 return Some(not_connected());

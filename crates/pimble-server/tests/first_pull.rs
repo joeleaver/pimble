@@ -251,7 +251,7 @@ async fn a_mount_of_a_folder_still_to_come_waits_for_it() {
     let (other, other_root) = bob.create_store(bob_dir.path().join("other.pimble"), "Other").await.unwrap();
     // As another device of Bob's would have made it, which holds the folder.
     let made = Node::mount_with_ref(MountRef { source_store: fx.store_id, source_node: late, source_path: None, source_remote: None });
-    let mount = bob.create_node_with(other, Some(other_root), node_types::MOUNT, "Late", None, made.metadata.custom, Place::Last).await.expect("the mount is here first");
+    let mount = bob.create_node_with(other, Some(other_root), node_types::MOUNT, "Late", None, made.metadata.custom, Place::Last).await.expect("the mount is here first").node_id;
     assert!(matches!(bob.get_mount_state(other, mount).await.unwrap().0, MountState::Connecting));
 
     env.relay.restore();
@@ -284,7 +284,7 @@ async fn a_mount_does_not_wait_for_a_share_that_ended() {
         client.open_store(&path).await.unwrap();
 
         let made = Node::mount_with_ref(MountRef { source_store: owner.id, source_node: NodeId::new(), source_path: None, source_remote: None });
-        let mount = client.create_node_with(other, Some(other_root), node_types::MOUNT, "Trips", None, made.metadata.custom, Place::Last).await.unwrap();
+        let mount = client.create_node_with(other, Some(other_root), node_types::MOUNT, "Trips", None, made.metadata.custom, Place::Last).await.unwrap().node_id;
         let state = client.get_mount_state(other, mount).await.unwrap().0;
         assert_eq!(matches!(state, MountState::Connecting), !over, "ended: {over}, {state:?}");
     }
