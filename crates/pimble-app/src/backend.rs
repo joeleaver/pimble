@@ -527,7 +527,7 @@ mod import_tests {
         server.start().await.unwrap();
         let c = Arc::new(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap());
         let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
-        let (event_tx, _event_rx) = crossbeam_channel::unbounded();
+        let (_ui, crate::protocol::BackendSide { events: event_tx, .. }) = crate::protocol::channels();
         let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap()), "test"));
         let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };
