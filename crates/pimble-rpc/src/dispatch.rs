@@ -152,23 +152,19 @@ pub fn subscribe<S: crate::PimbleApiServer>(server: Arc<S>, ext: Extensions, met
 const SINK_BUFFER: usize = 16;
 
 /// One notification's `result`, already serialized (what jsonrpsee's
-/// `SubscriptionMessage` is).
+/// `SubscriptionMessage` is). Clones, one per subscriber, share its text.
 #[derive(Debug, Clone)]
-pub struct SubscriptionMessage(Box<RawValue>);
+pub struct SubscriptionMessage(Arc<RawValue>);
 
 impl SubscriptionMessage {
     /// `value` serialized as a notification's `result`.
     pub fn from_json(value: &impl Serialize) -> Result<Self, serde_json::Error> {
-        serde_json::value::to_raw_value(value).map(Self)
+        serde_json::value::to_raw_value(value).map(|raw| Self(raw.into()))
     }
 
     /// The `result`'s JSON text.
     pub fn as_raw(&self) -> &RawValue {
         &self.0
-    }
-
-    pub fn into_raw(self) -> Box<RawValue> {
-        self.0
     }
 }
 

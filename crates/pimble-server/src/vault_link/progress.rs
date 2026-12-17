@@ -230,17 +230,22 @@ impl Progress {
     /// A change to a document, whoever made it (this device, or another's
     /// applied here): its report is due a debounce from now.
     pub(super) fn note_report_due(&mut self, store_id: StoreId, change: &LocalChange) {
-        if !self.reports_ok {
-            return;
-        }
         let LocalChange::Store(notif) = change else { return };
         if notif.store_id != store_id {
             return;
         }
         if let Some(node_id) = document_of(&notif.change_kind) {
-            let due = self.runtime.now() + self.report_debounce;
-            self.report_due.insert(VaultDocId::Node(node_id).as_str(), due);
+            self.report_is_due(node_id);
         }
+    }
+
+    /// `node_id` changed: its report is due a debounce from now.
+    pub(super) fn report_is_due(&mut self, node_id: NodeId) {
+        if !self.reports_ok {
+            return;
+        }
+        let due = self.runtime.now() + self.report_debounce;
+        self.report_due.insert(VaultDocId::Node(node_id).as_str(), due);
     }
 
     /// The soonest report due, if any.

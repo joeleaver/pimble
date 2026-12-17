@@ -131,47 +131,7 @@ pub(super) async fn full_reconcile(
             progress.waiting.clear(&doc_id, Side::Send);
             continue;
         }
-        // The vector and the diff are read again together, under one lock:
-        // an edit merged since the check above is in both or in neither.
-        let (local_sv, diff) = match doc_diff(handler, store_id, &doc_id, &known).await {
-            Ok(read) => read,
-            // A document whose file is gone or broken here waits, marked, for
-            // its file (docs/DOCS_AT_REST_CONTRACT.md section 5); the others
-            // are sent.
-            Err(e) if pimble_store::StoreError::is_unreadable_message(&e.to_string()) => {
-                warn!("Vault link for store {} doc {:?}: not sent: {}", store_id, doc_id, e);
-                progress.mark_dirty(&doc_id);
-                refused = true;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        if !progress.parts_ok && diff.len() > MAX_CATCH_UP_BLOB {
-            warn!(
-                "Vault link for store {} doc {:?}: a catch-up push of {} bytes is over what the remote takes in one blob, and it takes nothing in parts; the document waits",
-                store_id, doc_id, diff.len()
-            );
-            progress.mark_dirty(&doc_id);
-            progress.waiting.hold(&doc_id, Side::Send, protocol::TOO_LARGE_FOR_REMOTE);
-            refused = true;
-            continue;
-        }
-        // A document's first blob is its whole integrated state: the diff from
-        // an empty vector (`known` is empty for an unseen document). An update
-        // parked here behind a gap is not in it: a parked update is not sent on
-        // by the device that parked it (docs/CONVERGENCE_CONTRACT.md wave 2);
-        // it came from a log, which still has it, and the device that holds
-        // what it waits for sends both. `push_full` sends the same.
-        match append_blob(handler, client, store_id, doc_id.clone(), key_id, link_id, &diff, echoes, progress).await? {
-            Appended::Yes => {
-                progress.set_known(&doc_id, &local_sv);
-                progress.clear_dirty(&doc_id);
-            }
-            Appended::Refused => {
-                progress.mark_dirty(&doc_id);
-                refused = true;
-            }
-        }
+        refused |= !push_owed(handler, client, store_id, &doc_id, &known, key_id, link_id, progress, echoes).await?;
     }
     if refused {
         // `dirty_all` stood for every document; the refused ones are
@@ -189,6 +149,91 @@ pub(super) async fn full_reconcile(
     }
     progress.save_if_unsaved().await;
 
+    Ok(())
+}
+
+/// Send what `doc_id` has beyond `known`, the state the remote is known to
+/// hold of it (empty for one it has never seen: the whole document). `false`
+/// when it could not go and waits, marked, for a later connect; every other
+/// document still goes.
+#[allow(clippy::too_many_arguments)]
+async fn push_owed(
+    handler: &RpcHandler,
+    client: &PimbleClient,
+    store_id: StoreId,
+    doc_id: &VaultDocId,
+    known: &[u8],
+    key_id: Uuid,
+    link_id: &str,
+    progress: &mut Progress,
+    echoes: &Arc<EchoTracker>,
+) -> anyhow::Result<bool> {
+    // The vector and the diff are read together, under one lock: an edit
+    // merged since the caller looked is in both or in neither.
+    let (local_sv, diff) = match doc_diff(handler, store_id, doc_id, known).await {
+        Ok(read) => read,
+        // A document whose file is gone or broken here waits, marked, for
+        // its file (docs/DOCS_AT_REST_CONTRACT.md section 5); the others
+        // are sent.
+        Err(e) if pimble_store::StoreError::is_unreadable_message(&e.to_string()) => {
+            warn!("Vault link for store {} doc {:?}: not sent: {}", store_id, doc_id, e);
+            progress.mark_dirty(doc_id);
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
+    if !progress.parts_ok && diff.len() > MAX_CATCH_UP_BLOB {
+        warn!(
+            "Vault link for store {} doc {:?}: a catch-up push of {} bytes is over what the remote takes in one blob, and it takes nothing in parts; the document waits",
+            store_id, doc_id, diff.len()
+        );
+        progress.mark_dirty(doc_id);
+        progress.waiting.hold(doc_id, Side::Send, protocol::TOO_LARGE_FOR_REMOTE);
+        return Ok(false);
+    }
+    // A document's first blob is its whole integrated state: the diff from
+    // an empty vector (`known` is empty for an unseen document). An update
+    // parked here behind a gap is not in it: a parked update is not sent on
+    // by the device that parked it (docs/CONVERGENCE_CONTRACT.md wave 2);
+    // it came from a log, which still has it, and the device that holds
+    // what it waits for sends both. `push_full` sends the same.
+    match append_blob(handler, client, store_id, doc_id.clone(), key_id, link_id, &diff, echoes, progress).await? {
+        Appended::Yes => {
+            progress.set_known(doc_id, &local_sv);
+            progress.clear_dirty(doc_id);
+            Ok(true)
+        }
+        Appended::Refused => {
+            progress.mark_dirty(doc_id);
+            Ok(false)
+        }
+    }
+}
+
+/// Send the documents that changed here while the link was busy
+/// ([`LocalChanges::during`]), as many as are waiting now, each once and as
+/// it is. Each is marked until it is out, so one the connection drops under
+/// is the next reconcile's.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn send_changed(
+    handler: &RpcHandler,
+    client: &PimbleClient,
+    store_id: StoreId,
+    key_id: Uuid,
+    link_id: &str,
+    echoes: &Arc<EchoTracker>,
+    progress: &mut Progress,
+    local: &mut LocalChanges,
+) -> anyhow::Result<()> {
+    for _ in 0..local.waiting() {
+        let Some(doc_id) = local.next_to_send() else { break };
+        progress.mark_dirty(&doc_id);
+        if !may_push(handler, store_id, &doc_id).await {
+            continue;
+        }
+        let known = if progress.keyring.remote_docs.contains(&doc_id.as_str()) { progress.known(&doc_id) } else { pimble_crdt::empty_state_vector() };
+        local.during(store_id, link_id, push_owed(handler, client, store_id, &doc_id, &known, key_id, link_id, progress, echoes)).await?;
+    }
     Ok(())
 }
 
