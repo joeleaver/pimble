@@ -28,6 +28,7 @@ mod view;
 
 pub(crate) use links::{follow_resolution, reveal_in_tree};
 pub(crate) use panes::rejudge_panes;
+pub(crate) use view::row_expanded;
 use links::restore_resolved;
 use view::{apply_view, take_node};
 

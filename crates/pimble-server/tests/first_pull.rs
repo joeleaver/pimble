@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use jsonrpsee::core::client::Subscription;
 use pimble_client::PimbleClient;
-use pimble_core::{AuthMethod, MountState, NodeId, RemoteEndpoint, Store, StoreId};
+use pimble_core::{node_types, AuthMethod, MountRef, MountState, Node, NodeId, Place, RemoteEndpoint, Store, StoreId, SyncState};
 use pimble_host::runtime::{BoxFuture, HeavyJob, Instant, RuntimeBackend, SleepFuture, Task, TokioRuntime};
 use pimble_host::Runtime;
 use pimble_rpc::{EditOperation, MemberRole, StoreChangeKind, StoreChangedNotification};
@@ -208,7 +208,7 @@ async fn a_root_added_to_a_replica_is_awaited_on_its_own() {
     // A mount of it waits as well, though the store itself has synced before.
     let (other, other_root) = bob.create_store(bob_dir.path().join("other.pimble"), "Other").await.unwrap();
     let (mount, _) = bob.create_mount(other, other_root, fx.store_id, fx.private, None).await.expect("the second share is mounted before it lands");
-    assert_eq!(bob.get_mount_state(other, mount).await.unwrap().0, MountState::Connecting);
+    assert!(matches!(bob.get_mount_state(other, mount).await.unwrap().0, MountState::Connecting));
     let mut mount_changes = bob.subscribe_store_changes(other).await.unwrap();
 
     let mut changes = bob.subscribe_store_changes(fx.store_id).await.unwrap();
@@ -227,6 +227,35 @@ async fn a_root_added_to_a_replica_is_awaited_on_its_own() {
     .await
     .expect("the mount is told its source is here");
     bob.get_children(other, mount).await.expect("and lists it");
+
+    bob_server.stop().await.unwrap();
+    alice_server.stop().await.unwrap();
+}
+
+/// A mount of a folder that has not come waits for it although the root of
+/// its store is here: an encrypted link that is not in step says only that
+/// more may be on its way.
+#[tokio::test]
+async fn a_mount_of_a_folder_still_to_come_waits_for_it() {
+    let env = spawn_env().await;
+    let (mut alice_server, alice, alice_dir) = start_local_server().await;
+    let fx = hosted_fixture(&env, &alice, alice_dir.path()).await;
+    share_with_bob(&alice, &env, fx.store_id, fx.shared, "Holiday Plans").await;
+    let (mut bob_server, bob, bob_dir) = member_device(&env, BOB, &fx).await;
+
+    env.relay.cut();
+    let behind = wait_until(SETTLE_DEADLINE, || async { !matches!(bob.get_store_sync(fx.store_id).await.unwrap().1, SyncState::Synced { .. }) }).await;
+    assert!(behind, "the link notices the cut");
+    let late = alice.create_node(fx.store_id, Some(fx.shared), "document", "Late").await.unwrap();
+    let (other, other_root) = bob.create_store(bob_dir.path().join("other.pimble"), "Other").await.unwrap();
+    // As another device of Bob's would have made it, which holds the folder.
+    let made = Node::mount_with_ref(MountRef { source_store: fx.store_id, source_node: late, source_path: None, source_remote: None });
+    let mount = bob.create_node_with(other, Some(other_root), node_types::MOUNT, "Late", None, made.metadata.custom, Place::Last).await.expect("the mount is here first");
+    assert!(matches!(bob.get_mount_state(other, mount).await.unwrap().0, MountState::Connecting));
+
+    env.relay.restore();
+    let listed = wait_until(SETTLE_DEADLINE, || async { bob.get_children(other, mount).await.is_ok() && !matches!(bob.get_mount_state(other, mount).await.unwrap().0, MountState::Connecting) }).await;
+    assert!(listed, "it lists the folder once it is here");
 
     bob_server.stop().await.unwrap();
     alice_server.stop().await.unwrap();

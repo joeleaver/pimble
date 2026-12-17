@@ -152,16 +152,23 @@ impl RpcHandler {
     /// have yet is that moment, and reads as a link that has not synced this
     /// session, never as `Live` over what may be an empty replica.
     ///
-    /// A source node that is not here while the store still awaits a root
-    /// (`Store::awaited_roots`) is `Connecting` whatever the link says:
-    /// there are no children to ask for, and the state changes when it
-    /// lands, which is when a client asks.
+    /// A source node that is not here is `Connecting` while the store still
+    /// awaits a root (`Store::awaited_roots`), whatever the link says, and
+    /// while the link has not caught up: there are no children to ask for,
+    /// and the state changes when there are, which is when a client asks.
     pub(super) async fn mount_state_of_open_source(&self, source: StoreId, source_node: NodeId) -> MountState {
-        {
+        let source_here = {
             let manager = self.store_manager.read().await;
-            if !manager.awaited_roots(source).is_empty() && manager.tree(source).is_ok_and(|tree| !tree.is_held(source_node)) {
+            let here = manager.tree(source).map_or(true, |tree| tree.is_held(source_node));
+            if !here && !manager.awaited_roots(source).is_empty() {
                 return MountState::Connecting;
             }
+            here
+        };
+        // An encrypted link says nothing about what is here, except that
+        // what is not may still be on its way.
+        if !source_here && self.vault_link_state(source).await.is_some_and(|state| !matches!(state, SyncState::Synced { .. })) {
+            return MountState::Connecting;
         }
         let link = self.links.read().await.get(&source).map(|h| (h.state(), h.last_sync()));
         let link = match link {
@@ -174,8 +181,8 @@ impl RpcHandler {
         match link {
             None => MountState::Live,
             Some((SyncState::Synced { .. }, _)) => MountState::Live,
-            Some((_, Some(last_sync))) => MountState::Cached { last_sync },
-            Some((_, None)) => MountState::Connecting,
+            Some((_, Some(last_sync))) if source_here => MountState::Cached { last_sync },
+            Some(_) => MountState::Connecting,
         }
     }
 

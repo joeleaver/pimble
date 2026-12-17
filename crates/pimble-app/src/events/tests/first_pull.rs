@@ -158,7 +158,7 @@ fn a_remembered_folder_opens_when_the_root_arrives() {
     let (store, events, commands) = store_with_events();
     let (opened, root) = awaited_share();
     let store_id = opened.id;
-    let mut folder = Node::new(pimble_core::node_types::FOLDER, "Packing");
+    let mut folder = Node::document("Packing");
     folder.parent_id = Some(root);
     store.expanded.update(|e| {
         e.insert((store_id, folder.id));
@@ -167,12 +167,64 @@ fn a_remembered_folder_opens_when_the_root_arrives() {
     pump(store);
     assert!(!commands.try_iter().any(|c| asks_children(&c, folder.id)) && !store.children_pending_any());
 
-    // With another share here the store's remembered rows are asked for, and
-    // this one is not under it.
+    // With another share here the store's remembered rows are asked for all
+    // the same, and this one's listing is refused.
     store.children_asked(store_id, folder.id);
     events.send(BackendEvent::ChildrenNotLoaded { store_id, parent_id: folder.id }).unwrap();
     events.send(syncing(store_id, Vec::new(), root)).unwrap();
     events.send(BackendEvent::ChildrenLoaded { store_id, parent_id: root, children_store_id: store_id, children: vec![crate::state::row_entry(&folder)] }).unwrap();
     pump(store);
     assert!(commands.try_iter().any(|c| asks_children(&c, folder.id)), "the folder opens");
+}
+
+/// A mount left expanded whose source is still arriving is not asked for its
+/// children, however often the list it is in is taken again: the state that
+/// says it can be read asks.
+#[test]
+fn an_expanded_mount_waits_for_its_source() {
+    use pimble_core::MountState;
+    let (store, events, commands) = store_with_events();
+    let opened = pimble_core::Store::new_local("Home", "/tmp/home.pimble".into());
+    let (store_id, root) = (opened.id, opened.root_node_id);
+    store.upsert_store(opened);
+    let (source_store, source_node) = (StoreId::new(), NodeId::new());
+    let mount_ref = pimble_core::MountRef { source_store, source_node, source_path: None, source_remote: None };
+    let mut mount = Node::document("Trips");
+    mount.node_type = pimble_core::node_types::MOUNT.to_string();
+    mount.parent_id = Some(root);
+    store.expanded.update(|e| {
+        e.insert((store_id, mount.id));
+    });
+    let listed = || BackendEvent::ChildrenLoaded { store_id, parent_id: root, children_store_id: store_id, children: vec![crate::state::row_entry(&mount)] };
+    events.send(listed()).unwrap();
+    pump(store);
+    store.set_mount_state(store_id, mount.id, MountState::Connecting, mount_ref);
+    events.send(listed()).unwrap();
+    pump(store);
+    assert!(!commands.try_iter().any(|c| asks_children(&c, mount.id)), "there is nothing to list yet");
+    crate::events::row_expanded(store, store_id, mount.id);
+    let pressed: Vec<BackendCommand> = commands.try_iter().collect();
+    assert!(pressed.iter().any(|c| matches!(c, BackendCommand::GetMountState { node_id, .. } if *node_id == mount.id)), "opening its row tries the source again");
+    assert!(!pressed.iter().any(|c| asks_children(c, mount.id)));
+
+    events
+        .send(BackendEvent::RemoteStoreChange {
+            store_id,
+            change_kind: pimble_rpc::StoreChangeKind::MountStateChanged { node_id: mount.id, state: MountState::Live },
+            source_client_id: None,
+        })
+        .unwrap();
+    pump(store);
+    assert!(commands.try_iter().any(|c| asks_children(&c, mount.id)), "and it opens once there is");
+
+    // Refused after all (the source folder was not here): nothing is said,
+    // and it is asked for again when that folder arrives.
+    events.send(BackendEvent::ChildrenNotLoaded { store_id, parent_id: mount.id }).unwrap();
+    let mut source = Node::document("Trips");
+    source.id = source_node;
+    let view = pimble_api::View { store: source_store, nodes: vec![crate::state::row_entry(&source)], lists: Vec::new(), gone: Vec::new() };
+    events.send(BackendEvent::Shown { view }).unwrap();
+    pump(store);
+    assert!(untracked(|| store.notice.get()).is_empty(), "nothing was asked for by a person");
+    assert!(commands.try_iter().any(|c| asks_children(&c, mount.id)), "it opens when its source arrives");
 }

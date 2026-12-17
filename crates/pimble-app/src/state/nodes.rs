@@ -279,6 +279,13 @@ mod tests {
         let before = row(&app);
         assert_eq!(before.children.len(), 1, "an unloaded branch has its placeholder");
 
+        // Not asked for, or asked for and refused: nothing to wait for.
+        app.children_slow(store_id, child_id);
+        assert!(!app.children_loading(store_id, child_id));
+
+        app.children_pending.update(|set| {
+            set.insert((store_id, child_id));
+        });
         app.children_slow(store_id, child_id);
         assert!(app.children_loading(store_id, child_id));
         let loading = row(&app);
