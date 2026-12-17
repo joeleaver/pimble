@@ -31,10 +31,10 @@ use pimble_rpc::{
     ListDiscussionsResponse, ListRemoteStoresRequest, ListStoresResponse, MoveNodeRequest, MoveNodeResponse,
     MoveNodesRequest, MoveNodesResponse, OpenInAppRequest, OpenInAppResponse, OpenStoreRequest,
     OpenStoreResponse, PimbleApiServer, PublishPresenceRequest, PutBlobRequest, PutBlobResponse,
-    RebuildIndexRequest, RebuildIndexResponse, RemoveAgentRequest, RemoveReplicaRequest, ResolveLinkRequest,
+    RebuildIndexRequest, RebuildIndexResponse, RemoveAgentRequest, RemoveReplicaRequest, ResolveLinkRequest, SaveStoreRequest, SaveStoreResponse,
     ResolveLinkResponse, SearchRequest, SearchResponse, SetScopeRequest, SetStoreSyncRequest, StorePeople,
     StoreSubscribeOptions, SyncNodesRequest, SyncNodesResponse, TransplantNodeRequest,
-    TransplantNodeResponse, UndeleteNodeRequest, UpdateAgentRequest, VaultAppendRequest, VaultAppendResponse,
+    TransplantNodeResponse, TreeEditResponse, UndeleteNodeRequest, UpdateAgentRequest, VaultAppendRequest, VaultAppendResponse,
     VaultFetchRequest, VaultFetchResponse, VaultListDocsRequest, VaultListDocsResponse, VaultReportRequest,
     VaultReportsRequest, VaultReportsResponse, VaultSetDocKeysRequest, VaultSnapshotRequest, WhoAmIResponse,
     WhoCanOpenRequest, WhoCanOpenResponse,
@@ -306,6 +306,14 @@ impl PimbleApiServer for RpcHandler {
         self.handle_close_store(ext, request).await
     }
 
+    async fn save_store(
+        &self,
+        ext: &Extensions,
+        request: SaveStoreRequest,
+    ) -> Result<SaveStoreResponse, ErrorObjectOwned> {
+        self.handle_save_store(ext, request).await
+    }
+
     async fn list_stores(&self, ext: &Extensions) -> Result<ListStoresResponse, ErrorObjectOwned> {
         self.handle_list_stores(ext).await
     }
@@ -370,7 +378,7 @@ impl PimbleApiServer for RpcHandler {
         &self,
         ext: &Extensions,
         request: DeleteNodeRequest,
-    ) -> Result<EmptyResponse, ErrorObjectOwned> {
+    ) -> Result<TreeEditResponse, ErrorObjectOwned> {
         self.handle_delete_node(ext, request).await
     }
 
@@ -378,7 +386,7 @@ impl PimbleApiServer for RpcHandler {
         &self,
         ext: &Extensions,
         request: UndeleteNodeRequest,
-    ) -> Result<EmptyResponse, ErrorObjectOwned> {
+    ) -> Result<TreeEditResponse, ErrorObjectOwned> {
         self.handle_undelete_node(ext, request).await
     }
 

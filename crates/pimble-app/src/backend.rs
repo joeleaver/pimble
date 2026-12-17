@@ -284,7 +284,7 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender, s
         // beside them, never behind them (docs/STARTUP_CONTRACT.md): each a
         // task of its own, answered when it is done. Every other command
         // keeps its turn in the line.
-        let name = command_name(&cmd);
+        let name = crate::protocol::variant_name(&cmd);
         if matches!(cmd, BackendCommand::OpenStore { .. } | BackendCommand::CloudStatus | BackendCommand::LoadChildren { .. }) {
             let (api, event_tx, signal_ui, client_id) = (api.clone(), event_tx.clone(), signal_ui.clone(), client_id.clone());
             tokio::spawn(async move {
@@ -323,12 +323,6 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender, s
 
     // The window closed: only a server this process started is stopped.
     local.shut_down().await;
-}
-
-/// A command's name for the log: its variant.
-fn command_name(cmd: &BackendCommand) -> String {
-    let full = format!("{cmd:?}");
-    full.split([' ', '{', '(']).next().unwrap_or_default().to_string()
 }
 
 /// A command that took a while says so in the log, with how many waited
@@ -519,5 +513,47 @@ mod import_tests {
         let event = crate::import::import(&mut runner, store_id, Some(parent), Format::Rtf, "x.rtf", &bad).await;
         assert!(matches!(event, BackendEvent::ImportFailed { .. }), "{event:?}");
         assert_eq!(c.get_children(store_id, parent).await.unwrap().1.len(), 3);
+    }
+    /// A store folder that stops taking writes part way: what was made
+    /// stands and is said to be unsaved, the rest is named as left out, and
+    /// the store is written once the folder takes it.
+    #[tokio::test]
+    async fn an_import_says_what_a_held_folder_left_out() {
+        use pimble_host::disk::faulty::{Faulted, FaultyDisk};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (disk, faults) = FaultyDisk::over(pimble_host::Disk::default());
+        let mut server = PimbleServer::with_config(ServerConfig { disk, ..ServerConfig::in_dir(dir.path()) });
+        server.start().await.unwrap();
+        let c = Arc::new(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap());
+        let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
+        let (event_tx, _event_rx) = crossbeam_channel::unbounded();
+        let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(format!("http://{}", server.addr())).await.unwrap()), "test"));
+        let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };
+        let mut runner = Desktop { ctx: &ctx };
+
+        let scrivx = r#"<ScrivenerProject><Binder>
+            <BinderItem UUID="A" Type="Text"><Title>One</Title></BinderItem>
+            <BinderItem UUID="B" Type="Text"><Title>Two</Title></BinderItem>
+            <BinderItem UUID="C" Type="Text"><Title>Three</Title></BinderItem>
+        </Binder></ScrivenerProject>"#;
+        let files = Files::from([
+            ("Novel.scrivx".to_string(), scrivx.as_bytes().to_vec()),
+            ("Files/Data/A/content.rtf".to_string(), br"{\rtf1\ansi First.\par}".to_vec()),
+        ]);
+        faults.fail(Faulted::Rename, "/nodes/", usize::MAX);
+        let event = crate::import::import(&mut runner, store_id, Some(root), Format::Scrivener, "Novel.scriv", &files).await;
+        let BackendEvent::Imported { node_id: novel, count, left_out, .. } = event else { panic!("{event:?}") };
+        assert_eq!((count, left_out.unsaved), (3, 3), "{left_out:?}");
+        assert_eq!((left_out.notes.as_slice(), left_out.texts.len()), (&["Three".to_string()][..], 0));
+        assert!(left_out.reason.as_ref().is_some_and(|r| r.contains("Access is denied")), "{left_out:?}");
+        let (_, chapters) = c.get_children(store_id, novel).await.unwrap();
+        assert_eq!(chapters.iter().map(|n| n.metadata.title.as_str()).collect::<Vec<_>>(), ["One", "Two"], "each made once");
+
+        faults.clear();
+        assert!(c.save_store(store_id).await.unwrap().unsaved.is_empty());
+        let one = std::fs::read(dir.path().join("t.pimble/nodes").join(format!("{}.yrs", chapters[0].id))).unwrap();
+        assert_eq!(pimble_crdt::NodeDoc::text_of(&one).trim(), "First.");
     }
 }

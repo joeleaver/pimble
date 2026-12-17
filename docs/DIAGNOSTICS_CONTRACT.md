@@ -44,7 +44,9 @@ record that holds something it should not is a leak whether or not anyone reads 
   store lives (a Dropbox or OneDrive folder, a network drive) is often the cause.
 - Store names stay (`'Personal'`): they make a record readable. Note titles do not: a log
   line that names a note writes its id, and one that quotes a title is a bug in that line,
-  to fix there (the scrubber replaces a title it is told about with `'…'`).
+  to fix there (the scrubber replaces a title it is told about with `'…'`). A command is
+  logged as its name and ids (`BackendCommand::described`), and a sentence shown to the
+  person is logged without what it quotes (`protocol::unquoted`).
 - Email addresses become `<email>` (the account id says who); tokens, keys and bearer
   strings `<secret>` (by shape).
 - Ids stay: store, node, client and account ids are random UUIDs and say nothing about what

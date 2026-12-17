@@ -260,7 +260,7 @@ impl Kanban {
                 return k.say(e.sentence());
             }
             match k.api.delete(card).await {
-                Ok(()) => {
+                Ok(_) => {
                     k.choose(None);
                     k.say(format!("Deleted \u{201c}{label}\u{201d}. View > Recently Deleted puts it back."));
                 }

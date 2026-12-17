@@ -285,7 +285,7 @@ pub(super) async fn cloud_command(ctx: &Context<'_>, cmd: BackendCommand) -> Opt
         }
 
         other => {
-            tracing::warn!("a command reached the host that is the API's: {other:?}");
+            tracing::warn!("a command reached the host that is the API's: {}", other.described());
             None
         }
     }

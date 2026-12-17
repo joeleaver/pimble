@@ -818,16 +818,18 @@ the discovery file's per-session token is required).
 
 Work lands on `develop`; `master` is what ships (`~/.claude/rules/batched-ci.md`). GitHub's
 default branch is `develop`, so pull requests and new worktrees start from it.
-`.github/workflows/ci.yml` has three jobs, `cargo check` (the workspace with all targets,
+`.github/workflows/ci.yml` has four jobs, `cargo check` (the workspace with all targets,
 the plugin index tool, the plugins workspace in wasm, the one rinch pin in all three locks,
 the one-path check, the test-scope script's own tests), `cargo check (web, wasm)` (the
-browser workspace, checked and tested in wasm) and `cargo test`
-(`--release`, against a built rhypedb-server and the pimble-cloud binary).
+browser workspace, checked and tested in wasm), `cargo test`
+(`--release`, against a built rhypedb-server and the pimble-cloud binary) and
+`cargo test (windows)` (the tests of `pimble-host`, the disk layer, on Windows: the only
+tests that run there).
 
 | Tier | When | What runs | Time |
 | --- | --- | --- | --- |
-| Per PR | a pull request into `develop` | all three jobs; `cargo test` only for the crates the PR changes and every crate depending on them (`scripts/ci/test_scope.py`; a file outside every crate, such as `Cargo.lock`, `assets/` or a workflow, runs the whole workspace; docs, `site/` and `web/` run none) | minutes for most PRs |
-| Per landing | every push to `develop`, and a pull request into `master` | all three jobs, `cargo test --workspace --release`, then the `landing` commit status, green only when all three passed; a newer push cancels a run still going | about 25-40 minutes |
+| Per PR | a pull request into `develop` | all four jobs; `cargo test` only for the crates the PR changes and every crate depending on them (`scripts/ci/test_scope.py`; a file outside every crate, such as `Cargo.lock`, `assets/` or a workflow, runs the whole workspace; docs, `site/` and `web/` run none) | minutes for most PRs |
+| Per landing | every push to `develop`, and a pull request into `master` | all four jobs, `cargo test --workspace --release`, then the `landing` commit status, green only when all four passed; a newer push cancels a run still going | about 25-40 minutes |
 | Per release | a `v*` tag on `master` | `release.yml`: the Linux and Windows packages and the signed plugin library, then the GitHub release | about 15 minutes |
 
 - **Landing.** Branch from `develop`, open a pull request into it, have it reviewed

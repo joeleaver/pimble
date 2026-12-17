@@ -16,17 +16,20 @@
 //! and `try_recv` never block and work on every target.
 //!
 //! The commands live in `commands`, the events in `events`, and the names a
-//! failure or a cloud outcome carries for the request it answers in `asked`.
+//! failure or a cloud outcome carries for the request it answers in `asked`,
+//! and what a log line may say of either in `described`.
 
 mod asked;
 mod channels;
 mod commands;
+mod described;
 mod events;
 mod themes;
 
 pub use asked::{Asked, CloudOp};
 pub use channels::{channels, BackendSide, CommandSender, EventSender};
 pub use commands::{BackendCommand, NodeInit, TagEdit};
+pub use described::{unquoted, variant_name};
 pub use events::{BackendEvent, NoteName, StoredBlob};
 pub use themes::ThemeCommand;
 

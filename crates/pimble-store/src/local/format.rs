@@ -27,13 +27,21 @@ impl LocalStore {
     /// Record that this build, which writes format `writes`, encodes one of
     /// the store's documents: the manifest's `format` rises to it (and its
     /// version to 5 the first time it reaches 2) and is written at once, so
-    /// it is on disk before the document is. Whether it rose; a store
-    /// already at `writes` or above is not touched.
+    /// it is on disk before the document is. Whether it was written; a store
+    /// whose file says `writes` or above is not touched.
+    ///
+    /// When the file could not be written the format stands raised here all
+    /// the same, since the store holds such edits (the gate judges by it),
+    /// and the next call tries the file again: no document is written ahead
+    /// of it.
     pub async fn raise_format(&mut self, writes: u32) -> Result<bool> {
-        if !self.manifest.raise_format(writes) {
+        if self.manifest.raise_format(writes) {
+            self.manifest.modified_at = chrono::Utc::now();
+        }
+        // The base is the manifest as the file last had it.
+        if self.manifest_base.format >= self.manifest.format {
             return Ok(false);
         }
-        self.manifest.modified_at = chrono::Utc::now();
         self.write_manifest().await?;
         tracing::info!("Store {}: now holds documents of format {} (manifest version {})", self.id, self.manifest.format, self.manifest.version);
         Ok(true)
@@ -61,6 +69,7 @@ mod tests {
 
     use pimble_core::format::Formats;
     use pimble_core::{NodeId, StoreManifest};
+    use pimble_host::disk::faulty::{Faulted, FaultyDisk};
     use pimble_host::{Disk, Runtime};
     use tempfile::tempdir;
 
@@ -113,6 +122,57 @@ mod tests {
         let reads_two = Formats { reads: 2, writes: 2 };
         let store = LocalStore::open_on(&Disk::default(), &Runtime::default(), &path, None, reads_two).await.unwrap();
         assert_eq!(store.format(), 2);
+    }
+
+    /// While the manifest cannot be written no document is written ahead of
+    /// it, at the first flush or the next, though the store's format stands
+    /// raised in memory; the flush that can write does both.
+    #[tokio::test]
+    async fn no_document_is_written_while_the_manifest_cannot_say_its_format() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.pimble");
+        drop(store_of_format_one(&path).await);
+        let (disk, faults) = FaultyDisk::over(Disk::default());
+        let mut store = LocalStore::open_on(&disk, &Runtime::default(), &path, None, Formats { reads: 2, writes: 2 }).await.unwrap();
+        let root = store.root_node_id();
+        let (node, _) = store.create_node(pimble_core::Node::new("note"), Some(root)).await.unwrap();
+        let file = path.join("nodes").join(format!("{node}.yrs"));
+
+        faults.fail(Faulted::Rename, "manifest.json", usize::MAX);
+        for _ in 0..2 {
+            assert!(store.flush().await.is_err());
+            assert!(!file.exists(), "a document of format 2 in a store that says 1");
+            assert_eq!((store.format(), manifest_on_disk(&path).format), (2, 1));
+        }
+        faults.clear();
+        store.flush().await.unwrap();
+        assert!(file.exists());
+        assert_eq!(manifest_on_disk(&path).format, 2);
+    }
+
+    /// A manifest another computer changed, held so that it cannot be read:
+    /// it is not written over. The write that can read it takes both.
+    #[tokio::test]
+    async fn a_manifest_that_cannot_be_read_is_not_written_over() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.pimble");
+        let (disk, faults) = FaultyDisk::over(Disk::default());
+        drop(LocalStore::create(&path, "Here").await.unwrap());
+        let formats = Formats { reads: 2, writes: 2 };
+        let mut store = LocalStore::open_on(&disk, &Runtime::default(), &path, None, formats).await.unwrap();
+        let mut theirs = manifest_on_disk(&path);
+        theirs.name = "Renamed elsewhere".into();
+        std::fs::write(path.join("manifest.json"), serde_json::to_string_pretty(&theirs).unwrap()).unwrap();
+
+        let root = NodeId::new();
+        faults.fail(Faulted::Read, "manifest.json", usize::MAX);
+        assert!(store.set_root_node_id(root).await.is_err());
+        assert_eq!(manifest_on_disk(&path), theirs);
+
+        faults.clear();
+        store.flush().await.unwrap();
+        let written = manifest_on_disk(&path);
+        assert_eq!((written.name.as_str(), written.root_node_id), ("Renamed elsewhere", root));
     }
 
     /// Every path that writes the manifest keeps the higher format and

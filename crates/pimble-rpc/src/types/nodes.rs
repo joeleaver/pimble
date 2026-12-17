@@ -141,6 +141,19 @@ pub struct ListAttachmentsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateNodeResponse {
     pub node_id: NodeId,
+    /// The sentence that says the change is not on disk yet, when no file
+    /// holds it (docs/DOCS_AT_REST_CONTRACT.md "When a file cannot be written"). It
+    /// was made all the same: asking again would make it twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
+}
+
+/// Answer to `deleteNode` and `undeleteNode`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TreeEditResponse {
+    /// As in [`CreateNodeResponse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
 }
 
 /// Request to delete a node
@@ -180,6 +193,9 @@ pub struct MoveNodeResponse {
     pub node_id: NodeId,
     #[serde(default)]
     pub left_shares: Vec<LeftShare>,
+    /// As in [`CreateNodeResponse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
 }
 
 /// Request to move several nodes of one store under one new parent, kept in
@@ -227,6 +243,9 @@ pub struct TransplantNodeResponse {
     pub node_id: NodeId,
     #[serde(default)]
     pub left_shares: Vec<LeftShare>,
+    /// As in [`CreateNodeResponse`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
 }
 
 /// Request for what "Recently Deleted..." shows (docs/MOVE_CONTRACT.md
