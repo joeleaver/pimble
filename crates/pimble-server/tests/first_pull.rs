@@ -25,6 +25,7 @@ use pimble_host::runtime::{BoxFuture, HeavyJob, Instant, RuntimeBackend, SleepFu
 use pimble_host::Runtime;
 use pimble_rpc::{EditOperation, MemberRole, StoreChangeKind, StoreChangedNotification};
 use pimble_server::{PimbleServer, ServerConfig};
+use pimble_store::LocalStore;
 
 /// tokio's runtime on a clock that can run fast.
 #[derive(Debug, Clone)]
@@ -259,6 +260,35 @@ async fn a_mount_of_a_folder_still_to_come_waits_for_it() {
 
     bob_server.stop().await.unwrap();
     alice_server.stop().await.unwrap();
+}
+
+/// A share that ended before its root came brings nothing more: a mount does
+/// not wait for it, as it does while the share stands.
+#[tokio::test]
+async fn a_mount_does_not_wait_for_a_share_that_ended() {
+    let (mut server, client, dir) = start_local_server().await;
+    let (other, other_root) = client.create_store(dir.path().join("other.pimble"), "Other").await.unwrap();
+    for over in [false, true] {
+        let mut owner = LocalStore::create(dir.path().join(format!("owner-{over}.pimble")), "Owner").await.unwrap();
+        let root = owner.root_node_id();
+        let (kept, _) = owner.create_node(Node::folder("Kept"), Some(root)).await.unwrap();
+        let never_came = NodeId::new();
+        let path = dir.path().join(format!("member-{over}.pimble"));
+        let mut replica = LocalStore::create_replica_with_scope(&path, owner.id, "Shares", root, vec![kept, never_came]).await.unwrap();
+        replica.apply_node_update(kept, &owner.node_doc_bytes(kept).await.unwrap()).await.unwrap();
+        if over {
+            replica.set_ended_roots(vec![never_came]).await.unwrap();
+        }
+        replica.flush().await.unwrap();
+        drop(replica);
+        client.open_store(&path).await.unwrap();
+
+        let made = Node::mount_with_ref(MountRef { source_store: owner.id, source_node: NodeId::new(), source_path: None, source_remote: None });
+        let mount = client.create_node_with(other, Some(other_root), node_types::MOUNT, "Trips", None, made.metadata.custom, Place::Last).await.unwrap();
+        let state = client.get_mount_state(other, mount).await.unwrap().0;
+        assert_eq!(matches!(state, MountState::Connecting), !over, "ended: {over}, {state:?}");
+    }
+    server.stop().await.unwrap();
 }
 
 /// A whole encrypted store on a second device has a made-up root until its

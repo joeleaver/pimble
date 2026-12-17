@@ -365,6 +365,9 @@ pub struct AppStoreData {
     /// first load is on its way, and the start is "ready" when this empties
     /// (`startup::check`).
     pub children_pending: Signal<HashSet<(StoreId, NodeId)>>,
+    /// The waiting mounts whose source node was just shown, until the timer
+    /// that asks for their state runs (`AppStore::mount_source_shown`).
+    pub mounts_to_ask: Signal<HashSet<(StoreId, NodeId)>>,
 
     // "Account..." modal (Account menu, the status bar, and "Host on Pimble
     // Cloud..." with nothing signed in). One modal, two faces: the sign-in

@@ -337,9 +337,13 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
             (!nodes.is_empty()).then_some(BackendEvent::Shown { view: pimble_api::View { store: store_id, nodes, lists: Vec::new(), gone: Vec::new() } })
         }
 
-        C::GetMountState { store_id, node_id } => match api.backend().mount_state(store_id, node_id).await {
+        C::GetMountState { store_id, node_id, pressed } => match api.backend().mount_state(store_id, node_id).await {
             Ok((state, mount_ref)) => Some(BackendEvent::MountStateChanged { store_id, node_id, state, mount_ref }),
-            Err(e) => failed(e),
+            Err(e) if pressed => failed(e),
+            Err(e) => {
+                tracing::info!("The state of mount {node_id} in store {store_id} could not be read: {}", error_message(&e));
+                None
+            }
         },
 
         // Who else is in the store's documents (docs/PRESENCE_CONTRACT.md):

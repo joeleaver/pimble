@@ -213,6 +213,7 @@ fn an_expanded_mount_waits_for_its_source() {
     let arrives = || BackendEvent::Shown { view: pimble_api::View { store: source_store, nodes: vec![crate::state::row_entry(&source)], lists: Vec::new(), gone: Vec::new() } };
     events.send(arrives()).unwrap();
     pump(store);
+    store.ask_shown_mount(store_id, mount.id); // its timer
     assert!(commands.try_iter().any(|c| asks_mount_state(&c, mount.id)), "its state is asked for when its source arrives");
 
     events
@@ -231,4 +232,33 @@ fn an_expanded_mount_waits_for_its_source() {
     events.send(arrives()).unwrap();
     pump(store);
     assert!(commands.try_iter().any(|c| asks_quietly(&c, mount.id)), "it opens when its source arrives");
+}
+
+/// A source whose nodes arrive by the hundred has its mount asked about once
+/// for all that came before the timer, again for what comes after it, and
+/// not at all once the mount can be read.
+#[test]
+fn a_burst_of_arrivals_asks_about_the_mount_once() {
+    use pimble_core::MountState;
+    let (store, events, commands) = store_with_events();
+    let (store_id, mount, source_store) = (StoreId::new(), NodeId::new(), StoreId::new());
+    let source = Node::document("Trips");
+    let mount_ref = pimble_core::MountRef { source_store, source_node: source.id, source_path: None, source_remote: None };
+    store.set_mount_state(store_id, mount, MountState::Connecting, mount_ref.clone());
+    let asks = || commands.try_iter().filter(|c| matches!(c, BackendCommand::GetMountState { node_id, pressed: false, .. } if *node_id == mount)).count();
+    for _ in 0..2 {
+        for _ in 0..40 {
+            let view = pimble_api::View { store: source_store, nodes: vec![crate::state::row_entry(&source)], lists: Vec::new(), gone: Vec::new() };
+            events.send(BackendEvent::Shown { view }).unwrap();
+        }
+        pump(store);
+        assert_eq!(asks(), 0);
+        assert!(untracked(|| store.mounts_to_ask.get()).contains(&(store_id, mount)), "its timer runs");
+        store.ask_shown_mount(store_id, mount);
+        assert_eq!(asks(), 1);
+        assert!(untracked(|| store.mounts_to_ask.get()).is_empty(), "the next arrival starts another");
+    }
+    store.set_mount_state(store_id, mount, MountState::Live, mount_ref);
+    store.ask_shown_mount(store_id, mount);
+    assert_eq!(asks(), 0);
 }

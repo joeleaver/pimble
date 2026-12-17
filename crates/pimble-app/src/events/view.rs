@@ -64,7 +64,7 @@ pub(crate) fn row_expanded(store: AppStore, store_id: StoreId, node_id: NodeId) 
         return;
     }
     if store.mount_awaits_source(store_id, node_id) {
-        store.send(BackendCommand::GetMountState { store_id, node_id });
+        store.send(BackendCommand::GetMountState { store_id, node_id, pressed: true });
         return;
     }
     store.send(BackendCommand::GetChildren { store_id, node_id });
@@ -116,7 +116,7 @@ pub(super) fn take_children(store: AppStore, list_store: StoreId, parent_id: Nod
         // A mount's state is the server's (derived from its source's link),
         // asked once; its changes arrive as `MountStateChanged`.
         if state_unknown {
-            store.send(BackendCommand::GetMountState { store_id: children_store_id, node_id: child.id });
+            store.send(BackendCommand::GetMountState { store_id: children_store_id, node_id: child.id, pressed: false });
         }
     }
     // A link-to-a-node cell being typed into offers these.
@@ -162,7 +162,7 @@ pub(super) fn apply_view(store: AppStore, view: &pimble_api::View) {
         // asked for before the node was here, and refused.
         for (mount_store, mount_node) in store.mounts_sourced_from_node(store_id, node.id) {
             if store.mount_awaits_source(mount_store, mount_node) {
-                store.send(BackendCommand::GetMountState { store_id: mount_store, node_id: mount_node });
+                store.mount_source_shown(mount_store, mount_node);
                 continue;
             }
             let wanted = store.is_expanded(mount_store, mount_node) && !store.has_children_loaded(mount_store, mount_node);

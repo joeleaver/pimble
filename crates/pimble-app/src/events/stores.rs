@@ -284,7 +284,7 @@ pub(super) fn mount_created(
     }
     // Its row and its parent's list were shown just before this
     // answer (`Shown`); its state is the server's to say.
-    store.send(BackendCommand::GetMountState { store_id: *store_id, node_id: *node_id });
+    store.send(BackendCommand::GetMountState { store_id: *store_id, node_id: *node_id, pressed: true });
     if !store.has_children_loaded(*store_id, *parent_id) && !store.shown_roots(*store_id).contains(parent_id) {
         // Made under a folder never opened: its list is loaded
         // once, so the mount is there when it opens.

@@ -220,6 +220,9 @@ pub enum BackendCommand {
     GetMountState {
         store_id: StoreId,
         node_id: NodeId,
+        /// A person opened the mount's row, or made the mount: a failure is
+        /// theirs to hear about. Otherwise it is only logged.
+        pressed: bool,
     },
 
     /// A view of this window changed a node's document (typing, a stroke
