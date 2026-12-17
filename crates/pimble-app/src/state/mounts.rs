@@ -131,7 +131,7 @@ impl AppStore {
     }
 
     /// `MOUNT_ASK_MS` passed since the mount's source was shown.
-    pub fn ask_shown_mount(&self, store_id: StoreId, node_id: NodeId) {
+    fn ask_shown_mount(&self, store_id: StoreId, node_id: NodeId) {
         self.mounts_to_ask.update(|set| {
             set.remove(&(store_id, node_id));
         });
