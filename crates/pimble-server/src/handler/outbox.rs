@@ -29,8 +29,8 @@ pub(super) enum Ended {
     /// The store was closed.
     StoreClosed,
     /// The store's gate format rose above what the subscriber reads
-    /// (docs/FORMAT_GATE_CONTRACT.md section 4): it is sent nothing more,
-    /// and its next call on the store is refused with `-32012`.
+    /// (docs/FORMAT_GATE_CONTRACT.md section 4): it is sent nothing from
+    /// then on, only what waited already, and its next call on the store is refused with `-32012`.
     UpdateRequired { format: u32, reads: u32 },
     /// More waited for the subscriber than an outbox holds.
     FellBehind,

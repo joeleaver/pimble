@@ -6,6 +6,7 @@
 //! stalls) stopped every notification, every edit and every new subscription,
 //! of every store and account.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -13,8 +14,11 @@ use base64::Engine;
 use futures::{SinkExt, StreamExt};
 use pimble_client::PimbleClient;
 use pimble_core::{NodeId, StoreId, StoreKind};
-use pimble_rpc::{StoreChangeKind, StoreChangedNotification, VaultDocId, FRAMES_SUBPROTOCOL, MAX_MESSAGE_BYTES};
-use pimble_server::{PimbleServer, ServerConfig};
+use pimble_rpc::dispatch::session::{self, Limits};
+use pimble_rpc::{Frame, StoreChangeKind, StoreChangedNotification, VaultDocId, FRAMES_SUBPROTOCOL, MAX_MESSAGE_BYTES};
+use pimble_server::{service_extensions, PimbleServer, RpcHandler, ServerConfig};
+use pimble_store::StoreManager;
+use tokio::sync::{mpsc, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
@@ -111,4 +115,36 @@ async fn a_subscriber_that_stops_reading_is_ended_and_holds_up_nobody() {
     stalled.send(Message::Text(again.to_string())).await.unwrap();
     let answer = tokio::time::timeout(PROMPT, stalled.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
     assert!(answer.contains("\"result\""), "subscribed again: {answer}");
+}
+
+/// A call of a connection that cannot be written to still runs to its end.
+/// One waiting for the stores' lock is handed it whether or not anybody polls
+/// it, so a call left unpolled behind a stuck write kept that lock, and every
+/// store with it, for as long as the socket hung.
+#[tokio::test]
+async fn a_call_behind_a_stuck_write_does_not_keep_the_stores_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(RwLock::new(StoreManager::new()));
+    let handler = Arc::new(RpcHandler::in_dir(Arc::clone(&manager), dir.path()));
+
+    // A connection whose every write hangs, and says when one began.
+    let (calls, incoming) = futures::channel::mpsc::unbounded();
+    let (writing, mut written) = mpsc::unbounded_channel();
+    let send = move |_: Frame| {
+        let _ = writing.send(());
+        std::future::pending::<bool>()
+    };
+    tokio::spawn(session::serve_with(handler, service_extensions(), incoming, send, Limits::NETWORK));
+    let call = |id: u32, method: &str| Frame::Text(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": [] }).to_string());
+
+    let busy = manager.write().await;
+    calls.unbounded_send(call(1, "pimble_listStores")).unwrap();
+    // Until that call waits for the lock behind this test.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Answered without the lock, and its answer is what hangs.
+    calls.unbounded_send(call(2, "pimble_noSuchMethod")).unwrap();
+    tokio::time::timeout(PROMPT, written.recv()).await.expect("an answer is being written").unwrap();
+
+    drop(busy);
+    tokio::time::timeout(Duration::from_secs(5), manager.write()).await.expect("the stores are free again");
 }

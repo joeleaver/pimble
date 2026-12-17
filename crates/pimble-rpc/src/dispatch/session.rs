@@ -23,7 +23,7 @@
 //! and blob frames in flight, past which the session stops reading until
 //! one is answered.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -110,7 +110,8 @@ pub async fn serve_limited<S: PimbleApiServer + BlobApi>(server: Arc<S>, ext: Ex
 
 /// Serve one connection: frames from `incoming`, answers to `send` (which
 /// resolves to `false` once the client has gone). Ends when either does.
-/// Nothing more is read while a send waits, or while `limits.max_in_flight`
+/// Nothing more is read while a send waits (the calls already in flight go
+/// on), or while `limits.max_in_flight`
 /// calls are, so a transport that applies backpressure (a socket) slows the
 /// connection down rather than queueing.
 pub async fn serve_with<S, Fut>(
@@ -150,9 +151,24 @@ pub async fn serve_with<S, Fut>(
             done = connection.tasks.select_next_some() => connection.finished(done),
             item = connection.streams.select_next_some() => connection.notify(item),
         };
-        for frame in out {
-            if !send(frame).await {
-                return;
+        let mut out = VecDeque::from(out);
+        while let Some(frame) = out.pop_front() {
+            let mut sent = std::pin::pin!(send(frame).fuse());
+            // The calls in flight go on while a write waits. One of them may
+            // hold a lock, or be handed one it is queued for, that every
+            // other connection needs: left unpolled, it would keep it until
+            // this client reads again. Their answers wait their turn, no
+            // more of them than there are calls in flight and subscriptions.
+            loop {
+                futures::select! {
+                    ok = sent => {
+                        if !ok {
+                            return;
+                        }
+                        break;
+                    }
+                    done = connection.tasks.select_next_some() => out.extend(connection.finished(done)),
+                }
             }
         }
     }
