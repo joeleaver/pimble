@@ -122,3 +122,5 @@ mod opening;
 mod replicas;
 mod sharing;
 mod theme_pane;
+#[cfg(feature = "native")]
+mod turns;

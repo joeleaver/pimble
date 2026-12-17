@@ -95,7 +95,8 @@ fn what_others_type_during_a_burst_of_changes_reaches_the_window() {
         }
     }
 
-    crate::events::process_backend_events(store, UseTreeReturn::new(UseTreeOptions::default()));
+    let tree = UseTreeReturn::new(UseTreeOptions::default());
+    while crate::events::process_backend_events(store, tree) {}
     assert_eq!(doc_text(&editor(PANE)), format!("Mine. {theirs}"));
     stop_editing(store, PANE);
 }

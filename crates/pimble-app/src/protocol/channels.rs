@@ -14,6 +14,7 @@
 //! queue grows for as long as its reader is behind: by what the person does
 //! meanwhile, or by what a sync brings before the window next draws (which the
 //! API's own queue of changes, `Pimble::next_change`, held before it anyway).
+//! The window takes a long one a share a turn (`events::pump_backend_events`).
 //!
 //! What may be dropped is the short list in [`BackendCommand::comes_again`]
 //! and [`BackendEvent::comes_again`]: what its sender sends again unasked. It
