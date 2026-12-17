@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use rinch::core::timer::virtual_time;
+use rinch::core::timer::{fire_timeout, virtual_time};
 
 use super::*;
 
@@ -195,6 +195,10 @@ impl VirtualClock {
 
     fn pass(&mut self, time: Duration) {
         self.0 += time;
+        let armed_before = virtual_time::next_seq();
+        while let Some(timer) = virtual_time::take_due(self.0, armed_before) {
+            fire_timeout(timer);
+        }
         virtual_time::advance_to(self.0);
     }
 }
