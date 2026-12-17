@@ -174,7 +174,7 @@ pub(super) fn hosted_stores_listed(
                 // Already here in full, or the share's root is one
                 // of the ones this replica already holds.
                 match s.root {
-                    Some(root) if !store.shown_roots(store_id).contains(&root) => {}
+                    Some(root) if !store.holds_root(store_id, root) => {}
                     _ => return false,
                 }
             }

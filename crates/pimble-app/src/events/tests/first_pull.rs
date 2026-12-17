@@ -1,0 +1,151 @@
+//! A replica opened while its first pull is still running
+//! (`Store::awaited_roots`): a row that says it is on its way, nothing asked
+//! of what is not here, and the roots fetched as they arrive.
+
+use super::*;
+
+/// A share's replica whose root is still on its way, as
+/// `cloudAddHostedStore` answers it after its wait.
+fn awaited_share() -> (pimble_core::Store, NodeId) {
+    let root = NodeId::new();
+    let mut opened = pimble_core::Store::new_local("Shared with you", "/tmp/first-pull.pimble".into());
+    opened.sync_mode = pimble_core::StoreKind::Vault;
+    opened.sync_state = SyncState::Syncing;
+    opened.is_replica = true;
+    opened.shared_by = Some("owner@example.com".into());
+    opened.root_node_id = root;
+    opened.roots = vec![root];
+    opened.awaited_roots = vec![root];
+    (opened, root)
+}
+
+fn link_state(store_id: StoreId, state: SyncState) -> BackendEvent {
+    BackendEvent::RemoteStoreChange { store_id, change_kind: pimble_rpc::StoreChangeKind::SyncStateChanged { state }, source_client_id: None }
+}
+
+/// The store's sync answer while its link works, with what is on its way.
+fn syncing(store_id: StoreId, awaited: Vec<NodeId>, own: NodeId) -> BackendEvent {
+    let mut answer = sync_changed(store_id, pimble_core::StoreAccess::Full, Vec::new());
+    if let BackendEvent::StoreSyncChanged { state, awaited_roots, root_node_id, .. } = &mut answer {
+        *state = SyncState::Syncing;
+        *awaited_roots = awaited;
+        *root_node_id = Some(own);
+    }
+    answer
+}
+
+fn row(store: AppStore) -> rinch::prelude::TreeNodeData {
+    untracked(|| store.build_tree_data_structural()).remove(0)
+}
+
+fn asks_node(c: &BackendCommand, node: NodeId) -> bool {
+    asks_children(c, node) || matches!(c, BackendCommand::GetNode { node_id, .. } if *node_id == node)
+}
+
+/// The bug of 2026-12-17: the app asked for the root of a share that was
+/// still arriving, and showed the refusal as a broken connection.
+#[test]
+fn a_share_still_arriving_is_a_row_that_fills_in_by_itself() {
+    let (store, events, commands) = store_with_events();
+    events.send(BackendEvent::Connected { server_addr: "127.0.0.1:1".into(), client_id: String::new() }).unwrap();
+    let (opened, root) = awaited_share();
+    let store_id = opened.id;
+    events.send(BackendEvent::StoreOpened { store: opened }).unwrap();
+    events.send(syncing(store_id, vec![root], root)).unwrap();
+    pump(store);
+
+    let sent: Vec<BackendCommand> = commands.try_iter().collect();
+    assert!(!sent.iter().any(|c| asks_node(c, root)), "nothing is asked of a root that is not here: {sent:?}");
+    assert!(sent.iter().any(|c| matches!(c, BackendCommand::SubscribeStoreChanges { store_id: s } if *s == store_id)), "its arrival is listened for");
+    assert!(row(store).children.is_empty() && row(store).label.contains("loading"), "{}", row(store).label);
+    assert_eq!((store.connection_status.get(), store.notice.get()), ("Connected".to_string(), String::new()));
+
+    // The link says where it is again as the root arrives, still syncing:
+    // what it holds now is asked for.
+    events.send(link_state(store_id, SyncState::Syncing)).unwrap();
+    pump(store);
+    assert!(commands.try_iter().any(|c| matches!(c, BackendCommand::GetStoreSync { store_id: s } if s == store_id)));
+    events.send(syncing(store_id, Vec::new(), root)).unwrap();
+    pump(store);
+    let sent: Vec<BackendCommand> = commands.try_iter().collect();
+    assert!(sent.iter().any(|c| asks_children(c, root)) && sent.iter().any(|c| matches!(c, BackendCommand::GetNode { node_id, .. } if *node_id == root)), "{sent:?}");
+    assert_eq!(row(store).children.len(), 1, "the share's folder is a row");
+    assert!(!row(store).label.contains("loading"));
+
+    // From then on its link's coming and going asks nothing of the roots.
+    events.send(link_state(store_id, SyncState::Syncing)).unwrap();
+    events.send(syncing(store_id, Vec::new(), root)).unwrap();
+    pump(store);
+    assert!(commands.try_iter().all(|c| !asks_node(&c, root) && !matches!(c, BackendCommand::GetStoreSync { .. })));
+}
+
+/// A whole encrypted store's root is made up until the pull brings the real
+/// one: the made-up one is never asked for, the real one is.
+#[test]
+fn a_whole_store_still_arriving_takes_the_root_it_learns() {
+    let (store, events, commands) = store_with_events();
+    let (mut opened, made_up) = awaited_share();
+    opened.roots = Vec::new();
+    opened.shared_by = None;
+    let store_id = opened.id;
+    events.send(BackendEvent::StoreOpened { store: opened }).unwrap();
+    pump(store);
+    assert_eq!(store.root_node_id(store_id), None, "nothing can be made under it or link to it");
+
+    let real = NodeId::new();
+    events.send(syncing(store_id, Vec::new(), real)).unwrap();
+    pump(store);
+    let sent: Vec<BackendCommand> = commands.try_iter().collect();
+    assert!(!sent.iter().any(|c| asks_node(c, made_up)), "{sent:?}");
+    assert!(sent.iter().any(|c| asks_children(c, real)), "{sent:?}");
+    assert_eq!(store.root_node_id(store_id), Some(real));
+}
+
+/// A share whose root is on its way is here already: it is not added again.
+/// And one whose link went down says so on its badge, with no spinner.
+#[test]
+fn an_awaited_root_is_held_and_a_link_that_is_down_spins_nothing() {
+    let (store, events, _commands) = store_with_events();
+    let (opened, root) = awaited_share();
+    let store_id = opened.id;
+    events.send(BackendEvent::StoreOpened { store: opened }).unwrap();
+    events.send(syncing(store_id, vec![root], root)).unwrap();
+    pump(store);
+    assert!(store.holds_root(store_id, root));
+    let spinning = row(store).label;
+    events.send(link_state(store_id, SyncState::Offline)).unwrap();
+    pump(store);
+    assert!(!row(store).label.contains("loading"));
+    assert_ne!(row(store).label, spinning, "the row re-renders");
+}
+
+/// Another share of a store already here that its link found by itself (the
+/// app was not asked to add it): the sync answer is what names the root,
+/// first on its way and then here.
+#[test]
+fn a_share_the_link_found_itself_is_shown_once_it_arrives() {
+    let (store, events, commands) = store_with_events();
+    let (mut opened, first) = awaited_share();
+    opened.awaited_roots = Vec::new();
+    let store_id = opened.id;
+    let second = NodeId::new();
+    let says = |awaited: Vec<NodeId>| {
+        let mut answer = syncing(store_id, awaited, first);
+        if let BackendEvent::StoreSyncChanged { roots, .. } = &mut answer {
+            *roots = Some(vec![first, second]);
+        }
+        answer
+    };
+    events.send(BackendEvent::StoreOpened { store: opened }).unwrap();
+    events.send(says(vec![second])).unwrap();
+    pump(store);
+    let sent: Vec<BackendCommand> = commands.try_iter().collect();
+    assert!(!sent.iter().any(|c| asks_node(c, second)), "{sent:?}");
+    assert_eq!(row(store).children.len(), 1);
+    assert!(row(store).label.contains("loading"));
+
+    events.send(says(Vec::new())).unwrap();
+    pump(store);
+    assert!(commands.try_iter().any(|c| asks_children(&c, second)));
+    assert_eq!(row(store).children.len(), 2);
+}

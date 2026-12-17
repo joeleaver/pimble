@@ -101,6 +101,9 @@ fn sync_changed(store_id: StoreId, access: pimble_core::StoreAccess, read_only_r
         access,
         read_only_roots,
         ended_roots: Vec::new(),
+        awaited_roots: Vec::new(),
+        root_node_id: None,
+        roots: None,
         relay: pimble_core::RelaySide::None,
         owner_offline: false,
         waiting: Vec::new(),
@@ -117,6 +120,8 @@ fn shown(store_id: StoreId, nodes: Vec<Node>, lists: Vec<(NodeId, Vec<Node>)>, g
 }
 
 mod column_view;
+mod failures;
+mod first_pull;
 mod nodes;
 mod opening;
 mod replicas;

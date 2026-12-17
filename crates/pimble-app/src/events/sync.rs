@@ -4,7 +4,7 @@
 use pimble_core::Store;
 use rinch::prelude::*;
 
-use crate::state::AppStore;
+use crate::state::{AppStore, StoreRoots};
 
 use super::view::{apply_roots_change, rejudge};
 
@@ -41,6 +41,9 @@ pub(super) struct SyncChanged<'a> {
     pub access: &'a pimble_core::StoreAccess,
     pub read_only_roots: &'a Vec<pimble_core::NodeId>,
     pub ended_roots: &'a Vec<pimble_core::NodeId>,
+    pub awaited_roots: &'a Vec<pimble_core::NodeId>,
+    pub root_node_id: &'a Option<pimble_core::NodeId>,
+    pub roots: &'a Option<Vec<pimble_core::NodeId>>,
     pub relay: &'a pimble_core::RelaySide,
     pub owner_offline: &'a bool,
     pub waiting: &'a Vec<pimble_core::WaitingDoc>,
@@ -49,7 +52,7 @@ pub(super) struct SyncChanged<'a> {
 
 /// `BackendEvent::StoreSyncChanged`.
 pub(super) fn store_sync_changed(store: AppStore, tree_state: UseTreeReturn, changed: SyncChanged<'_>) {
-    let SyncChanged { store_id, remote, state, sync_mode, access, read_only_roots, ended_roots, relay, owner_offline, waiting, out_of_step } = changed;
+    let SyncChanged { store_id, remote, state, sync_mode, access, read_only_roots, ended_roots, awaited_roots, root_node_id, roots, relay, owner_offline, waiting, out_of_step } = changed;
     tracing::info!("Sync state for store {:?}: {:?} ({:?}, {:?}, relay {:?})", store_id, state, sync_mode, access, relay);
     let was_linked = store.is_linked(*store_id);
     store.set_sync(*store_id, remote.clone(), state.clone());
@@ -82,8 +85,15 @@ pub(super) fn store_sync_changed(store: AppStore, tree_state: UseTreeReturn, cha
     // now: one that ended while this app was not listening leaves
     // the explorer here, and one granted again comes back. Before
     // the access below, so that what is fetched again is what is
-    // still shown.
-    let roots_change = store.set_store_roots(*store_id, None, ended_roots);
+    // still shown. And the roots that had not arrived when the store was
+    // opened: one that has since is fetched here, and the row's spinner
+    // goes with the last of them or with the link's state.
+    let awaited = store.awaits_roots(*store_id);
+    let said = StoreRoots { own: *root_node_id, roots: roots.as_deref(), ended: ended_roots, awaited: Some(awaited_roots) };
+    let roots_change = store.set_store_roots(*store_id, said);
+    if awaited || store.awaits_roots(*store_id) {
+        store.bump_tree_structure();
+    }
     apply_roots_change(store, tree_state, *store_id, roots_change);
     if store.set_store_access(*store_id, *access, read_only_roots) {
         tracing::info!("Access to store {:?} changed: {:?}, read-only roots {:?}", store_id, access, read_only_roots);

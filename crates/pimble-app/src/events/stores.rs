@@ -7,7 +7,7 @@ use rinch::prelude::*;
 
 use crate::persistence::save_app_state_file;
 use crate::protocol::BackendCommand;
-use crate::state::{AppStore, MountInfo};
+use crate::state::{AppStore, MountInfo, StoreRoots};
 
 use super::show_notice;
 use super::links::restore_pane_documents;
@@ -40,7 +40,7 @@ pub(super) fn register_opened_store(store: AppStore, tree_state: UseTreeReturn, 
     // dropped. The roots that arrived are fetched below with the rest. A
     // store opened for the first time shows nothing yet, so an ended share
     // is simply not shown and nothing is said.
-    let mut roots_change = store.set_store_roots(store_id, Some(&opened_store.roots), &opened_store.ended_roots);
+    let mut roots_change = store.set_store_roots(store_id, StoreRoots::from(opened_store));
     roots_change.arrived.clear();
 
     // Structural: new store appears in tree
@@ -62,7 +62,11 @@ pub(super) fn register_opened_store(store: AppStore, tree_state: UseTreeReturn, 
     for &node_id in &load {
         store.children_asked(store_id, node_id);
     }
-    store.send(BackendCommand::LoadChildren { store_id, nodes: load });
+    // A replica whose first pull is still running has none to ask for: its
+    // roots are fetched as they arrive (`view::apply_roots_change`).
+    if !load.is_empty() {
+        store.send(BackendCommand::LoadChildren { store_id, nodes: load });
+    }
     for &root_id in &roots {
         // The root node itself: a whole store's row takes its icon and colour
         // from it, and a share's root is a row that needs its own label.
@@ -215,7 +219,7 @@ pub(super) fn stores_listed(store: AppStore, tree_state: UseTreeReturn, stores: 
         // from them (the browser lists again at every token
         // refresh, and its backend has said which ended by then)
         // or named as ended (a desktop replica, which keeps it).
-        let roots_change = store.set_store_roots(s.id, Some(&s.roots), &s.ended_roots);
+        let roots_change = store.set_store_roots(s.id, StoreRoots::from(s));
         apply_roots_change(store, tree_state, s.id, roots_change);
         if store.set_store_access(s.id, s.access, &s.read_only_roots) {
             // Listed with another access than the one held (the

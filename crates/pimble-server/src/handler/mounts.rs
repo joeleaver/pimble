@@ -243,6 +243,19 @@ impl RpcHandler {
         });
     }
 
+    /// Whether `node` is the made-up root of a whole replica held through
+    /// the account, before its first pull brought the real one
+    /// (`create_replica` in `hosted.rs`): no document will ever have that id,
+    /// so nothing may be made to name it. A replica of another server's
+    /// store knows its real root from the start.
+    async fn is_placeholder_root(&self, manager: &pimble_store::StoreManager, store_id: StoreId, node: NodeId) -> bool {
+        if !manager.awaited_roots(store_id).contains(&node) || !manager.scope_roots(store_id).is_empty() {
+            return false;
+        }
+        let config = manager.read_sync_config(store_id).await.ok().flatten();
+        config.is_some_and(|config| config.via_account || config.mode.is_vault_link())
+    }
+
     pub(super) async fn handle_create_mount(
         &self,
         ext: &Extensions,
@@ -272,6 +285,9 @@ impl RpcHandler {
         require_in_scope(&Reach::of(&manager, &principal, request.source_store_id), request.source_node_id, Access::Read)?;
         if manager.write_refused(request.store_id, &[request.parent_id]) {
             return Err(write_refusal(&manager, request.store_id, &[request.parent_id]));
+        }
+        if self.is_placeholder_root(&manager, request.source_store_id, request.source_node_id).await {
+            return Err(pimble_rpc::RpcError::Forbidden("That store is still being fetched. Mount it once it has synced.".into()).into());
         }
 
         // Validate that this mount won't create a cycle. This also rejects

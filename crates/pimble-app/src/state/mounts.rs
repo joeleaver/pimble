@@ -98,6 +98,13 @@ impl AppStore {
         }
     }
 
+    /// Whether a node is a mount whose source is known not to be readable
+    /// here now: still connecting, or out of reach. Untracked.
+    pub fn mount_awaits_source(&self, store_id: StoreId, node_id: NodeId) -> bool {
+        self.get_mount_signal(store_id, node_id)
+            .is_some_and(|sig| untracked(|| sig.with(|m| matches!(m.mount_state, Some(MountState::Connecting | MountState::Unavailable { .. })))))
+    }
+
     /// Update the mount state (and the authoritative `mount_ref` the
     /// `getMountState` RPC returns alongside it) for a specific node.
     pub fn set_mount_state(&self, store_id: StoreId, node_id: NodeId, state: MountState, mount_ref: MountRef) {

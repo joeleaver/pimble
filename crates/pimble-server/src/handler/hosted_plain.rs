@@ -10,10 +10,8 @@
 //! the shared nodes; a grant that adds a share of a store already here adds
 //! its root to the replica and connects again.
 
-use std::time::Duration;
-
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{AuthMethod, NodeId, RemoteEndpoint, StoreId, SyncState};
+use pimble_core::{AuthMethod, NodeId, RemoteEndpoint, StoreId};
 use pimble_rpc::OpenStoreResponse;
 use pimble_store::{SyncConfig, SyncMode};
 
@@ -23,10 +21,6 @@ use crate::cloud::HeldAs;
 /// The kind of an accounts-service row for a plain store (`POST /stores`'s
 /// `kind`).
 pub(crate) const PLAIN_KIND: &str = "plain";
-
-/// How long `cloudAddHostedStore` waits for the first reconcile before it
-/// answers, as `addRemoteStore` does.
-const FIRST_SYNC_WAIT: Duration = Duration::from_secs(10);
 
 impl RpcHandler {
     /// Add the plain hosted store `store_id` as a replica here, held as
@@ -79,14 +73,7 @@ impl RpcHandler {
         self.adopt_newly_opened(newly_opened).await;
         self.ensure_link_started(store_id, RemoteEndpoint { url: rpc_url, auth: AuthMethod::None }).await;
 
-        let deadline = self.runtime.now() + FIRST_SYNC_WAIT;
-        let sync_state = loop {
-            let state = self.sync_state_of(store_id).await;
-            if matches!(state, SyncState::Synced { .. }) || self.runtime.now() >= deadline {
-                break state;
-            }
-            self.runtime.sleep(Duration::from_millis(50)).await;
-        };
+        let sync_state = self.first_sync(store_id).await;
         self.adopt_document_root(store_id).await;
         let mut store = self.store_manager.read().await.get_store_info(store_id).map_err(to_rpc_error)?;
         self.describe_link(&mut store).await;

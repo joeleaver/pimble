@@ -419,7 +419,7 @@ async fn send_diagnostics(ctx: &Context<'_>, note: String, stores: serde_json::V
 }
 
 async fn create_store(ctx: &Context<'_>, name: &str, kind: &str) -> BackendEvent {
-    let Some(client) = ctx.host.as_ref() else { return BackendEvent::Error { message: "Not connected".into() } };
+    let Some(client) = ctx.host.as_ref() else { return BackendEvent::Error { message: "This browser's server is not connected.".into() } };
     if kind != "vault" {
         return BackendEvent::Error { message: "The browser makes encrypted stores only.".into() };
     }

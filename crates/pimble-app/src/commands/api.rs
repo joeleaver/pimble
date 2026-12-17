@@ -265,12 +265,12 @@ pub async fn api_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Optio
 
         C::ReconcileNodeContent { store_id, node_id, state_vector } => match api.reconcile(Addr::new(store_id, node_id), state_vector).await {
             Ok((diff, server_state_vector)) => Some(BackendEvent::NodeContentReconciled { store_id, node_id, diff, server_state_vector }),
-            Err(e) => Some(BackendEvent::Error { message: format!("Reconcile failed: {}", error_message(&e)) }),
+            Err(e) => Some(BackendEvent::Error { message: format!("A note could not be brought up to date. {}", error_message(&e)) }),
         },
 
         C::SubscribeStoreChanges { store_id } => match api.watch(store_id).await {
             Ok(()) => None,
-            Err(e) => Some(BackendEvent::Error { message: format!("Subscribe failed: {}", error_message(&e)) }),
+            Err(e) => Some(BackendEvent::Error { message: format!("Changes made elsewhere to a store cannot be followed. {}", error_message(&e)) }),
         },
 
         C::Search { query, stores, limit, shown, purpose } => {

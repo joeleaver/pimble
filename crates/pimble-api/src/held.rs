@@ -222,6 +222,12 @@ impl Held {
             StoreChangeKind::SyncStateChanged { state } => {
                 if let Some(row) = self.stores.iter_mut().find(|s| s.id == change.store) {
                     row.sync_state = state.clone();
+                    // Said again when a root still on its way arrives
+                    // (`Store::awaited_roots`), and when an encrypted
+                    // replica learns its own: the row is listed again.
+                    if !row.awaited_roots.is_empty() {
+                        self.listed = false;
+                    }
                 }
             }
             // The roots a store shows changed, or how it is held (a role, a

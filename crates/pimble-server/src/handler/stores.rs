@@ -3,10 +3,11 @@
 //! principal.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use http::Extensions;
 use jsonrpsee::types::ErrorObjectOwned;
-use pimble_core::{StoreAccess, StoreId, StoreKind};
+use pimble_core::{NodeId, StoreAccess, StoreId, StoreKind, SyncState};
 use pimble_rpc::{CloseStoreRequest, CreateStoreRequest, CreateStoreResponse, EmptyResponse, ListStoresResponse, OpenStoreRequest, OpenStoreResponse, to_rpc_error};
 use tracing::{debug, info, warn};
 
@@ -61,6 +62,7 @@ impl RpcHandler {
                     }
                 }
             }
+            store.awaited_roots.retain(|root| roots.contains(root));
             store.roots = roots;
             // The owner's store name is not a share's member's to learn
             // (docs/NODE_DOCUMENT_CONTRACT.md "A share has a name of its own"):
@@ -130,18 +132,59 @@ impl RpcHandler {
     /// handed the app a root id that no node had ("Node not found" in the
     /// status bar, an empty store row). Called after every merged
     /// structural update and when a vault link starts. Nothing to adopt
-    /// (no root yet, or several candidates) changes nothing.
-    pub(crate) async fn adopt_document_root(&self, store_id: StoreId) {
-        let mut manager = self.store_manager.write().await;
-        let Ok(Some(doc_root)) = manager.document_root(store_id) else {
-            return;
-        };
-        let Ok(manifest_root) = manager.root_node_id(store_id) else { return };
-        if doc_root != manifest_root {
+    /// (no root yet, or several candidates) changes nothing. A root adopted
+    /// is announced ([`Self::announce_roots`]). Answers whether one was.
+    pub(crate) async fn adopt_document_root(&self, store_id: StoreId) -> bool {
+        {
+            let mut manager = self.store_manager.write().await;
+            let Ok(Some(doc_root)) = manager.document_root(store_id) else { return false };
+            let Ok(manifest_root) = manager.root_node_id(store_id) else { return false };
+            if doc_root == manifest_root {
+                return false;
+            }
             info!("Store {}: manifest root {} replaced by the documents' root {}", store_id, manifest_root, doc_root);
             if let Err(e) = manager.set_root_node_id(store_id, doc_root).await {
                 warn!("Store {}: rewriting the manifest root failed: {}", store_id, e);
+                return false;
             }
+        }
+        self.announce_roots(store_id).await;
+        true
+    }
+
+    /// After a structural merge into a store that awaited `awaited` before
+    /// it (`StoreManager::awaited_roots`): its root is adopted from the
+    /// documents, and a root that has arrived is announced.
+    pub(crate) async fn settle_roots(&self, store_id: StoreId, awaited: &[NodeId]) {
+        let adopted = self.adopt_document_root(store_id).await;
+        if !adopted && !awaited.is_empty() && self.store_manager.read().await.awaited_roots(store_id) != awaited {
+            self.announce_roots(store_id).await;
+        }
+    }
+
+    /// Say that a store's roots are not what a client was told: which one
+    /// is its own, or which are still on their way (`Store::awaited_roots`).
+    /// Said as the link's state again, as a change to what waits is
+    /// (`vault_link::waiting`): whoever hears it asks `getStoreSync`, which
+    /// carries both.
+    async fn announce_roots(&self, store_id: StoreId) {
+        let state = self.sync_state_of(store_id).await;
+        self.notify_sync_state_changed(store_id, state).await;
+    }
+
+    /// Wait for a replica's first pull to finish, for ten seconds at most
+    /// (docs/SYNC_CONTRACT.md decision 8), and answer the link's state then:
+    /// a small store answers the request that added it with its tree in
+    /// place. A larger one arrives after the answer, which names the roots
+    /// still on their way.
+    pub(super) async fn first_sync(&self, store_id: StoreId) -> SyncState {
+        let deadline = self.runtime.now() + Duration::from_secs(10);
+        loop {
+            let state = self.sync_state_of(store_id).await;
+            if matches!(state, SyncState::Synced { .. }) || self.runtime.now() >= deadline {
+                return state;
+            }
+            self.runtime.sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -266,9 +309,12 @@ impl RpcHandler {
 
         // `store` was read before the link started; starting a vault link
         // may have just corrected the manifest root (`adopt_document_root`),
-        // and the answer must carry the root the app will ask for.
-        if let Ok(root) = self.store_manager.read().await.root_node_id(store_id) {
-            store.root_node_id = root;
+        // and the answer must carry the root the app will ask for, and say
+        // which roots are still on their way (a replica reopened before its
+        // first pull finished).
+        if let Ok(now) = self.store_manager.read().await.get_store_info(store_id) {
+            store.root_node_id = now.root_node_id;
+            store.awaited_roots = now.awaited_roots;
         }
 
         self.describe_link(&mut store).await;

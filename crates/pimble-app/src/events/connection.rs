@@ -6,6 +6,7 @@ use rinch::prelude::*;
 use crate::persistence::load_app_state_file;
 use crate::protocol::{Asked, BackendCommand};
 use super::show_notice;
+use crate::plain_words::plain_words;
 use crate::state::{AppStore, ConnectionState};
 
 /// Whether an error is a refused write rather than a failure: one of the two
@@ -85,11 +86,22 @@ pub(super) fn disconnected(store: AppStore) {
     store.cloud_answer.set(crate::state::CloudAnswer::Waiting);
 }
 
+/// `BackendEvent::ConnectionFailed`: the one thing besides `Connected` and
+/// `Disconnected` that says how the connection is. It stands in the status
+/// bar until the next `Connected`.
+pub(super) fn connection_failed(store: AppStore, message: &str) {
+    tracing::error!("No connection to the server: {message}");
+    crate::inbox::answers_lost();
+    store.connection.set(ConnectionState::Error(message.to_string()));
+    store.connection_status.set(format!("Error: {message}"));
+}
+
 /// `BackendEvent::Failed`.
 pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
     // The adapter says which request failed, so its modal gets
     // the sentence (docs/API_CONTRACT.md wave 5).
     tracing::warn!("{asked:?} failed: {message}");
+    let message = &plain_words(message);
     use crate::protocol::Asked;
     match asked {
         Asked::AddRemoteStore => {
@@ -124,10 +136,12 @@ pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
     }
 }
 
-/// `BackendEvent::Error`.
-pub(super) fn error(store: AppStore, message: &String) {
+/// `BackendEvent::Error`: a request failed. The person is told in a passing
+/// notice; the connection that carried the answer is fine.
+pub(super) fn error(store: AppStore, message: &str) {
     tracing::error!("Backend error: {}", message);
     crate::inbox::answers_lost();
+    let message = plain_words(message);
     if untracked(|| store.deleted_modal_pending.get()) {
         // "Put Back" on a node no list names is an ordinary
         // `MoveNode`, so its failure is not told apart by the
@@ -138,11 +152,10 @@ pub(super) fn error(store: AppStore, message: &String) {
     } else if crate::import::store_failed() {
         // The store an import was waiting for was not made.
         show_notice(store, format!("The store for the import could not be made: {message}"));
-    } else if let Some(sentence) = refusal_sentence(message) {
-        // The server refused the command; the connection is fine.
+    } else if let Some(sentence) = refusal_sentence(&message) {
+        // The server refused the command, in words meant for the person.
         show_notice(store, sentence.to_string());
     } else {
-        store.connection.set(ConnectionState::Error(message.clone()));
-        store.connection_status.set(format!("Error: {}", message));
+        show_notice(store, message);
     }
 }

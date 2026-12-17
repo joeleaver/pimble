@@ -238,7 +238,10 @@ pub(super) fn render_explorer(
             let resolved = node_id_opt.or_else(|| store.root_node_id(s_id));
             if let Some(nid) = resolved {
                 store.expanded.update(|e| { e.insert((s_id, nid)); });
-                let needs_fetch = !store.has_children_loaded(s_id, nid);
+                // A mount whose source is not here yet has no children to
+                // ask for; they are asked for when it is
+                // (`events::view::apply_mount_state_followups`).
+                let needs_fetch = !store.has_children_loaded(s_id, nid) && !store.mount_awaits_source(s_id, nid);
                 if needs_fetch {
                     store.send(BackendCommand::GetChildren { store_id: s_id, node_id: nid });
                     store.children_asked(s_id, nid);

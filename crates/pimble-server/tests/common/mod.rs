@@ -161,18 +161,27 @@ pub struct Env {
 pub struct Relay {
     pub addr: std::net::SocketAddr,
     pub blocked: Arc<AtomicBool>,
+    /// How many more connections it lets through before it is cut
+    /// ([`Relay::admit_only`]).
+    pub admits: Arc<Mutex<usize>>,
     pub conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
 }
 
 impl Relay {
     pub async fn start(target: std::net::SocketAddr) -> Relay {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let relay = Relay { addr: listener.local_addr().unwrap(), blocked: Arc::new(AtomicBool::new(false)), conns: Arc::new(Mutex::new(Vec::new())) };
+        let relay = Relay { addr: listener.local_addr().unwrap(), blocked: Arc::new(AtomicBool::new(false)), admits: Arc::new(Mutex::new(usize::MAX)), conns: Arc::new(Mutex::new(Vec::new())) };
         let this = relay.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((mut inbound, _)) = listener.accept().await else { break };
-                if this.blocked.load(Ordering::SeqCst) {
+                let left = {
+                    let mut admits = this.admits.lock().unwrap();
+                    let left = *admits;
+                    *admits = left.saturating_sub(1);
+                    left
+                };
+                if this.blocked.load(Ordering::SeqCst) || left == 0 {
                     drop(inbound);
                     continue;
                 }
@@ -194,7 +203,14 @@ impl Relay {
         }
     }
 
+    /// Let `connections` more through and then none, until it is restored:
+    /// a network that goes away between two steps of one request.
+    pub fn admit_only(&self, connections: usize) {
+        *self.admits.lock().unwrap() = connections;
+    }
+
     pub fn restore(&self) {
+        *self.admits.lock().unwrap() = usize::MAX;
         self.blocked.store(false, Ordering::SeqCst);
     }
 }

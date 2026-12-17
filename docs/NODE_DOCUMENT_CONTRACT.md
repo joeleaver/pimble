@@ -253,6 +253,20 @@ live in exactly one place on Pimble Cloud, the owner's hosted store `S`, and now
   root for older callers). Mounting the shared node into one's own store is the existing
   mount of `(S, R)`, resolved through the partial replica. The web vault client holds the
   same documents and shows the same roots.
+- **A root on its way** (2026-12-17). A request that makes a replica waits at most ten
+  seconds for its first pull, and a large share takes longer. `Store.awaited_roots` names the
+  roots of a replica that are not here yet (a subset of `held_roots`; derived from what the
+  store holds, never stored), and `Store::shown_roots` leaves them out, so whoever reads an
+  answer asks for nothing that is not here. `getStoreSync` answers the same list, with the
+  root a whole encrypted replica learned from its pull and a partial replica's roots, to
+  which its link adds a share given since. The server announces
+  `SyncStateChanged` once more when a root arrives, whatever the link's state is then; the
+  app asks `getStoreSync`, and `AppStore::set_store_roots` finds the root arrived and fetches
+  it. Until then the store's row shows no children and a spinner while the link works. This
+  holds for every way a replica is made or opened: a share, a whole store, `addRemoteStore`,
+  a mount's source, a second share of a store already here, and a replica closed before its
+  pull finished. Mounting a whole encrypted store whose real root is not known yet is refused
+  with "That store is still being fetched. Mount it once it has synced."
 - **Roles**: owner, editor, reader, as decided. An editor with a scope edits everything in
   the scope: text, titles, structure, JSON. A reader reads. `StoreAccess::Content` is
   removed; `Read` stays; `Full` means "unscoped or everything in scope".
