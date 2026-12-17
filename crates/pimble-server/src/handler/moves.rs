@@ -155,10 +155,7 @@ impl RpcHandler {
             .await
             .map_err(to_rpc_error)?;
 
-        manager
-            .flush(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
 
         // The planted subtree, now live under its new id, if this was a
         // transplant (docs/MOVE_CONTRACT.md "The rule"): every document a
@@ -326,8 +323,8 @@ impl RpcHandler {
         // wherever the source store is.
         move_pictures_planted(&mut manager, request.from_store_id, request.to_store_id, &mut outcome.target_edit).await;
 
-        manager.flush(request.from_store_id).await.map_err(to_rpc_error)?;
-        manager.flush(request.to_store_id).await.map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, request.from_store_id).await.map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, request.to_store_id).await.map_err(to_rpc_error)?;
 
         drop(manager);
         // A deleted subtree may contain mount nodes; stop reporting their

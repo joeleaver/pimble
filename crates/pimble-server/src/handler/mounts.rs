@@ -330,10 +330,7 @@ impl RpcHandler {
             .await
             .map_err(to_rpc_error)?;
 
-        manager
-            .flush(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
 
         let newly_opened = manager.opened_since();
         drop(manager);

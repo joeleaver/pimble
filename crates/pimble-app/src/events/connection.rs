@@ -89,7 +89,7 @@ pub(super) fn disconnected(store: AppStore) {
 pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
     // The adapter says which request failed, so its modal gets
     // the sentence (docs/API_CONTRACT.md wave 5).
-    tracing::warn!("{asked:?} failed: {message}");
+    tracing::warn!("{asked:?} failed: {}", crate::protocol::unquoted(message));
     use crate::protocol::Asked;
     match asked {
         Asked::AddRemoteStore => {
@@ -126,7 +126,7 @@ pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
 
 /// `BackendEvent::Error`.
 pub(super) fn error(store: AppStore, message: &String) {
-    tracing::error!("Backend error: {}", message);
+    tracing::error!("Backend error: {}", crate::protocol::unquoted(message));
     crate::inbox::answers_lost();
     if untracked(|| store.deleted_modal_pending.get()) {
         // "Put Back" on a node no list names is an ordinary

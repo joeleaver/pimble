@@ -20,6 +20,11 @@ pub enum ClientError {
     #[error("{message}")]
     UpdateRequired { data: pimble_rpc::UpdateRequiredData, message: String },
 
+    /// `createNode` made the node, but its file could not be written yet
+    /// (`-32013 not_saved`): it stands, and the server keeps trying.
+    #[error("{message}")]
+    NotSaved { data: pimble_rpc::NotSavedData, message: String },
+
     /// A transport failure during a call, or an answer this client could
     /// not read.
     #[error("{0}")]
@@ -41,6 +46,7 @@ impl ClientError {
         match self {
             ClientError::Server { code, .. } => Some(*code),
             ClientError::UpdateRequired { .. } => Some(pimble_rpc::UPDATE_REQUIRED_CODE),
+            ClientError::NotSaved { .. } => Some(pimble_rpc::NOT_SAVED_CODE),
             _ => None,
         }
     }

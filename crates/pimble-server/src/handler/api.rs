@@ -31,7 +31,7 @@ use pimble_rpc::{
     ListDiscussionsResponse, ListRemoteStoresRequest, ListStoresResponse, MoveNodeRequest, MoveNodeResponse,
     MoveNodesRequest, MoveNodesResponse, OpenInAppRequest, OpenInAppResponse, OpenStoreRequest,
     OpenStoreResponse, PimbleApiServer, PublishPresenceRequest, PutBlobRequest, PutBlobResponse,
-    RebuildIndexRequest, RebuildIndexResponse, RemoveAgentRequest, RemoveReplicaRequest, ResolveLinkRequest,
+    RebuildIndexRequest, RebuildIndexResponse, RemoveAgentRequest, RemoveReplicaRequest, ResolveLinkRequest, SaveStoreRequest, SaveStoreResponse,
     ResolveLinkResponse, SearchRequest, SearchResponse, SetScopeRequest, SetStoreSyncRequest, StorePeople,
     StoreSubscribeOptions, SyncNodesRequest, SyncNodesResponse, TransplantNodeRequest,
     TransplantNodeResponse, UndeleteNodeRequest, UpdateAgentRequest, VaultAppendRequest, VaultAppendResponse,
@@ -304,6 +304,14 @@ impl PimbleApiServer for RpcHandler {
         request: CloseStoreRequest,
     ) -> Result<EmptyResponse, ErrorObjectOwned> {
         self.handle_close_store(ext, request).await
+    }
+
+    async fn save_store(
+        &self,
+        ext: &Extensions,
+        request: SaveStoreRequest,
+    ) -> Result<SaveStoreResponse, ErrorObjectOwned> {
+        self.handle_save_store(ext, request).await
     }
 
     async fn list_stores(&self, ext: &Extensions) -> Result<ListStoresResponse, ErrorObjectOwned> {

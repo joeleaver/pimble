@@ -28,13 +28,21 @@ impl LocalStore {
     /// the store's documents: the manifest's `format` rises to it (and its
     /// version to 5 the first time it reaches 2) and is written at once, so
     /// it is on disk before the document is. Whether it rose; a store
-    /// already at `writes` or above is not touched.
+    /// already at `writes` or above is not touched. When the manifest could
+    /// not be written it did not rise, here either: the next document write
+    /// tries again rather than go ahead of the manifest.
     pub async fn raise_format(&mut self, writes: u32) -> Result<bool> {
+        let before = (self.manifest.format, self.manifest.version, self.manifest.modified_at);
         if !self.manifest.raise_format(writes) {
             return Ok(false);
         }
         self.manifest.modified_at = chrono::Utc::now();
-        self.write_manifest().await?;
+        if let Err(e) = self.write_manifest().await {
+            (self.manifest.format, self.manifest.version, self.manifest.modified_at) = before;
+            // Another computer's manifest may have been merged on the way.
+            self.manifest.keep_highest_format(&self.manifest_base);
+            return Err(e);
+        }
         tracing::info!("Store {}: now holds documents of format {} (manifest version {})", self.id, self.manifest.format, self.manifest.version);
         Ok(true)
     }
@@ -61,6 +69,7 @@ mod tests {
 
     use pimble_core::format::Formats;
     use pimble_core::{NodeId, StoreManifest};
+    use pimble_host::disk::faulty::{Faulted, FaultyDisk};
     use pimble_host::{Disk, Runtime};
     use tempfile::tempdir;
 
@@ -113,6 +122,32 @@ mod tests {
         let reads_two = Formats { reads: 2, writes: 2 };
         let store = LocalStore::open_on(&Disk::default(), &Runtime::default(), &path, None, reads_two).await.unwrap();
         assert_eq!(store.format(), 2);
+    }
+
+    /// A manifest that could not be written did not rise: no document is
+    /// written ahead of it, then or at the next flush, and the next flush
+    /// that can write does both.
+    #[tokio::test]
+    async fn no_document_is_written_while_the_manifest_cannot_say_its_format() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.pimble");
+        drop(store_of_format_one(&path).await);
+        let (disk, faults) = FaultyDisk::over(Disk::default());
+        let mut store = LocalStore::open_on(&disk, &Runtime::default(), &path, None, Formats { reads: 2, writes: 2 }).await.unwrap();
+        let root = store.root_node_id();
+        let (node, _) = store.create_node(pimble_core::Node::new("note"), Some(root)).await.unwrap();
+        let file = path.join("nodes").join(format!("{node}.yrs"));
+
+        faults.fail(Faulted::Rename, "manifest.json", usize::MAX);
+        for _ in 0..2 {
+            assert!(store.flush().await.is_err());
+            assert!(!file.exists(), "a document of format 2 in a store that says 1");
+            assert_eq!((store.format(), manifest_on_disk(&path).format), (1, 1));
+        }
+        faults.clear();
+        store.flush().await.unwrap();
+        assert!(file.exists());
+        assert_eq!(manifest_on_disk(&path).format, 2);
     }
 
     /// Every path that writes the manifest keeps the higher format and

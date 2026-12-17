@@ -9,6 +9,16 @@ use super::changes::show_after;
 use super::{failed, Context};
 use crate::protocol::{BackendCommand, BackendEvent};
 
+/// What a create made: the node, and the sentence that says no file holds it
+/// yet when that is how the server answered.
+fn made(answer: Result<NodeId, ApiError>) -> Result<(NodeId, Option<String>), ApiError> {
+    match answer {
+        Ok(node_id) => Ok((node_id, None)),
+        Err(ApiError::NotSaved { node, sentence }) => Ok((node, Some(sentence))),
+        Err(e) => Err(e),
+    }
+}
+
 /// Answer `cmd` when it changes the shape of a store's tree; any other
 /// command comes back untouched (boxed: a command is large to carry back).
 pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) -> Result<Option<BackendEvent>, Box<BackendCommand>> {
@@ -25,10 +35,10 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     None => return Ok(failed(ApiError::not_found("That store is not open here."))),
                 },
             };
-            match api.backend().create_node(store_id, parent, node_init(title, init), place).await {
-                Ok(node_id) => {
+            match made(api.backend().create_node(store_id, parent, node_init(title, init), place).await) {
+                Ok((node_id, unsaved)) => {
                     show_after(ctx, store_id, created(node_id, parent)).await;
-                    Some(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id, request })
+                    Some(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id, request, unsaved })
                 }
                 Err(e) => failed(e),
             }
@@ -36,19 +46,22 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
 
         C::MakeFromRecipe { store_id, parent_id, recipe, place } => {
             let init = pimble_api::recipes::metanode(&recipe.title, recipe.icon.as_deref(), &recipe.viewer, recipe.depth);
-            let node_id = match api.backend().create_node(store_id, parent_id, init, place).await {
-                Ok(node_id) => node_id,
+            let (node_id, mut unsaved) = match made(api.backend().create_node(store_id, parent_id, init, place).await) {
+                Ok(made) => made,
                 Err(e) => return Ok(failed(e)),
             };
             show_after(ctx, store_id, created(node_id, parent_id)).await;
             for title in &recipe.children {
                 let child = pimble_api::recipes::document(title);
-                match api.backend().create_node(store_id, node_id, child, pimble_core::Place::Last).await {
-                    Ok(child_id) => show_after(ctx, store_id, created(child_id, node_id)).await,
+                match made(api.backend().create_node(store_id, node_id, child, pimble_core::Place::Last).await) {
+                    Ok((child_id, child_unsaved)) => {
+                        unsaved = unsaved.or(child_unsaved);
+                        show_after(ctx, store_id, created(child_id, node_id)).await
+                    }
                     Err(e) => return Ok(failed(e)),
                 }
             }
-            Some(BackendEvent::NodeCreated { store_id, parent_id: Some(parent_id), node_id, request: None })
+            Some(BackendEvent::NodeCreated { store_id, parent_id: Some(parent_id), node_id, request: None, unsaved })
         }
 
         C::CreateAttachment { store_id, host_id, title, init } => {
@@ -204,7 +217,7 @@ pub(super) async fn structure_command(ctx: &Context<'_>, cmd: BackendCommand) ->
                     if let Some(parent) = node.parent_id {
                         show_after(ctx, store_id, created(node_id, parent)).await;
                     }
-                    Some(BackendEvent::NodeCreated { store_id, parent_id: node.parent_id, node_id, request: None })
+                    Some(BackendEvent::NodeCreated { store_id, parent_id: node.parent_id, node_id, request: None, unsaved: None })
                 }
                 Err(e) => failed(e),
             }

@@ -1,18 +1,47 @@
 //! The desktop's disk: the machine's filesystem through `tokio::fs`. Every
 //! operation is the call the server made directly before the seam existed,
 //! so the files, their names and what is synced when are unchanged.
+//!
+//! On Windows, reading, writing and replacing a file wait out another
+//! program that has it open for a moment ([`super::held`]).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
+use super::held::{patiently, Held};
 use super::{DiskBackend, DiskKind, Entry, Metadata};
 
 /// See the module documentation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeDisk;
+
+/// Do `op` on `path` off the runtime's threads, waiting out a held file.
+async fn on_file<T: Send + 'static>(held: Held, path: &Path, op: impl Fn(&Path) -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    let path: PathBuf = path.to_path_buf();
+    tokio::task::spawn_blocking(move || patiently(held, || op(&path))).await.map_err(io::Error::other)?
+}
+
+/// Open a file as `options` say.
+async fn open(path: &Path, options: std::fs::OpenOptions) -> io::Result<fs::File> {
+    on_file(Held::Opening, path, move |path| options.open(path)).await.map(fs::File::from_std)
+}
+
+/// How a file is opened to be synced. Windows syncs (`FlushFileBuffers`) only
+/// through a handle that may write, and answers "Access is denied" to any
+/// other; elsewhere any handle does, and one that only reads also syncs a
+/// file this user may not write.
+fn open_to_sync(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    if cfg!(windows) {
+        options.write(true);
+    } else {
+        options.read(true);
+    }
+    options.open(path)
+}
 
 #[async_trait::async_trait]
 impl DiskBackend for NativeDisk {
@@ -21,11 +50,13 @@ impl DiskBackend for NativeDisk {
     }
 
     async fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        fs::read(path).await
+        on_file(Held::Opening, path, |path| std::fs::read(path)).await
     }
 
     async fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-        let mut file = fs::File::open(path).await?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        let mut file = open(path, options).await?;
         file.seek(io::SeekFrom::Start(offset)).await?;
         let mut buf = vec![0u8; len];
         file.read_exact(&mut buf).await?;
@@ -56,17 +87,18 @@ impl DiskBackend for NativeDisk {
     }
 
     async fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        fs::write(path, bytes).await
+        let bytes = bytes.to_vec();
+        on_file(Held::Opening, path, move |path| std::fs::write(path, &bytes)).await
     }
 
     async fn write_private(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut options = fs::OpenOptions::new();
+        let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         // On unix, the mode the file is *created* with (honored only when
         // `O_CREAT` creates it), so it is never briefly readable by others.
         #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(path).await?;
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = open(path, options).await?;
         file.write_all(bytes).await?;
         file.flush().await?;
         drop(file);
@@ -81,22 +113,29 @@ impl DiskBackend for NativeDisk {
     }
 
     async fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut file = fs::OpenOptions::new().create(true).append(true).open(path).await?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        let mut file = open(path, options).await?;
         file.write_all(bytes).await?;
         file.flush().await
     }
 
     async fn write_at(&self, path: &Path, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        let mut file = fs::OpenOptions::new().write(true).open(path).await?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        let mut file = open(path, options).await?;
         file.seek(io::SeekFrom::Start(offset)).await?;
         file.write_all(bytes).await?;
         file.flush().await
     }
 
     async fn sync_file(&self, path: &Path) -> io::Result<bool> {
-        let Ok(file) = fs::File::open(path).await else { return Ok(false) };
-        file.sync_all().await?;
-        Ok(true)
+        let synced = on_file(Held::Opening, path, |path| open_to_sync(path)?.sync_all()).await;
+        match synced {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     async fn sync_dir(&self, path: &Path) {
@@ -106,7 +145,8 @@ impl DiskBackend for NativeDisk {
     }
 
     async fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        fs::rename(from, to).await
+        let to = to.to_path_buf();
+        on_file(Held::Replacing, from, move |from| std::fs::rename(from, &to)).await
     }
 
     async fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
@@ -121,3 +161,7 @@ impl DiskBackend for NativeDisk {
         fs::remove_dir_all(path).await
     }
 }
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

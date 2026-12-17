@@ -287,6 +287,7 @@ impl From<ApiError> for ErrorWire {
             // Said as the server said it, so a plugin built before format
             // refusals had a name reads it too (docs/FORMAT_GATE_CONTRACT.md).
             ApiError::UpdateRequired { .. } => ErrorWire::Server { code: pimble_rpc::UPDATE_REQUIRED_CODE, message: pimble_rpc::UPDATE_REQUIRED_MESSAGE.to_string() },
+            ApiError::NotSaved { sentence, .. } => ErrorWire::Server { code: pimble_rpc::NOT_SAVED_CODE, message: sentence },
             ApiError::Server { code, message } => ErrorWire::Server { code, message },
             ApiError::Failed { sentence } => ErrorWire::Failed { sentence },
         }

@@ -48,6 +48,10 @@ pub enum ApiError {
     /// nothing was changed, and this client must be updated to go on. The
     /// store the server named, when it named one.
     UpdateRequired { store: Option<pimble_core::StoreId> },
+    /// `createNode` made `node`, which stands and takes edits like any
+    /// other, but no file holds it yet; the server keeps trying. Asking
+    /// again would make a second one.
+    NotSaved { node: pimble_core::NodeId, sentence: String },
     /// Any other error the server answered with, by its code.
     Server { code: i32, message: String },
     /// Something that should not happen did (a document that does not load).
@@ -70,6 +74,7 @@ impl ApiError {
             | ApiError::NotAvailable { sentence }
             | ApiError::Offline { sentence }
             | ApiError::OwnerOffline { sentence }
+            | ApiError::NotSaved { sentence, .. }
             | ApiError::Failed { sentence } => sentence.clone(),
             ApiError::UpdateRequired { .. } => pimble_rpc::UPDATE_REQUIRED_MESSAGE.to_string(),
             ApiError::Server { message, .. } => message.clone(),
@@ -189,6 +194,7 @@ impl From<ClientError> for ApiError {
             ClientError::Server { code: -32010, message } => ApiError::NotAvailable { sentence: message },
             ClientError::UpdateRequired { data, .. } => ApiError::UpdateRequired { store: Some(data.store_id) },
             ClientError::Server { code: pimble_rpc::UPDATE_REQUIRED_CODE, .. } => ApiError::UpdateRequired { store: None },
+            ClientError::NotSaved { data, message } => ApiError::NotSaved { node: data.node_id, sentence: message },
             ClientError::Server { code, message } => ApiError::Server { code, message },
             ClientError::Connection(m) => ApiError::Offline { sentence: format!("Pimble's server could not be reached: {m}") },
             ClientError::NotConnected | ClientError::Timeout => {

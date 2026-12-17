@@ -47,6 +47,13 @@ pub trait PimbleApi {
     #[method(name = "closeStore", with_extensions)]
     async fn close_store(&self, request: CloseStoreRequest) -> Result<EmptyResponse, ErrorObjectOwned>;
 
+    /// Write every edit of a store that is not on disk yet, now rather than
+    /// at the next debounced flush, and say which nodes could not be
+    /// (an import asks it last). What failed is tried again while the store
+    /// is open. Write.
+    #[method(name = "saveStore", with_extensions)]
+    async fn save_store(&self, request: SaveStoreRequest) -> Result<SaveStoreResponse, ErrorObjectOwned>;
+
     /// List all open stores. A user principal sees only the stores it has a
     /// grant on.
     #[method(name = "listStores", with_extensions)]

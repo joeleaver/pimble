@@ -63,8 +63,32 @@ first; the selected row shows its selection through it. Both apps (Joe, 2026-10-
   vault client for an encrypted store, refusals for a reader included). So an import is
   an ordinary edit in a plain store, an encrypted one, a share or a replica, and reaches
   other devices the way typing does. Nothing is hosted as a side effect.
-- Answers `Imported { node_id, count }` or `ImportFailed` with a sentence; a failure
-  part way says how many notes were made (they stay).
+- Answers `Imported { node_id, count, left_out }`, or `ImportFailed` with a sentence when
+  nothing was made (the picked files could not be read, or the top note could not be
+  created).
+
+## What cannot be written
+
+One file another program holds (a sync tool or a virus scanner, on Windows) must not cost
+the rest of the import. The disk layer waits for such a file first (`pimble_host`'s
+`disk/held.rs`, about two and a half seconds); what still fails is left out and the import
+goes on:
+
+- **A note that cannot be created** is left out with everything under it, and its siblings
+  go on. `CreateNode` is never sent twice: an answer that was lost may have made the note.
+- **A note whose file cannot be written yet** is made all the same. `createNode` answers
+  `-32013 not_saved` with its id, the note stands in memory, and the server tries again
+  every 30 seconds while the store is open. The import fills it like any other.
+- **A note whose text cannot be written**, tried twice, stands with its title, and what is
+  under it is still imported.
+- **A picture that cannot be stored** is left out of its note.
+- **Three notes in a row** that fail or are not saved end it: the folder is taking no
+  writes, and the rest is counted as left out.
+
+Last, the import asks the server to write everything now (`saveStore`) and counts the notes
+no file holds yet. The notice in the status bar says all of it, for two minutes: `Imported
+"Book" (703 notes). 3 notes were left out: "A", "B" and "C". The reason: ...` (up to three
+titles, then a count). The log has the counts and the first reason, never a title.
 
 ## Limits
 

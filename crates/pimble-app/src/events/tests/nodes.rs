@@ -438,7 +438,7 @@ fn made(store: AppStore, events: &crossbeam_channel::Sender<BackendEvent>, comma
         "{kind:?} is made under its parent"
     );
     let node_id = NodeId::new();
-    events.send(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id, request: None }).unwrap();
+    events.send(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id, request: None, unsaved: None }).unwrap();
     pump(store);
     node_id
 }
@@ -492,7 +492,7 @@ fn a_new_sheet_or_a_node_made_elsewhere_opens_nothing() {
     assert!(!crate::state::take_pending_rename(&format!("node_{store_id}_{node_id}")));
 
     let elsewhere = NodeId::new();
-    events.send(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id: elsewhere, request: None }).unwrap();
+    events.send(BackendEvent::NodeCreated { store_id, parent_id: Some(parent), node_id: elsewhere, request: None, unsaved: None }).unwrap();
     pump(store);
     assert_eq!(store.selected_id.get(), None, "only the node the explorer asked for opens");
 }

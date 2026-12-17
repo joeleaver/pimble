@@ -6,7 +6,7 @@
 //! project is a directory on both, and only the files it needs are read). The
 //! import modal then asks where it goes: under the selected node, or into a
 //! new store made for it ([`under_selection`], [`into_new_store`]). Last, the
-//! backend parses the files with `pimble-import` and [`write`] makes the nodes
+//! backend parses the files with `pimble-import` and [`mod@write`] makes the nodes
 //! with the same commands the app writes with everywhere else (`CreateNode`,
 //! `GetNode`, `ApplyUpdate`), so an import is an ordinary edit: it works
 //! in a plain store, an encrypted one, a share and a replica alike, and it
@@ -14,13 +14,18 @@
 
 use std::cell::RefCell;
 
-use pimble_core::{custom_keys, node_types, NodeId, StoreId};
-use pimble_crdt::NodeDoc;
-use pimble_import::{Files, Format, Imported};
+use pimble_core::{NodeId, StoreId};
+use pimble_import::{Files, Format};
 use rinch::prelude::untracked;
 
-use crate::protocol::{BackendCommand, BackendEvent};
+use crate::protocol::BackendCommand;
 use crate::state::{parse_tree_value, AppStore};
+
+mod left_out;
+mod write;
+
+pub use left_out::LeftOut;
+pub use write::{import, write, Runner};
 
 /// What was picked, waiting for the modal to say where it goes.
 struct Picked {
@@ -300,241 +305,4 @@ fn pick(store: AppStore, format: Format) {
         return;
     }
     input.click();
-}
-
-// ── Writing ─────────────────────────────────────────────────────────────────
-
-/// Whatever answers the app's commands: `process_command` on the desktop, the
-/// browser's routing (the vault client for an encrypted store, the store's
-/// server for a plain one).
-#[allow(async_fn_in_trait)]
-pub trait Runner {
-    async fn run(&mut self, cmd: BackendCommand) -> Option<BackendEvent>;
-}
-
-/// Answer an `Import`: parse, write, and say how it went.
-pub async fn import<R: Runner>(
-    runner: &mut R,
-    store_id: StoreId,
-    parent_id: Option<NodeId>,
-    format: Format,
-    name: &str,
-    files: &Files,
-) -> BackendEvent {
-    let tree = match pimble_import::import(format, name, files) {
-        Ok(tree) => tree,
-        Err(e) => return BackendEvent::ImportFailed { message: e.to_string() },
-    };
-    write(runner, store_id, parent_id, &tree).await
-}
-
-/// Make `tree` under `parent_id`, a node at a time, each one's children in
-/// order. A failure part way says how far it got: what was made stays, as
-/// it would after any other interrupted edit.
-pub async fn write<R: Runner>(runner: &mut R, store_id: StoreId, parent_id: Option<NodeId>, tree: &Imported) -> BackendEvent {
-    let total = tree.count();
-    let failed = |made: usize, message: String| BackendEvent::ImportFailed {
-        message: if made == 0 {
-            format!("Nothing was imported: {message}")
-        } else {
-            format!("The import stopped after {made} of {total} notes: {message}")
-        },
-    };
-    let top = match write_one(runner, store_id, parent_id, tree, true).await {
-        Ok(id) => id,
-        Err(message) => return failed(0, message),
-    };
-    let mut made = 1;
-    let mut pending: Vec<(NodeId, &Imported)> = vec![(top, tree)];
-    while let Some((id, node)) = pending.pop() {
-        for child in &node.children {
-            match write_one(runner, store_id, Some(id), child, false).await {
-                Ok(child_id) => {
-                    made += 1;
-                    pending.push((child_id, child));
-                }
-                Err(message) => return failed(made, message),
-            }
-        }
-    }
-    BackendEvent::Imported { store_id, parent_id, node_id: top, title: tree.title.clone(), count: made }
-}
-
-/// One node: create it, then write its fields and content as one update of
-/// the document the server made. `top` is the import's top node.
-async fn write_one<R: Runner>(runner: &mut R, store_id: StoreId, parent_id: Option<NodeId>, item: &Imported, top: bool) -> Result<NodeId, String> {
-    let node_id = match runner.run(BackendCommand::CreateNode { store_id, parent_id, title: item.title.clone(), init: None, place: Default::default() }).await {
-        Some(BackendEvent::NodeCreated { node_id, .. }) => node_id,
-        other => return Err(unexpected(other)),
-    };
-    // Its pictures first, each a blob of the store (docs/IMAGES_CONTRACT.md
-    // wave 5); one that cannot be stored is left out and the rest goes on.
-    let mut stored = Vec::with_capacity(item.pictures.len());
-    for picture in &item.pictures {
-        match runner.run(BackendCommand::StorePicture { store_id, node_id, bytes: picture.bytes.clone() }).await {
-            Some(BackendEvent::BlobStored { result: Ok(blob), .. }) => stored.push(Some(blob)),
-            other => {
-                tracing::warn!("A picture in note {:?} was left out: {}", node_id, unexpected(other));
-                stored.push(None);
-            }
-        }
-    }
-    let content = match runner.run(BackendCommand::GetNode { store_id, node_id }).await {
-        Some(BackendEvent::NodeLoaded { node, .. }) => node.content,
-        other => return Err(unexpected(other)),
-    };
-    let delta = fill(&content, item, &stored, top).map_err(|e| format!("\"{}\" could not be written: {e}", item.title))?;
-    match runner.run(BackendCommand::ApplyUpdate { store_id, node_id, update: delta }).await {
-        Some(BackendEvent::NodeContentUpdated { .. }) => Ok(node_id),
-        other => Err(unexpected(other)),
-    }
-}
-
-/// The update that gives a freshly created node's document `item`'s type,
-/// appearance, tags and blocks. Its title came with `CreateNode`, and is
-/// marked as chosen so the tree never retitles it from its first words. The
-/// import's `top` node also names the Document theme.
-fn fill(document: &[u8], item: &Imported, stored: &[Option<crate::protocol::StoredBlob>], top: bool) -> pimble_crdt::Result<Vec<u8>> {
-    let mut doc = NodeDoc::load(document)?;
-    let before = doc.state_vector();
-    let now = chrono::Utc::now().to_rfc3339();
-    if item.node_type != node_types::DOCUMENT {
-        doc.set_node_type(item.node_type, &now)?;
-    }
-    doc.set_custom(custom_keys::EXPLICIT_TITLE, &serde_json::json!(true), &now)?;
-    // What is imported is writing (a Scrivener project, a Word or RTF
-    // document): the whole import reads as Document, paragraphs with a gap
-    // between them, from its top node, which everything under it looks up
-    // (docs/THEMES_CONTRACT.md section 4).
-    if top {
-        doc.set_custom(custom_keys::THEME, &serde_json::json!(pimble_themes::DOCUMENT), &now)?;
-    }
-    if let Some(icon) = &item.icon {
-        doc.set_custom(custom_keys::ICON, &serde_json::json!(icon), &now)?;
-    }
-    if let Some(color) = &item.color {
-        doc.set_custom(custom_keys::COLOR, &serde_json::json!(color), &now)?;
-    }
-    if let Some(background) = &item.background {
-        doc.set_custom(custom_keys::BACKGROUND, &serde_json::json!(background), &now)?;
-    }
-    if !item.tags.is_empty() {
-        doc.set_tags(&item.tags, &now)?;
-    }
-    if item.has_content() {
-        // Each stored picture is a canvas in the text, as any picture put in
-        // text is (docs/CANVAS_CONTRACT.md): the canvas made in `data`, the
-        // image naming it. One not stored is left out.
-        let mut canvases: Vec<(String, &crate::protocol::StoredBlob)> = Vec::new();
-        let blocks = with_pictures(&item.blocks, &mut |index| {
-            let blob = stored.get(index)?.as_ref()?;
-            let id = pimble_board::doc::new_id();
-            let src = format!("{}{}{}", blob.url, pimble_crdt::markdown::CANVAS_FRAGMENT, id);
-            canvases.push((id, blob));
-            Some(src)
-        });
-        doc.append_blocks(&blocks)?;
-        for (id, blob) in &canvases {
-            let (px_w, px_h) = blob.size.unwrap_or((800, 600));
-            let src = blob.url.to_string();
-            let board = pimble_board::Board::in_text(&doc, id);
-            board
-                .edit(pimble_board::Stamp::new(None, &now), |t| t.start_canvas(Some(pimble_board::StartingPicture { src: &src, px_w, px_h })))
-                .into_result()
-                .map_err(|e| pimble_crdt::CrdtError::Serialization(e.to_string()))?;
-        }
-        if !canvases.is_empty() {
-            doc.adopt_canvas_urls()?;
-        }
-    }
-    doc.diff_since(&before)
-}
-
-/// `blocks` with every imported picture's `src` (`pimble-import:<n>`) given by
-/// `src_of(n)`, and those it answers `None` for left out.
-fn with_pictures(blocks: &[pimble_crdt::Block], src_of: &mut dyn FnMut(usize) -> Option<String>) -> Vec<pimble_crdt::Block> {
-    use pimble_crdt::{Block, Inline, ListItem, TableCell, TableRow};
-    let inlines = |runs: &[Inline], src_of: &mut dyn FnMut(usize) -> Option<String>| -> Vec<Inline> {
-        runs.iter()
-            .filter_map(|inline| match inline {
-                Inline::Image(image) => match pimble_import::picture_index(&image.src) {
-                    Some(index) => src_of(index).map(|src| Inline::Image(pimble_crdt::Image { src, ..image.clone() })),
-                    None => Some(inline.clone()),
-                },
-                other => Some(other.clone()),
-            })
-            .collect()
-    };
-    blocks
-        .iter()
-        .map(|block| match block {
-            Block::Paragraph { runs, align, indent } => Block::Paragraph { runs: inlines(runs, src_of), align: *align, indent: *indent },
-            Block::Heading { level, runs } => Block::Heading { level: *level, runs: inlines(runs, src_of) },
-            Block::BulletList { items } => Block::BulletList { items: items.iter().map(|i| ListItem { blocks: with_pictures(&i.blocks, src_of) }).collect() },
-            Block::OrderedList { start, items } => {
-                Block::OrderedList { start: *start, items: items.iter().map(|i| ListItem { blocks: with_pictures(&i.blocks, src_of) }).collect() }
-            }
-            Block::Blockquote { blocks } => Block::Blockquote { blocks: with_pictures(blocks, src_of) },
-            Block::Table { rows } => Block::Table {
-                rows: rows
-                    .iter()
-                    .map(|row| TableRow { cells: row.cells.iter().map(|cell| TableCell { blocks: with_pictures(&cell.blocks, src_of), ..cell.clone() }).collect(), ..row.clone() })
-                    .collect(),
-            },
-            other => other.clone(),
-        })
-        .collect()
-}
-
-fn unexpected(answer: Option<BackendEvent>) -> String {
-    match answer {
-        Some(BackendEvent::Error { message }) | Some(BackendEvent::NodeNotLoaded { message, .. }) => message,
-        Some(other) => format!("the backend answered {other:?}"),
-        None => "the backend did not answer".to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pimble_crdt::Block;
-
-    #[test]
-    fn a_node_is_filled_in_one_update() {
-        let mut created = NodeDoc::new();
-        created.init(node_types::DOCUMENT, "Chapter", None, "2026-10-09T00:00:00Z").unwrap();
-        let mut item = Imported::document("Chapter", vec![Block::plain("It was a dark night.")]);
-        item.node_type = node_types::FOLDER;
-        item.color = Some("#ff0080".into());
-        item.background = Some("#b0d7ff".into());
-        item.icon = Some("star".into());
-        item.tags = vec!["Draft".into()];
-
-        let delta = fill(&created.save(), &item, &[], true).unwrap();
-        created.apply_update(&delta).unwrap();
-
-        let fields = created.fields().unwrap();
-        assert_eq!(fields.node_type, node_types::FOLDER);
-        assert_eq!(fields.tags, vec!["Draft".to_string()]);
-        assert_eq!(fields.custom.get(custom_keys::COLOR), Some(&serde_json::json!("#ff0080")));
-        assert_eq!(fields.custom.get(custom_keys::ICON), Some(&serde_json::json!("star")));
-        assert_eq!(fields.custom.get(custom_keys::BACKGROUND), Some(&serde_json::json!("#b0d7ff")));
-        assert_eq!(fields.custom.get(custom_keys::EXPLICIT_TITLE), Some(&serde_json::json!(true)));
-        assert_eq!(fields.custom.get(custom_keys::THEME), Some(&serde_json::json!(pimble_themes::DOCUMENT)));
-        assert_eq!(fields.custom.get(custom_keys::PARAGRAPHS), None, "no new writes of paragraphs");
-        assert_eq!(created.text().trim(), "It was a dark night.");
-    }
-
-    /// Only the top node names the theme: the notes under it look it up.
-    #[test]
-    fn only_the_imports_top_node_names_a_theme() {
-        let mut created = NodeDoc::new();
-        created.init(node_types::DOCUMENT, "Scene", None, "2026-10-09T00:00:00Z").unwrap();
-        let item = Imported::document("Scene", vec![Block::plain("Rain.")]);
-        let delta = fill(&created.save(), &item, &[], false).unwrap();
-        created.apply_update(&delta).unwrap();
-        let fields = created.fields().unwrap();
-        assert_eq!(fields.custom.get(custom_keys::THEME), None);
-        assert_eq!(fields.custom.get(custom_keys::PARAGRAPHS), None);
-    }
 }

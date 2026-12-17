@@ -65,7 +65,7 @@ impl RpcHandler {
             // of the same metadata as much as to a peer's).
             return Ok(());
         }
-        manager.flush(store_id).await.map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, store_id).await.map_err(to_rpc_error)?;
         drop(manager);
 
         self.broadcast_tree_edit(store_id, &edit, &[(node_id, StoreChangeKind::MetadataUpdated { node_id })], None).await;
@@ -82,10 +82,7 @@ impl RpcHandler {
         authorize(&principal, request.store_id, Access::Write)?;
         self.require_readable(ext, request.store_id).await?;
         self.reject_if_vault(request.store_id).await?;
-        info!(
-            "Creating {} node '{}' in store {}",
-            request.node_type, request.title, request.store_id
-        );
+        info!("Creating {} node in store {}", request.node_type, request.store_id);
 
         let notices_wanted = writes_here(ext, &principal) && request.content.is_some();
         let mut node = Node::new(&request.node_type);
@@ -119,10 +116,15 @@ impl RpcHandler {
 
         // A node that is created and never edited again has no other flush
         // point; without this it exists only in memory until shutdown.
-        manager
-            .flush(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
+        // When its file cannot be written the node still stands, in memory
+        // until a later flush writes it: it is announced like any other, and
+        // the answer says so and names it, so nobody makes it twice.
+        let not_saved = match self.flush_now(&mut manager, request.store_id).await {
+            Err(e) if manager.unsaved_nodes(request.store_id).map_err(to_rpc_error)?.contains(&node_id) => Some(e),
+            // What failed was some other document's, which its own writer is
+            // told of or will be.
+            _ => None,
+        };
 
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::NodeCreated { node_id, parent_id })], None).await;
@@ -131,7 +133,10 @@ impl RpcHandler {
             self.notice_write(request.store_id, node_id, None);
         }
 
-        Ok(CreateNodeResponse { node_id })
+        match not_saved {
+            Some(e) => Err(pimble_rpc::not_saved_error(node_id, e)),
+            None => Ok(CreateNodeResponse { node_id }),
+        }
     }
 
     pub(super) async fn handle_create_attachment(
@@ -176,7 +181,7 @@ impl RpcHandler {
             return Err(read_only_error());
         }
         let (node_id, edit) = manager.create_attachment(request.store_id, node, host_id).await.map_err(to_rpc_error)?;
-        manager.flush(request.store_id).await.map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
         drop(manager);
         self.broadcast_tree_edit(request.store_id, &edit, &[(node_id, StoreChangeKind::AttachmentChanged { node_id, host_id, live: true })], None).await;
         self.enqueue_index_event(request.store_id, IndexEvent::Upsert(node_id)).await;
@@ -225,10 +230,7 @@ impl RpcHandler {
         // one was not, and a deletion lived only in memory until something
         // else happened to flush the store, so a hard kill brought a deleted
         // node (a mount, in the bug report) back on restart.
-        manager
-            .flush(request.store_id)
-            .await
-            .map_err(to_rpc_error)?;
+        self.flush_now(&mut manager, request.store_id).await.map_err(to_rpc_error)?;
 
         drop(manager);
         // A deleted subtree may contain mount nodes; stop reporting their
@@ -280,7 +282,7 @@ impl RpcHandler {
             let node = manager.get_node_without_content(store_id, node_id).map_err(to_rpc_error)?;
             let parent_id = node.parent_id.unwrap_or_else(|| manager.root_node_id(store_id).unwrap_or(node_id));
             let restored = manager.tree(store_id).map_err(to_rpc_error)?.subtree_ids(node_id).unwrap_or_else(|_| vec![node_id]);
-            manager.flush(store_id).await.map_err(to_rpc_error)?;
+            self.flush_now(&mut manager, store_id).await.map_err(to_rpc_error)?;
             (edit, parent_id, restored)
         };
 

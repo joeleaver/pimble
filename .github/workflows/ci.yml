@@ -8,8 +8,9 @@ name: CI
 # of merges is tested once. `master` only moves by promotion, a fast-forward
 # to a `develop` commit whose landing run passed, so nothing runs for it
 # again. A pull request into `master` (an urgent fix) runs the landing tier
-# itself. The release tier (Windows, the packages, the plugin library) is
-# release.yml, on a `v*` tag.
+# itself. The disk layer is tested on Windows in every tier. The release tier
+# (the Windows and Linux packages, the plugin library) is release.yml, on a
+# `v*` tag.
 on:
   push:
     branches: [develop]
@@ -235,6 +236,26 @@ jobs:
         if: steps.scope.outputs.args != '' && steps.scope.outputs.args != '--workspace'
         run: cargo test --release -p pimble-server --test test_isolation
 
+  # The disk layer on Windows, where a write fails in ways it never does on
+  # Linux: through 0.38.0 every durable write there failed (FlushFileBuffers
+  # needs a writable handle) and no test could say so. Only the crate that
+  # holds the disk code, so it costs a few minutes and links no ONNX or GPU.
+  windows:
+    name: cargo test (windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo test the disk layer
+        run: cargo test --locked -p pimble-host --features test-disk
+
   # The landing status: green only when a full run (the whole workspace's
   # tests, never a pull request into develop's scoped ones) passed every job.
   # master's branch protection requires the `landing` commit status from
@@ -247,24 +268,24 @@ jobs:
   # passing here too; a cancelled run posts nothing.
   landing:
     name: post landing status
-    needs: [check, web, test]
+    needs: [check, web, test, windows]
     if: always() && (github.event_name != 'pull_request' || github.base_ref == 'master')
     runs-on: ubuntu-24.04
     permissions:
       statuses: write
     steps:
       - name: Post the landing status
-        if: needs.check.result != 'cancelled' && needs.web.result != 'cancelled' && needs.test.result != 'cancelled'
+        if: needs.check.result != 'cancelled' && needs.web.result != 'cancelled' && needs.test.result != 'cancelled' && needs.windows.result != 'cancelled'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # The commit tested: a pull request's head, else the pushed commit.
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULTS: ${{ needs.check.result }} ${{ needs.web.result }} ${{ needs.test.result }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.web.result }} ${{ needs.test.result }} ${{ needs.windows.result }}
         run: |
-          echo "check, web, test: $RESULTS"
-          if [ "$RESULTS" = "success success success" ]; then
+          echo "check, web, test, windows: $RESULTS"
+          if [ "$RESULTS" = "success success success success" ]; then
             state=success; text="The whole suite passed"
           else
             state=failure; text="A full-suite job did not pass"

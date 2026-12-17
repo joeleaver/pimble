@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use pimble_core::{StoreAccess, StoreId};
 use pimble_store::{sync_state, LocalStore, SyncConfig, SyncMode};
 use serde_json::{json, Value};
+use pimble_core::format::Formats;
+use pimble_host::disk::faulty::{Faulted, FaultyDisk};
 use pimble_host::disk::testfs as tfs;
-use pimble_host::Disk;
+use pimble_host::{Disk, Runtime};
 use tempfile::TempDir;
 
 /// A computer's layout: the data directory's `stores/` (the state root) and
@@ -272,4 +274,28 @@ async fn state_from_an_older_folder_reaches_the_record_in_one_open() {
     assert!(!tfs::exists(&l.store_path.join("vault-link.json")));
     let shared = read(&l.store_path.join("sync.json"));
     assert!(shared.get("last_seq").is_none() && shared.get("last_sync").is_none());
+}
+
+/// Until 0.38.0 no durable write worked on Windows, so no install there ever
+/// made the record: every open tried, warned and left the old files as they
+/// were. The first open whose write works carries them over like any other.
+#[tokio::test]
+async fn old_files_wait_for_the_first_open_that_can_write_the_record() {
+    let l = layout().await;
+    write_old_vault_files(&l, SyncMode::Vault);
+    let (disk, faults) = FaultyDisk::over(Disk::default());
+    faults.fail(Faulted::Sync, "sync-state.", usize::MAX);
+    for _ in 0..2 {
+        let mut store = LocalStore::open_on(&disk, &Runtime::default(), &l.store_path, Some(&l.state_root), Formats::THIS_BUILD).await.unwrap();
+        let mut config = store.read_sync_config().await.unwrap().unwrap();
+        config.last_seq.insert("node:x".to_string(), 99);
+        assert!(store.write_sync_config(&config).await.is_err(), "a link's progress is not saved, and the caller hears so");
+        assert!(!tfs::exists(&l.state_dir.join(sync_state::FILE_NAME)));
+        assert_eq!(read(&l.state_dir.join("link.json")), link_json(), "left as it was");
+        assert_eq!(read(&l.state_dir.join("vault-link.json")), vault_link_json());
+    }
+
+    faults.clear();
+    drop(LocalStore::open_on(&disk, &Runtime::default(), &l.store_path, Some(&l.state_root), Formats::THIS_BUILD).await.unwrap());
+    assert_vault_record(&l);
 }
