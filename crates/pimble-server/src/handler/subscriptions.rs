@@ -7,13 +7,14 @@ use std::collections::HashMap;
 
 use http::Extensions;
 use pimble_core::{NodeId, StoreId};
-use pimble_rpc::dispatch::{PendingSubscriptionSink, SubscriptionMessage, SubscriptionResult, SubscriptionSink};
+use pimble_rpc::dispatch::{PendingSubscriptionSink, SubscriptionMessage, SubscriptionResult};
 use pimble_rpc::{NodeContentChangedNotification, StoreChangedNotification, StoreChangeKind, StoreSubscribeOptions, VaultDocId};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
 use crate::principal::{Access, authorize, principal_of, scope_roots_of};
 
+use super::outbox::{outbox, Ended, Outbox, Receiving, Refused};
 use super::reach::{require_in_scope, scope_set};
 use super::RpcHandler;
 
@@ -28,14 +29,16 @@ pub enum LocalChange {
     Node(NodeContentChangedNotification),
 }
 
-/// One subscriber's sink and the scope roots of the grant it subscribed
+/// One subscriber's outbox and the scope roots of the grant it subscribed
 /// with (`None`: it reaches the whole store). A scoped subscriber is sent a
 /// notification about a document only when that document is in its scope
 /// as of delivery, so it never learns another document's id, and a document
 /// moved out of its share stops reaching it at once
 /// (docs/NODE_DOCUMENT_CONTRACT.md section 5).
 pub(super) struct ScopedSink {
-    pub(super) sink: SubscriptionSink,
+    /// Where what it is to be told is put; its method sends it on
+    /// ([`Receiving::until_ended`]).
+    pub(super) outbox: Outbox,
     pub(super) roots: Option<Vec<NodeId>>,
     /// The highest document format the subscriber's build reads (what its
     /// connection announced, docs/FORMAT_GATE_CONTRACT.md section 2). Once
@@ -45,72 +48,6 @@ pub(super) struct ScopedSink {
     /// Whether the subscriber reads `VaultReported` (it asked,
     /// `StoreSubscribeOptions::reports`); one that did not is never sent one.
     pub(super) reports: bool,
-    /// Fired when the subscription must end (`remove_store`, or a format
-    /// the subscriber does not read): the subscription's method, waiting on
-    /// it, ends the subscription with a sentence, so the subscriber sees its
-    /// stream end (see [`Subscribed`]).
-    pub(super) closing: Option<oneshot::Sender<Ended>>,
-}
-
-impl ScopedSink {
-    /// End this subscription for `why`, once: its method says so to the
-    /// subscriber ([`Subscribed::until_ended`]).
-    fn end(&mut self, why: Ended) {
-        if let Some(closing) = self.closing.take() {
-            let _ = closing.send(why);
-        }
-    }
-}
-
-/// Why the server ended a subscription.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ended {
-    /// The store was closed.
-    StoreClosed,
-    /// The store's gate format rose above what the subscriber reads
-    /// (docs/FORMAT_GATE_CONTRACT.md section 4): it is sent nothing more,
-    /// and its next call on the store is refused with `-32012`.
-    UpdateRequired { format: u32, reads: u32 },
-}
-
-/// An accepted subscription, registered: what its method waits on until the
-/// subscriber goes or the store is closed.
-pub(super) struct Subscribed {
-    sink: SubscriptionSink,
-    closed: oneshot::Receiver<Ended>,
-}
-
-impl Subscribed {
-    /// Make a registered sink's waiting half: the sink (a clone, which keeps
-    /// the subscription open while the method waits) and the receiver
-    /// [`ScopedSink::closing`] fires.
-    fn of(sink: &SubscriptionSink) -> (Self, oneshot::Sender<Ended>) {
-        let (closing, closed) = oneshot::channel();
-        (Self { sink: sink.clone(), closed }, closing)
-    }
-
-    /// Wait until the subscriber goes (unsubscribed, or its connection
-    /// closed: nothing more to say) or the store `store_id` is closed. A
-    /// closed store ends the subscription with an error, the transport's
-    /// one way to tell a subscriber its stream has ended (a last
-    /// notification carrying it, over jsonrpsee and the worker's session
-    /// alike), so no subscription spans two opens of a store, and none sees
-    /// two epochs of its structure index (docs/STRUCTURE_INDEX_CONTRACT.md
-    /// sections 6.1 and 7). A store whose format the subscriber no longer
-    /// reads ends it the same way, with the refusal's sentence
-    /// (docs/FORMAT_GATE_CONTRACT.md section 4).
-    async fn until_ended(self, store_id: StoreId) -> SubscriptionResult {
-        let Self { sink, closed } = self;
-        let gone = std::pin::pin!(sink.closed());
-        match futures::future::select(gone, closed).await {
-            futures::future::Either::Right((Ok(Ended::StoreClosed), _)) => Err(format!("store {store_id} was closed").into()),
-            futures::future::Either::Right((Ok(Ended::UpdateRequired { format, reads }), _)) => {
-                Err(format!("{} (store {store_id} holds format {format}; this connection reads {reads})", pimble_rpc::UPDATE_REQUIRED_MESSAGE).into())
-            }
-            // The subscriber went, or its sink was dropped for having gone.
-            _ => Ok(()),
-        }
-    }
 }
 
 /// How a notification reaches one scoped subscriber.
@@ -185,19 +122,19 @@ impl SubscriptionRegistry {
         self.local_changes.subscribe()
     }
 
-    /// Register a store subscriber, answering what its method waits on
-    /// ([`Subscribed::until_ended`]).
-    pub(super) fn add_store_sub(&mut self, store_id: StoreId, sink: SubscriptionSink, roots: Option<Vec<NodeId>>, reads: u32, reports: bool) -> Subscribed {
-        let (subscribed, closing) = Subscribed::of(&sink);
-        self.store_subs.entry(store_id).or_default().push(ScopedSink { sink, roots, reads, reports, closing: Some(closing) });
-        subscribed
+    /// Register a store subscriber, answering what its method sends from and
+    /// waits on ([`Receiving::until_ended`]).
+    pub(super) fn add_store_sub(&mut self, store_id: StoreId, roots: Option<Vec<NodeId>>, reads: u32, reports: bool) -> Receiving {
+        let (outbox, receiving) = outbox();
+        self.store_subs.entry(store_id).or_default().push(ScopedSink { outbox, roots, reads, reports });
+        receiving
     }
 
     /// Register a node subscriber, as [`SubscriptionRegistry::add_store_sub`].
-    pub(super) fn add_node_sub(&mut self, store_id: StoreId, node_id: NodeId, sink: SubscriptionSink, roots: Option<Vec<NodeId>>, reads: u32) -> Subscribed {
-        let (subscribed, closing) = Subscribed::of(&sink);
-        self.node_subs.entry((store_id, node_id)).or_default().push(ScopedSink { sink, roots, reads, reports: false, closing: Some(closing) });
-        subscribed
+    pub(super) fn add_node_sub(&mut self, store_id: StoreId, node_id: NodeId, roots: Option<Vec<NodeId>>, reads: u32) -> Receiving {
+        let (outbox, receiving) = outbox();
+        self.node_subs.entry((store_id, node_id)).or_default().push(ScopedSink { outbox, roots, reads, reports: false });
+        receiving
     }
 
     /// The distinct root sets of `store_id`'s scoped subscribers (store and
@@ -217,48 +154,50 @@ impl SubscriptionRegistry {
         out
     }
 
-    /// Send `msg` to every sink `delivery` admits, dropping closed ones. A
-    /// sink admitted as [`Form::DocumentOnly`] gets `document_only` instead
-    /// (and nothing when there is none to send). A sink whose subscriber
-    /// reads less than the store's gate format is sent nothing and ended
-    /// (docs/FORMAT_GATE_CONTRACT.md section 4), whatever the notification:
-    /// the store has risen past it, so nothing more it would be sent is sure
-    /// to be readable, and every call it makes on the store is refused.
-    pub(super) async fn send_to(sinks: &mut Vec<ScopedSink>, msg: &SubscriptionMessage, document_only: Option<&SubscriptionMessage>, delivery: &Delivery) {
-        let mut closed = Vec::new();
-        for (i, scoped) in sinks.iter_mut().enumerate() {
-            if scoped.sink.is_closed() {
-                closed.push(i);
-                continue;
+    /// Put `msg` in the outbox of every subscriber `delivery` admits,
+    /// dropping those that have gone and those it was too much for
+    /// ([`Outbox`]). Waits for no subscriber: the registry is locked, and
+    /// every store's changes pass through it. A subscriber admitted as
+    /// [`Form::DocumentOnly`] gets `document_only` instead (and nothing when
+    /// there is none to send). One that reads less than the store's gate
+    /// format is sent nothing and ended (docs/FORMAT_GATE_CONTRACT.md
+    /// section 4), whatever the notification: the store has risen past it,
+    /// so nothing more it would be sent is sure to be readable, and every
+    /// call it makes on the store is refused.
+    pub(super) fn send_to(sinks: &mut Vec<ScopedSink>, msg: &SubscriptionMessage, document_only: Option<&SubscriptionMessage>, delivery: &Delivery) {
+        sinks.retain(|scoped| {
+            if scoped.outbox.is_gone() {
+                return false;
             }
             if let Some(format) = delivery.format.filter(|format| *format > scoped.reads) {
                 info!("Ending a subscription that reads format {}: the store is now at {}", scoped.reads, format);
-                scoped.end(Ended::UpdateRequired { format, reads: scoped.reads });
-                closed.push(i);
-                continue;
+                scoped.outbox.end(Ended::UpdateRequired { format, reads: scoped.reads });
+                return false;
             }
             if delivery.reports_only && !scoped.reports {
-                continue;
+                return true;
             }
             let msg = match delivery.form_for(&scoped.roots) {
                 Some(Form::Whole) => msg,
                 Some(Form::DocumentOnly) => match document_only {
                     Some(msg) => msg,
-                    None => continue,
+                    None => return true,
                 },
-                None => continue,
+                None => return true,
             };
-            if scoped.sink.send(msg.clone()).await.is_err() {
-                closed.push(i);
+            match scoped.outbox.push(msg) {
+                Ok(()) => true,
+                Err(Refused::Gone) => false,
+                Err(Refused::FellBehind) => {
+                    warn!("Ending a subscription that fell too far behind: it is not reading what it is sent");
+                    false
+                }
             }
-        }
-        for i in closed.into_iter().rev() {
-            sinks.swap_remove(i);
-        }
+        });
     }
 
     /// Notify all store subscribers about a change, removing closed sinks.
-    pub(super) async fn notify_store_change(&mut self, notification: &StoreChangedNotification, delivery: &Delivery) {
+    pub(super) fn notify_store_change(&mut self, notification: &StoreChangedNotification, delivery: &Delivery) {
         // Local, in-process broadcast (decision 3); harmless if no one (no
         // sync link) is currently subscribed. A link is this server's own
         // and sees everything: scope is a subscriber's concern.
@@ -280,21 +219,21 @@ impl SubscriptionRegistry {
                         .ok(),
                         _ => None,
                     });
-                Self::send_to(sinks, &msg, document_only.as_ref(), delivery).await;
+                Self::send_to(sinks, &msg, document_only.as_ref(), delivery);
             }
         }
     }
 
     /// Notify all node content subscribers about a change, removing closed
     /// sinks. It names its node and nothing else, so it has one form.
-    pub(super) async fn notify_node_change(&mut self, notification: &NodeContentChangedNotification, delivery: &Delivery) {
+    pub(super) fn notify_node_change(&mut self, notification: &NodeContentChangedNotification, delivery: &Delivery) {
         let _ = self.local_changes.send(LocalChange::Node(notification.clone()));
 
         let key = (notification.store_id, notification.node_id);
         if let Some(sinks) = self.node_subs.get_mut(&key) {
             debug!("notify_node_change: {} sinks for {:?}/{:?}", sinks.len(), notification.store_id, notification.node_id);
             match SubscriptionMessage::from_json(&notification) {
-                Ok(msg) => Self::send_to(sinks, &msg, Some(&msg), delivery).await,
+                Ok(msg) => Self::send_to(sinks, &msg, Some(&msg), delivery),
                 Err(e) => warn!("notify_node_change: failed to serialize notification: {}", e),
             }
         }
@@ -309,24 +248,24 @@ impl SubscriptionRegistry {
         let node_lists = self.node_subs.iter_mut().filter(|((sid, _), _)| *sid == store_id).map(|(_, sinks)| sinks);
         let lists = self.store_subs.get_mut(&store_id).into_iter().chain(node_lists);
         for sinks in lists {
-            sinks.retain_mut(|scoped| {
+            sinks.retain(|scoped| {
                 if scoped.reads >= format {
                     return true;
                 }
-                scoped.end(Ended::UpdateRequired { format, reads: scoped.reads });
+                scoped.outbox.end(Ended::UpdateRequired { format, reads: scoped.reads });
                 false
             });
         }
     }
 
     /// The store was closed: every subscription to it, and to its nodes,
-    /// ends, and each subscriber is told ([`Subscribed::until_ended`]).
+    /// ends, and each subscriber is told ([`Receiving::until_ended`]).
     pub(super) fn remove_store(&mut self, store_id: StoreId) {
         let store_sinks = self.store_subs.remove(&store_id).unwrap_or_default();
         let node_keys: Vec<(StoreId, NodeId)> = self.node_subs.keys().filter(|(sid, _)| *sid == store_id).copied().collect();
         let node_sinks = node_keys.into_iter().flat_map(|key| self.node_subs.remove(&key).unwrap_or_default());
-        for mut scoped in store_sinks.into_iter().chain(node_sinks) {
-            scoped.end(Ended::StoreClosed);
+        for scoped in store_sinks.into_iter().chain(node_sinks) {
+            scoped.outbox.end(Ended::StoreClosed);
         }
     }
 }
@@ -452,9 +391,9 @@ impl RpcHandler {
         let roots = scope_roots_of(&principal, store_id, Access::Read);
         let reads = self.peer_reads(ext);
         let sink = pending.accept().await?;
-        let subscribed = self.subscriptions.write().await.add_store_sub(store_id, sink, roots, reads, reports);
+        let receiving = self.subscriptions.write().await.add_store_sub(store_id, roots, reads, reports);
         self.end_subscriptions_risen_past(store_id).await;
-        subscribed.until_ended(store_id).await
+        receiving.until_ended(sink, store_id).await
     }
 
     pub(super) async fn handle_subscribe_node_changes(
@@ -488,9 +427,9 @@ impl RpcHandler {
         let roots = scope_roots_of(&principal, store_id, Access::Read);
         let reads = self.peer_reads(ext);
         let sink = pending.accept().await?;
-        let subscribed = self.subscriptions.write().await.add_node_sub(store_id, node_id, sink, roots, reads);
+        let receiving = self.subscriptions.write().await.add_node_sub(store_id, node_id, roots, reads);
         self.end_subscriptions_risen_past(store_id).await;
-        subscribed.until_ended(store_id).await
+        receiving.until_ended(sink, store_id).await
     }
 
     /// After a subscription is registered: the store may have risen past

@@ -238,7 +238,7 @@ impl RpcHandler {
                 // above (docs/FORMAT_GATE_CONTRACT.md section 3).
                 format: delivery.format,
             };
-            self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
+            self.subscriptions.write().await.notify_store_change(&notification, &delivery);
         }
 
         Ok(answer)
@@ -441,7 +441,7 @@ impl RpcHandler {
         let kind = StoreChangeKind::VaultReported { doc_id: request.doc_id.clone(), device: request.device.clone(), blob: URL_SAFE_NO_PAD.encode(&blob), account };
         let delivery = self.delivery_for(request.store_id, &kind).await;
         let notification = StoreChangedNotification { store_id: request.store_id, change_kind: kind, source_client_id: None, update: None, entry: None, at: None, format: None };
-        self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
+        self.subscriptions.write().await.notify_store_change(&notification, &delivery);
         Ok(EmptyResponse {})
     }
 

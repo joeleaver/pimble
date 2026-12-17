@@ -114,7 +114,7 @@ impl RpcHandler {
             at,
             format: None,
         };
-        self.subscriptions.write().await.notify_store_change(&notification, &delivery).await;
+        self.subscriptions.write().await.notify_store_change(&notification, &delivery);
     }
 
     /// Broadcast one document's change: `kind` names the document, and
@@ -147,9 +147,9 @@ impl RpcHandler {
                 source_client_id: source.map(String::from),
                 operation: update_b64.map(|changes| EditOperation::IncrementalChanges { changes }),
             };
-            registry.notify_node_change(&node_notif, &delivery).await;
+            registry.notify_node_change(&node_notif, &delivery);
         }
-        registry.notify_store_change(&store_notif, &delivery).await;
+        registry.notify_store_change(&store_notif, &delivery);
     }
 
     /// Broadcast a [`TreeEdit`]: one notification per document it touched,
