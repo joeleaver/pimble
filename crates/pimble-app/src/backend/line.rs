@@ -86,7 +86,6 @@ pub(super) async fn line(
         }
         said_if_slow(&name, started, Some(waiting));
     }
-
 }
 
 /// A command that took a while says so in the log, with how many waited

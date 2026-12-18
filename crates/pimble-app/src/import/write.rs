@@ -49,7 +49,7 @@ pub async fn write<R: Runner>(runner: &mut R, store_id: StoreId, parent_id: Opti
     let top = match writer.one(parent_id, tree, true).await {
         Ok(id) => id,
         Err(NotMade::Failed(message)) => return BackendEvent::ImportFailed { message: format!("Nothing was imported: {message}") },
-        Err(NotMade::ParentGone) => return BackendEvent::ImportFailed { message: "Nothing was imported: where it was to go was deleted.".into() },
+        Err(NotMade::ParentGone) => return BackendEvent::ImportFailed { message: "Nothing was imported: the note it was to go in was deleted.".into() },
     };
     let mut pending: Vec<(NodeId, &Imported)> = vec![(top, tree)];
     while let Some((id, node)) = pending.pop() {
@@ -121,7 +121,7 @@ impl<R: Runner> Writer<'_, R> {
             // Never asked twice: a create whose answer was lost may have
             // made the node.
             other => {
-                if let (false, Some(parent)) = (top, parent_id) {
+                if let Some(parent) = parent_id {
                     if self.gone(parent).await {
                         return Err(NotMade::ParentGone);
                     }

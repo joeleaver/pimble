@@ -37,7 +37,12 @@ pub(super) fn start(ctx: &Context<'_>, store_id: StoreId, parent_id: Option<Node
     };
     spawn_task(async move {
         let ctx = Context { api: &owned.api, host: owned.host.clone(), event_tx: &owned.event_tx, signal_ui: &owned.signal_ui, client_id: &owned.client_id };
+        let started = chrono::Utc::now();
         let event = crate::import::import(&mut Runner { ctx: &ctx }, store_id, parent_id, format, &name, &files).await;
+        // Off the line, so `said_if_slow` does not see it: how long it ran is
+        // logged here, on both platforms.
+        let took = (chrono::Utc::now() - started).num_milliseconds();
+        tracing::info!("Import of {name} ended after {took} ms: {}", crate::protocol::variant_name(&event));
         ctx.emit(event);
     });
 }
