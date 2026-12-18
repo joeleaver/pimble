@@ -63,6 +63,18 @@ first; the selected row shows its selection through it. Both apps (Joe, 2026-10-
   vault client for an encrypted store, refusals for a reader included). So an import is
   an ordinary edit in a plain store, an encrypted one, a share or a replica, and reaches
   other devices the way typing does. Nothing is hosted as a side effect.
+- An import runs beside the command line, a task of its own (`commands/importing.rs`,
+  the same on the desktop and in the browser): its own commands run one after another,
+  in order, and everything the window sends meanwhile keeps its turn, so typing during a
+  long import reaches the server as it is typed, and a save asked after it (quitting
+  asks for one) is answered after what was typed, not after the import (until
+  2026-12-17 the import held the line for its whole run). What the person does to the
+  import's notes while it runs merges as any two edits do: a note renamed or moved keeps
+  that, and its children still go under it wherever it went. Once a note the import is
+  filling is deleted or moved to another store, what was still to go in it is left out and
+  named in the notice (the server makes nothing under a deleted note), and the rest of the
+  import goes on; Put Back brings the note back with what was made in it. Quitting stops an import
+  where it is: the notes made so far stay, and the rest is not made.
 - Answers `Imported { node_id, count, left_out }`, or `ImportFailed` with a sentence when
   nothing was made (the picked files could not be read, or the top note could not be
   created).
@@ -94,4 +106,3 @@ titles, then a count). The log has the counts and the first reason, never a titl
 ## Limits
 
 - Pictures in RTF and Word are skipped (images wave 5); legacy `.doc` is not read.
-- An import is one command, so a large project holds the command queue while it runs.

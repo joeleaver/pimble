@@ -23,8 +23,8 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             }
         }
 
-        // Each backend's loop answers an import itself, as a run of the
-        // commands here (`crate::import`); it never reaches this match.
+        // `process_command` starts an import beside the line (`importing`),
+        // and an import's own commands never hold one.
         BackendCommand::Import { .. } => Some(BackendEvent::ImportFailed {
             message: "This backend cannot import.".into(),
         }),

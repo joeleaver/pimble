@@ -22,6 +22,7 @@ mod api;
 mod changes;
 mod cloud;
 mod host;
+mod importing;
 mod structure;
 mod themes;
 #[cfg(all(test, feature = "native"))]
@@ -97,6 +98,18 @@ fn failed(e: ApiError) -> Option<BackendEvent> {
 /// A failure of a request a modal waits on is answered as `Failed`, naming
 /// it (`crate::protocol::Asked`).
 pub async fn process_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<BackendEvent> {
+    // An import runs beside the line, so that what is typed meanwhile is not
+    // held behind it (`importing`).
+    if let BackendCommand::Import { store_id, parent_id, format, name, files } = cmd {
+        importing::start(ctx, store_id, parent_id, format, name, files);
+        return None;
+    }
+    answer(ctx, cmd).await
+}
+
+/// [`process_command`] for every command but an import: what an import's own
+/// commands are answered with.
+async fn answer(ctx: &Context<'_>, cmd: BackendCommand) -> Option<BackendEvent> {
     let asked = crate::protocol::Asked::of(&cmd);
     // What was asked, for the log when it fails: an error the window shows
     // ("Node not found: ...") says nothing of which request met it. A

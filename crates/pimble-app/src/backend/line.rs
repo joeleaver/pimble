@@ -44,7 +44,7 @@ pub(super) async fn line(
         // A plugin's calls run beside the command loop, each a task of its
         // own: a slow one (or a subscription, which lasts) must not hold up
         // the window's commands.
-        let cmd = match plugin_calls.take(cmd, &api, &event_tx, &signal_ui) {
+        let cmd = match plugin_calls.take(cmd, api, event_tx, signal_ui) {
             Some(cmd) => cmd,
             None => continue,
         };
@@ -53,8 +53,9 @@ pub(super) async fn line(
         let host = local.host().await;
         // The saved stores open side by side, and the account is asked
         // beside them, never behind them (docs/STARTUP_CONTRACT.md): each a
-        // task of its own, answered when it is done. Every other command
-        // keeps its turn in the line.
+        // task of its own, answered when it is done. An import starts one of
+        // its own too (`commands::importing`), so what is typed meanwhile is
+        // not held behind it. Every other command keeps its turn in the line.
         let name = crate::protocol::variant_name(&cmd);
         if matches!(cmd, BackendCommand::OpenStore { .. } | BackendCommand::CloudStatus | BackendCommand::LoadChildren { .. }) {
             let (api, event_tx, signal_ui, client_id) = (api.clone(), event_tx.clone(), signal_ui.clone(), client_id.to_string());
@@ -71,14 +72,8 @@ pub(super) async fn line(
         }
         let started = std::time::Instant::now();
         let waiting = cmd_rx.len();
-        let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id };
-        // An import is many commands, each answered as the UI's own would be
-        // (docs/IMPORT_CONTRACT.md).
+        let ctx = Context { api, host, event_tx, signal_ui, client_id };
         let event = match cmd {
-            BackendCommand::Import { store_id, parent_id, format, name, files } => {
-                let mut runner = Desktop { ctx: &ctx };
-                Some(crate::import::import(&mut runner, store_id, parent_id, format, &name, &files).await)
-            }
             BackendCommand::SendDiagnostics { note, stores } => {
                 let result = tokio::task::spawn_blocking(move || pimble_server::diagnostics::send_report(&note, stores, Vec::new())).await.unwrap_or_else(|e| Err(e.to_string()));
                 Some(BackendEvent::DiagnosticsSent { result })
@@ -109,15 +104,3 @@ fn said_if_slow(name: &str, started: std::time::Instant, waiting: Option<usize>)
 
 /// What counts as a slow command.
 const SLOW_COMMAND: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// `process_command`, as `crate::import` asks it.
-pub(super) struct Desktop<'a, 'b> {
-    pub(super) ctx: &'a Context<'b>,
-}
-
-impl crate::import::Runner for Desktop<'_, '_> {
-    async fn run(&mut self, cmd: BackendCommand) -> Option<BackendEvent> {
-        process_command(self.ctx, cmd).await
-    }
-}
-

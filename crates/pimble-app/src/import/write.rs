@@ -4,16 +4,16 @@
 
 use std::collections::HashSet;
 
-use pimble_core::{custom_keys, node_types, NodeId, StoreId};
+use pimble_core::{custom_keys, node_types, LinkResolution, NodeId, StoreId};
 use pimble_crdt::NodeDoc;
 use pimble_import::{Files, Format, Imported};
 
 use super::LeftOut;
 use crate::protocol::{unquoted, variant_name, BackendCommand, BackendEvent, StoredBlob};
 
-/// Whatever answers the app's commands: `process_command` on the desktop, the
-/// browser's routing (the vault client for an encrypted store, the store's
-/// server for a plain one).
+/// Whatever answers the app's commands: in the app, the commands' own answer
+/// (`commands::importing`, the same on the desktop and in the browser), on
+/// the task the import runs in beside the command line.
 #[allow(async_fn_in_trait)]
 pub trait Runner {
     async fn run(&mut self, cmd: BackendCommand) -> Option<BackendEvent>;
@@ -48,20 +48,31 @@ pub async fn write<R: Runner>(runner: &mut R, store_id: StoreId, parent_id: Opti
     let mut writer = Writer { runner, store_id, made: HashSet::new(), in_a_row: 0, left_out: LeftOut::default() };
     let top = match writer.one(parent_id, tree, true).await {
         Ok(id) => id,
-        Err(message) => return BackendEvent::ImportFailed { message: format!("Nothing was imported: {message}") },
+        Err(NotMade::Failed(message)) => return BackendEvent::ImportFailed { message: format!("Nothing was imported: {message}") },
+        Err(NotMade::ParentGone) => return BackendEvent::ImportFailed { message: "Nothing was imported: where it was to go was deleted.".into() },
     };
     let mut pending: Vec<(NodeId, &Imported)> = vec![(top, tree)];
     while let Some((id, node)) = pending.pop() {
-        for child in &node.children {
+        for (i, child) in node.children.iter().enumerate() {
             if writer.in_a_row >= GIVES_UP_AFTER {
                 writer.left_out.note(child);
                 continue;
             }
             match writer.one(Some(id), child, false).await {
                 Ok(child_id) => pending.push((child_id, child)),
-                Err(message) => {
+                Err(NotMade::Failed(message)) => {
                     writer.left_out.note(child);
                     writer.left_out.because(message);
+                }
+                // The person deleted the note these go in while the import
+                // ran (or moved it to another store): what is left of it is
+                // left out, and the rest of the import goes on.
+                Err(NotMade::ParentGone) => {
+                    for rest in &node.children[i..] {
+                        writer.left_out.note(rest);
+                    }
+                    writer.left_out.because(format!("\"{}\" was deleted while the import ran", node.title));
+                    break;
                 }
             }
         }
@@ -69,6 +80,16 @@ pub async fn write<R: Runner>(runner: &mut R, store_id: StoreId, parent_id: Opti
     writer.ask_what_is_saved().await;
     let Writer { made, left_out, .. } = writer;
     BackendEvent::Imported { store_id, parent_id, node_id: top, title: tree.title.clone(), count: made.len(), left_out }
+}
+
+/// Why a note was not made.
+enum NotMade {
+    /// The note it goes in is no longer there: the person deleted it, or
+    /// moved it to another store, while the import ran. Not the store's
+    /// trouble, so it does not count toward giving up.
+    ParentGone,
+    /// Anything else, said in a sentence.
+    Failed(String),
 }
 
 struct Writer<'a, R> {
@@ -85,7 +106,7 @@ impl<R: Runner> Writer<'_, R> {
     /// of the document the server made. An error is a node that was not made;
     /// one made whose content could not be written stands with its title,
     /// and its children go under it. `top` is the import's top node.
-    async fn one(&mut self, parent_id: Option<NodeId>, item: &Imported, top: bool) -> Result<NodeId, String> {
+    async fn one(&mut self, parent_id: Option<NodeId>, item: &Imported, top: bool) -> Result<NodeId, NotMade> {
         let create = BackendCommand::CreateNode { store_id: self.store_id, parent_id, title: item.title.clone(), init: None, place: Default::default() };
         let node_id = match self.runner.run(create).await {
             Some(BackendEvent::NodeCreated { node_id, unsaved, .. }) => {
@@ -100,8 +121,13 @@ impl<R: Runner> Writer<'_, R> {
             // Never asked twice: a create whose answer was lost may have
             // made the node.
             other => {
+                if let (false, Some(parent)) = (top, parent_id) {
+                    if self.gone(parent).await {
+                        return Err(NotMade::ParentGone);
+                    }
+                }
                 self.in_a_row += 1;
-                return Err(unexpected(other));
+                return Err(NotMade::Failed(unexpected(other)));
             }
         };
         self.made.insert(node_id);
@@ -112,6 +138,18 @@ impl<R: Runner> Writer<'_, R> {
             self.left_out.because(message);
         }
         Ok(node_id)
+    }
+
+    /// Whether `node`, a note this import made, is no longer where it was
+    /// made: deleted, or moved to another store. Asked of the server, the
+    /// way a link is followed; an answer that does not say counts as there.
+    async fn gone(&mut self, node: NodeId) -> bool {
+        let url = pimble_core::PimbleUrl::node(self.store_id, node);
+        match self.runner.run(BackendCommand::ResolveLink { url, hops: 0 }).await {
+            Some(BackendEvent::LinkResolved { resolution: LinkResolution::Live { store_id, node_id }, .. }) => (store_id, node_id) != (self.store_id, node),
+            Some(BackendEvent::LinkResolved { resolution: LinkResolution::Deleted { .. } | LinkResolution::Missing, .. }) => true,
+            _ => false,
+        }
     }
 
     /// Its pictures first, each a blob of the store (docs/IMAGES_CONTRACT.md

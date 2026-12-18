@@ -1,10 +1,21 @@
 //! Imports on the desktop's own path.
 
-use super::line::{line, Desktop, Host};
+use super::line::{line, Host};
 use super::*;
-use crate::commands::Context;
+use crate::commands::{process_command, Context};
 use pimble_import::{Files, Format};
 use pimble_server::{PimbleServer, ServerConfig};
+
+/// `process_command`, as `crate::import` asks it.
+struct Desktop<'a, 'b> {
+    ctx: &'a Context<'b>,
+}
+
+impl crate::import::Runner for Desktop<'_, '_> {
+    async fn run(&mut self, cmd: BackendCommand) -> Option<BackendEvent> {
+        process_command(self.ctx, cmd).await
+    }
+}
 
 /// File > Import end to end on the desktop's own path: a real server, the
 /// runner over `process_command`, an RTF file and a Scrivener project
@@ -144,9 +155,24 @@ impl Host for Fixed {
     }
 }
 
-/// A Scrivener project of `n` notes, each with a line of text.
-fn project(n: usize) -> Files {
+/// Run the line as the app does: blocking on the queue on a thread of its
+/// own, the tasks it starts on the runtime's workers. (Run as a task, it
+/// would block a worker, and a task it started could wait on that worker for
+/// good.)
+fn run_line(commands: crossbeam_channel::Receiver<BackendCommand>, host: Fixed, api: Arc<Pimble>, events: EventSender, signal: Arc<dyn Fn() + Send + Sync>) -> std::thread::JoinHandle<()> {
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || runtime.block_on(async move { line(&commands, &host, &api, &events, &signal, "test").await }))
+}
+
+/// A Scrivener project of `n` notes, each with a line of text; with
+/// `folder`, in a folder "Draft" followed by a note "Afterword".
+fn project(n: usize, folder: bool) -> Files {
     let items: String = (0..n).map(|i| format!(r#"<BinderItem UUID="N{i}" Type="Text"><Title>Note {i}</Title></BinderItem>"#)).collect();
+    let items = if folder {
+        format!(r#"<BinderItem UUID="D" Type="DraftFolder"><Title>Draft</Title><Children>{items}</Children></BinderItem><BinderItem UUID="A" Type="Text"><Title>Afterword</Title></BinderItem>"#)
+    } else {
+        items
+    };
     let mut files = Files::from([("Big.scrivx".to_string(), format!("<ScrivenerProject><Binder>{items}</Binder></ScrivenerProject>").into_bytes())]);
     for i in 0..n {
         files.insert(format!("Files/Data/N{i}/content.rtf"), format!(r"{{\rtf1\ansi Line {i}.\par}}").into_bytes());
@@ -174,11 +200,10 @@ async fn typing_during_an_import_is_not_held_behind_it() {
     let (ui, BackendSide { commands, events }) = channels();
     let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(url.clone()).await.unwrap()), "test"));
-    let host = Fixed(c.clone());
-    let running = tokio::spawn(async move { line(&commands, &host, &api, &events, &signal, "test").await });
+    let running = run_line(commands, Fixed(c.clone()), api, events, signal);
 
     const NOTES: usize = 300;
-    ui.send(BackendCommand::Import { store_id, parent_id: Some(root), format: Format::Scrivener, name: "Big.scriv".into(), files: project(NOTES) });
+    ui.send(BackendCommand::Import { store_id, parent_id: Some(root), format: Format::Scrivener, name: "Big.scriv".into(), files: project(NOTES, false) });
     ui.send(BackendCommand::BroadcastChanges { store_id, node_id: typed_in, update });
     ui.send(BackendCommand::SaveStore { store_id });
 
@@ -215,5 +240,89 @@ async fn typing_during_an_import_is_not_held_behind_it() {
     assert_eq!(c.get_children(store_id, imported.1).await.unwrap().1.len(), NOTES);
 
     drop(ui);
-    running.await.unwrap();
+    running.join().unwrap();
+}
+
+/// What the person does to an import's notes while it runs stands, and the
+/// import goes on around it: a folder renamed and moved keeps its new name
+/// and place and the notes made after the move still go in it; once it is
+/// deleted, what is left of it is left out and named, and the rest of the
+/// import is made. Put Back brings the folder back with what was made in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_s_notes_may_be_renamed_moved_and_deleted_while_it_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = PimbleServer::with_config(ServerConfig::in_dir(dir.path()));
+    server.start().await.unwrap();
+    let url = format!("http://{}", server.addr());
+    let c = Arc::new(PimbleClient::connect(url.clone()).await.unwrap());
+    let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
+    let elsewhere = c.create_node(store_id, Some(root), "document", "Elsewhere").await.unwrap();
+
+    let (ui, BackendSide { commands, events }) = channels();
+    let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(url.clone()).await.unwrap()), "test"));
+    let running = run_line(commands, Fixed(c.clone()), api, events, signal);
+
+    const NOTES: usize = 1000;
+    ui.send(BackendCommand::Import { store_id, parent_id: Some(root), format: Format::Scrivener, name: "Big.scriv".into(), files: project(NOTES, true) });
+
+    let titled = |nodes: &[pimble_core::Node], title: &str| nodes.iter().find(|n| n.metadata.title == title).map(|n| n.id);
+    let (big, draft) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let under_root = c.get_children(store_id, root).await.unwrap().1;
+            if let Some(big) = titled(&under_root, "Big") {
+                if let Some(draft) = titled(&c.get_children(store_id, big).await.unwrap().1, "Draft") {
+                    return (big, draft);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the folder being made did not happen in time");
+
+    // Renamed and moved: what is made from now on still goes in it.
+    c.edit_node(store_id, draft, "person", |doc, now| doc.set_title("Chapter One", now)).await.unwrap();
+    c.move_node(store_id, draft, elsewhere, pimble_core::Place::Last).await.unwrap();
+    let before_move = c.get_children(store_id, draft).await.unwrap().1.len();
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while c.get_children(store_id, draft).await.unwrap().1.len() < before_move + 5 {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("notes going in the moved folder did not happen in time");
+
+    // Deleted, the whole place it was moved to.
+    c.delete_node(store_id, elsewhere).await.unwrap();
+    let mut early = false;
+    while let Some(event) = ui.try_recv() {
+        early |= matches!(event, BackendEvent::Imported { .. });
+    }
+    assert!(!early, "the import ended before the folder was deleted: the test proves nothing");
+
+    let (count, left_out) = tokio::time::timeout(std::time::Duration::from_secs(300), async {
+        loop {
+            match ui.try_recv() {
+                Some(BackendEvent::Imported { count, left_out, .. }) => return (count, left_out),
+                Some(_) => {}
+                None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .expect("the import ending did not happen in time");
+    assert!(!left_out.notes.is_empty(), "the folder was deleted before its last note: {count}");
+    assert_eq!(count + left_out.notes.len(), NOTES + 3, "every note made once or left out: {left_out:?}");
+    assert!(left_out.notes.iter().all(|t| t.starts_with("Note ")), "only what goes in the folder is left out: {left_out:?}");
+    assert_eq!(left_out.reason.as_deref(), Some("\"Draft\" was deleted while the import ran"));
+    assert!(titled(&c.get_children(store_id, big).await.unwrap().1, "Afterword").is_some(), "the import went on after the folder");
+
+    c.undelete_node(store_id, elsewhere).await.unwrap();
+    assert_eq!(c.get_children(store_id, elsewhere).await.unwrap().1.iter().map(|n| n.id).collect::<Vec<_>>(), [draft]);
+    assert_eq!(c.get_node(store_id, draft).await.unwrap().metadata.title, "Chapter One");
+    assert_eq!(c.get_children(store_id, draft).await.unwrap().1.len(), count - 3, "every note made in it is back with it");
+
+    drop(ui);
+    running.join().unwrap();
 }

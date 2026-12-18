@@ -334,10 +334,6 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender) {
             }
             let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id: &client_id };
             let event = match cmd {
-                BackendCommand::Import { store_id, parent_id, format, name, files } => {
-                    let mut runner = Runner { ctx: &ctx };
-                    Some(pimble_app::import::import(&mut runner, store_id, parent_id, format, &name, &files).await)
-                }
                 BackendCommand::SendDiagnostics { note, stores } => Some(BackendEvent::DiagnosticsSent { result: send_diagnostics(&ctx, note, stores).await }),
                 BackendCommand::CreateHostedStore { name, kind } => {
                     let event = create_store(&ctx, &name, &kind).await;
@@ -354,16 +350,6 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender) {
         if !ran {
             sleep_ms(IDLE_POLL_MS).await;
         }
-    }
-}
-
-struct Runner<'a, 'b> {
-    ctx: &'a Context<'b>,
-}
-
-impl pimble_app::import::Runner for Runner<'_, '_> {
-    async fn run(&mut self, cmd: BackendCommand) -> Option<BackendEvent> {
-        process_command(self.ctx, cmd).await
     }
 }
 

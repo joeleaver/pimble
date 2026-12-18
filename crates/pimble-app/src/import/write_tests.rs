@@ -13,6 +13,9 @@ struct Store {
     does_not_save: Vec<&'static str>,
     /// Titles whose next `n` content writes fail.
     loses_text: Vec<(&'static str, usize)>,
+    /// Titles deleted once they hold `n` notes: nothing more is made under
+    /// them, as the server makes nothing under a deleted note.
+    deleted_after: Vec<(&'static str, usize)>,
     takes_pictures: bool,
     creates: usize,
 }
@@ -22,6 +25,11 @@ const DENIED: &str = "IO error: Access is denied. (os error 5)";
 impl Store {
     fn title(&self, id: NodeId) -> String {
         self.docs.iter().find(|d| d.0 == id).unwrap().2.clone()
+    }
+    fn deleted(&self, id: NodeId) -> bool {
+        let title = self.title(id);
+        let held = self.docs.iter().filter(|d| d.1 == Some(id)).count();
+        self.deleted_after.iter().any(|(t, n)| *t == title && held >= *n)
     }
     fn titles(&self) -> Vec<&str> {
         self.docs.iter().map(|d| d.2.as_str()).collect()
@@ -36,6 +44,9 @@ impl Runner for Store {
                 self.creates += 1;
                 if self.refuses.iter().any(|t| *t == title) {
                     return denied();
+                }
+                if let Some(parent) = parent_id.filter(|p| self.docs.iter().any(|d| d.0 == *p) && self.deleted(*p)) {
+                    return Some(BackendEvent::Error { message: format!("Node not found: {parent}") });
                 }
                 let mut doc = NodeDoc::new();
                 doc.init(node_types::DOCUMENT, &title, parent_id, "2026-12-17T00:00:00Z").unwrap();
@@ -67,6 +78,16 @@ impl Runner for Store {
                 let unsaved: Vec<NodeId> = self.docs.iter().filter(|d| self.does_not_save.iter().any(|t| *t == d.2)).map(|d| d.0).collect();
                 let reason = (!unsaved.is_empty()).then(|| DENIED.to_string());
                 Some(BackendEvent::StoreSaved { store_id, unsaved, reason })
+            }
+            BackendCommand::ResolveLink { url, hops } => {
+                let (store_id, node_id) = (url.store, url.node);
+                let known = self.docs.iter().any(|d| d.0 == node_id);
+                let resolution = match () {
+                    _ if known && self.deleted(node_id) => LinkResolution::Deleted { store_id, node_id },
+                    _ if known => LinkResolution::Live { store_id, node_id },
+                    _ => LinkResolution::Missing,
+                };
+                Some(BackendEvent::LinkResolved { url, hops, resolution })
             }
             other => panic!("{other:?}"),
         }
@@ -102,6 +123,21 @@ async fn one_note_that_cannot_be_made_does_not_end_the_import() {
     assert_eq!(store.titles(), ["Book", "Two", "Last"]);
     assert_eq!(count, 3);
     assert_eq!(left_out.sentences(), "2 notes were left out: \"One\" and \"Scene\". The reason: IO error: Access is denied. (os error 5).");
+}
+
+/// A folder deleted while the import fills it: what was still to go in it
+/// is left out and named, it does not count toward giving up, and the rest
+/// of the import is made.
+#[tokio::test]
+async fn a_folder_deleted_meanwhile_leaves_out_only_what_goes_in_it() {
+    let mut store = Store { deleted_after: vec![("Draft", 1)], ..Default::default() };
+    let scenes = (0..5).map(|i| note(&format!("S{i}"), vec![])).collect();
+    let tree = note("Book", vec![note("Draft", scenes), note("After", vec![note("Under", vec![])])]);
+    let (count, left_out) = imported(&mut store, &tree).await;
+    assert_eq!(store.titles(), ["Book", "Draft", "After", "Under", "S0"]);
+    assert_eq!(count, 5);
+    assert_eq!(left_out.notes, ["S1", "S2", "S3", "S4"]);
+    assert_eq!(left_out.reason.as_deref(), Some("\"Draft\" was deleted while the import ran"));
 }
 
 /// Writing a note's text again is harmless, so it is tried twice; after that
