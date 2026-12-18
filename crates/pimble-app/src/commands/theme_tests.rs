@@ -41,7 +41,7 @@ async fn themes_are_numbered_copied_once_folded_and_customized() {
     let (quiet, _) = c.create_store(dir.path().join("quiet.pimble"), "Quiet").await.unwrap();
     let note = c.create_node(work, Some(work_root), "document", "Chapter").await.unwrap();
 
-    let (event_tx, _events) = crossbeam_channel::unbounded();
+    let (_ui, crate::protocol::BackendSide { events: event_tx, .. }) = crate::protocol::channels();
     let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(&url).await.unwrap()), "test"));
     let ctx = Context { api: &api, host: Some(c.clone()), event_tx: &event_tx, signal_ui: &signal, client_id: "test" };

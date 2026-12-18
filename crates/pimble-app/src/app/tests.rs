@@ -16,7 +16,7 @@ fn store_with_a_share(shared_by: Option<&str>) -> (AppStore, crossbeam_channel::
     let app = AppStore::new();
     let (cmd_tx, cmd_rx) = crossbeam_channel::bounded::<BackendCommand>(16);
     let (_event_tx, event_rx) = crossbeam_channel::bounded(16);
-    app.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+    app.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
     app.cloud_signed_in.set(true);
     app.cloud_email.set("me@example.com".to_string());
 

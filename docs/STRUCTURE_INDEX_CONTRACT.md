@@ -15,6 +15,27 @@ What Step 1 is for, in the study's numbers:
 - the vault link stops encoding a diff of every document at connect just to find it owes
   nothing.
 
+## In brief: the structure index as built (Step 1 of docs/EFFICIENCY_STUDY.md, waves 0-5) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/STRUCTURE_INDEX_CONTRACT.md`, freshness rules in
+`docs/STRUCTURE_INDEX_FRESHNESS.md`. Every `Tree` keeps, beside its documents, a
+`StructureIndex`: one `Entry` per held document (stored fields with the text's hashtags,
+the children list as stored, the ids that left it, the first line, the kinds of plugin
+data, the state vector, a version `(epoch, seq)`). It is derived and never stored: built at
+open, refreshed by every path that changes a held document (`Tree::apply_update`, the
+`DocMut` guard of `Tree::doc_mut`, every structural edit), and checked against the
+documents by `Tree::check_index` (feature `index-check`, on in the server's tests). A held
+document is a `HeldDoc`, which offers no `ydoc` or `data_root`, so nothing writes around
+the index. Repair, listings, matches and attachments read entries. On the wire,
+`listEntries`, `getEntries`, `allEntries` and `matchNodes` answer `NodeEntry`s (no
+content); a notification carries the changed entry and the `at` it was stamped with.
+`getChildren` and `getNodes` still answer whole nodes. Clients (`pimble_api`, the app's
+rows, the MCP, the CLI, plugins since ABI 8) hold entries; a document is fetched only to
+show, edit or read its content, into a cache of at most 64 per store. Measured in
+`docs/EFFICIENCY_STUDY.md`, "Step 1, measured" (`cargo run -p pimble-server --release
+--example index_memory -- <copy of a store>`).
+
+
 ## 1. The rule this keeps
 
 **The index is derived and read-only.** It is a function of the node documents a `Tree`

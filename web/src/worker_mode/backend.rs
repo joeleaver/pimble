@@ -17,11 +17,11 @@ use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::Receiver;
 use pimble_api::rpc::{Connector, RpcBackend};
 use pimble_api::{ApiError, Pimble};
 use pimble_app::commands::{change_events, process_command, Context};
-use pimble_app::protocol::{Asked, BackendCommand, BackendEvent, BackendHandle};
+use pimble_app::protocol::{channels, Asked, BackendCommand, BackendEvent, BackendHandle, BackendSide, EventSender};
 use pimble_client::PimbleClient;
 use wasm_bindgen_futures::spawn_local;
 
@@ -44,7 +44,7 @@ thread_local! {
 }
 
 /// Where the connection's events go: the UI's channel and its wake-up.
-type Events = (Sender<BackendEvent>, Arc<dyn Fn() + Send + Sync>);
+type Events = (EventSender, Arc<dyn Fn() + Send + Sync>);
 
 /// The connection to this browser's server: made through the hub, proved
 /// with one call, and made again the moment it ends. Every connection made
@@ -85,7 +85,7 @@ async fn within<T>(ms: i32, fut: impl std::future::Future<Output = T>) -> Option
 impl Local {
     fn emit(&self, event: BackendEvent) {
         if let Some((tx, signal)) = self.events.borrow().as_ref() {
-            let _ = tx.try_send(event);
+            tx.send(event);
             signal();
         }
     }
@@ -242,13 +242,12 @@ impl Connector for LocalConnector {
 
 /// Start the backend and hand back the channels the UI talks through.
 pub fn spawn() -> BackendHandle {
-    let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(100);
-    let (event_tx, event_rx) = bounded::<BackendEvent>(1000);
-    spawn_local(run(cmd_rx, event_tx));
-    BackendHandle { cmd_tx, event_rx }
+    let (handle, BackendSide { commands, events }) = channels();
+    spawn_local(run(commands, events));
+    handle
 }
 
-async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
+async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender) {
     let signal_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| rinch_core::run_on_main_thread(pimble_app::events::pump_backend_events));
     let local = local();
     *local.events.borrow_mut() = Some((event_tx.clone(), signal_ui.clone()));
@@ -265,7 +264,7 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
     local.announce().await;
     // What was said before the UI listened.
     for event in local.waiting.take() {
-        let _ = event_tx.try_send(event);
+        event_tx.send(event);
         signal_ui();
     }
 
@@ -276,9 +275,7 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
             let mut last = None;
             while let Some(change) = api.next_change().await {
                 for event in change_events(&api, change, &client_id, &mut last).await {
-                    if let Err(e) = event_tx.try_send(event) {
-                        tracing::warn!("A change was dropped, the event channel is full: {e}");
-                    }
+                    event_tx.send(event);
                 }
                 signal_ui();
             }
@@ -292,7 +289,7 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
             loop {
                 if let Ok(client) = self::local().client().await {
                     if let Some(stores) = keep_account_stores(&client).await {
-                        let _ = event_tx.try_send(BackendEvent::StoresListed { stores });
+                        event_tx.send(BackendEvent::StoresListed { stores });
                         signal_ui();
                     }
                 }
@@ -312,7 +309,7 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
             api.rewatch().await;
             if let Ok(client) = local.client().await {
                 if let Ok(stores) = client.list_stores().await {
-                    let _ = event_tx.try_send(BackendEvent::StoresListed { stores });
+                    event_tx.send(BackendEvent::StoresListed { stores });
                     signal_ui();
                 }
             }
@@ -329,7 +326,7 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
                     let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id: &client_id };
                     if let Some(event) = process_command(&ctx, cmd).await {
                         heard(&event);
-                        let _ = event_tx.try_send(event);
+                        event_tx.send(event);
                         signal_ui();
                     }
                 });
@@ -350,7 +347,7 @@ async fn run(cmd_rx: Receiver<BackendCommand>, event_tx: Sender<BackendEvent>) {
             };
             if let Some(event) = event {
                 heard(&event);
-                let _ = event_tx.try_send(event);
+                event_tx.send(event);
                 signal_ui();
             }
         }
@@ -432,7 +429,7 @@ async fn create_store(ctx: &Context<'_>, name: &str, kind: &str) -> BackendEvent
         return BackendEvent::Error { message: format!("The store was made in this browser but not hosted: {e}") };
     }
     if let Ok(stores) = client.list_stores().await {
-        let _ = ctx.event_tx.try_send(BackendEvent::StoresListed { stores });
+        ctx.event_tx.send(BackendEvent::StoresListed { stores });
     }
     BackendEvent::HostedStoreCreated { name: name.to_string(), store_id: Some(store_id) }
 }

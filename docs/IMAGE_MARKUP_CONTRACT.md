@@ -15,6 +15,37 @@ that day is listed in "Decisions" at the end.
 Builds on docs/IMAGES_CONTRACT.md (blobs, `pimble-blob:` URLs, the loader) and
 docs/NODE_DOCUMENT_CONTRACT.md (the `data` root).
 
+## In brief: boards as built (2026-10-09/10; merged and shipped). Glossary first (moved from `CLAUDE.md` 2026-12-17)
+
+**Glossary: a canvas in the interface is a board in the code and in storage** (Joe,
+2026-10-23, `docs/CANVAS_CONTRACT.md`). Every word a person or the MCP reads says
+"canvas"; the `board` node type, `data.board`, `data["board:<id>"]`, `data-board`,
+`pimble-board:`, the `pimble-board` crate and Rust identifiers keep "board". There is no
+"image node": a picture added in the explorer is a canvas whose first element is the
+picture, locked in its own layer, and so is a picture put into text (its atom's
+`data-board` is set from the start; Insert Canvas puts in an empty one, `src`
+`pimble-board:in-text`). Markdown writes `pimble-blob:...#canvas=<id>`.
+
+Contract: `docs/IMAGE_MARKUP_CONTRACT.md` (decisions at the end; "Built in ..." sections
+per wave). Image nodes, whiteboards and markup on pictures in text are one model, a
+**board**: a yrs map in a node document's `data` (`data.board` for a board node,
+`node_type = "board"`; `data["board:<id>"]` for a picture in text, named by the image
+atom's `data-board` attribute, `text_boards::BOARD_ATTR`). Elements in Maps keyed by
+id (never moved in Arrays), fractional `order`, layers for organization only, author
+stamped from the signed-in account (none when signed out), `markup_visible` shared on
+the node. Every canvas is infinite; a board renders as its visible extent trimmed to
+visible pixels (a page is optional). `crates/pimble-board`: the document API
+(`Board::of_node`/`in_text`, `edit(Stamp, |BoardTxn|)` answering the yrs update to send
+through `applyEdit`), `BoardSnapshot`, a tiny-skia renderer, `BoardView` (a raster cache
+drawn into incrementally, frames at the surface's size and opaque, as rinch's `paint`
+example does), SVG export. The app shows a board in a pane through a rinch
+`RenderSurface` with pointer events (pressure, pinch, capture), and pictures in text
+through `set_image_source` (`<blob>#board=<id>`) and the `pimble-blob:` /
+`pimble-board:` loaders. Pictures replicate since images waves 2 and 3 (2026-11-13, docs/IMAGES_CONTRACT.md),
+and boards travel with them (Joe had held boards back until they did). Never put a Pimble concept into rinch:
+propose a general mechanism (Joe, 2026-10-10).
+
+
 ## The idea
 
 There is one thing, a **board**: a co-edited vector canvas of elements in layers, each
