@@ -218,8 +218,9 @@ The causes, each fixed:
   spinner over it (`.pimble-tree__children-loading`). No change to rinch; its `Loader` is used.
 - "Ready" for the log is the last of: every saved store opened or failed, every branch asked
   for answered, every pane's note resolved.
-- Only `OpenStore`, `CloudStatus` and `LoadChildren` leave the command line: the rest stay in
-  order, since many of them depend on what came before.
+- Only `OpenStore`, `CloudStatus`, `LoadChildren` and `Import` (`commands/importing.rs`,
+  docs/IMPORT_CONTRACT.md) leave the command line: the rest stay in order, since many of them
+  depend on what came before.
 - Search across stores still being indexed answers what is indexed so far, as the contract
   allowed; the app reads which stores are still indexing from their rows rather than from the
   answer, so the browser and the desktop say it alike.
