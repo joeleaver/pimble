@@ -55,6 +55,9 @@ impl Runner for Store {
                 self.docs.push((node_id, parent_id, title, doc));
                 Some(BackendEvent::NodeCreated { store_id, parent_id, node_id, request: None, unsaved })
             }
+            BackendCommand::GetNode { node_id, .. } | BackendCommand::ApplyUpdate { node_id, .. } if self.deleted(node_id) => {
+                Some(BackendEvent::Error { message: format!("Node not found: {node_id}") })
+            }
             BackendCommand::GetNode { store_id, node_id } => {
                 let doc = &self.docs.iter().find(|d| d.0 == node_id).unwrap().3;
                 let mut node = pimble_core::Node::document("");
@@ -137,6 +140,20 @@ async fn a_folder_deleted_meanwhile_leaves_out_only_what_goes_in_it() {
     assert_eq!(store.titles(), ["Book", "Draft", "After", "Under", "S0"]);
     assert_eq!(count, 5);
     assert_eq!(left_out.notes, ["S1", "S2", "S3", "S4"]);
+    assert_eq!(left_out.reason.as_deref(), Some("\"Draft\" was deleted while the import ran"));
+}
+
+/// A note deleted as soon as it is made, before its text is written: not
+/// counted as text the store lost, and the notice names the deletion.
+#[tokio::test]
+async fn a_note_deleted_before_its_text_is_not_text_left_out() {
+    let mut store = Store { deleted_after: vec![("Draft", 0)], ..Default::default() };
+    let tree = note("Book", vec![note("Draft", vec![note("S0", vec![])]), note("After", vec![])]);
+    let (count, left_out) = imported(&mut store, &tree).await;
+    assert_eq!(store.titles(), ["Book", "Draft", "After"]);
+    assert_eq!(count, 3);
+    assert!(left_out.texts.is_empty(), "{:?}", left_out.texts);
+    assert_eq!(left_out.notes, ["S0"]);
     assert_eq!(left_out.reason.as_deref(), Some("\"Draft\" was deleted while the import ran"));
 }
 

@@ -133,6 +133,12 @@ impl<R: Runner> Writer<'_, R> {
         self.made.insert(node_id);
         let stored = self.pictures(node_id, item).await;
         if let Err(message) = self.fill(node_id, item, &stored, top).await {
+            // Deleted by the person (or moved to another store) between being
+            // made and being filled: theirs to do, not the store's trouble;
+            // what goes in it is left out by its children's turn.
+            if self.gone(node_id).await {
+                return Ok(node_id);
+            }
             tracing::warn!("The content of imported note {node_id:?} was left out: {}", unquoted(&message));
             self.left_out.texts.push(item.title.clone());
             self.left_out.because(message);
