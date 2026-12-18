@@ -60,7 +60,7 @@ pub(super) async fn line(
             let (api, event_tx, signal_ui, client_id) = (api.clone(), event_tx.clone(), signal_ui.clone(), client_id.to_string());
             tokio::spawn(async move {
                 let started = std::time::Instant::now();
-                let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id };
+                let ctx = Context { api: &api, host, event_tx: &event_tx, signal_ui: &signal_ui, client_id: &client_id };
                 if let Some(event) = process_command(&ctx, cmd).await {
                     event_tx.send(event);
                     signal_ui();
