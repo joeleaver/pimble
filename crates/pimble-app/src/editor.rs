@@ -542,9 +542,9 @@ fn compute_live_label(store: AppStore, store_id: StoreId, node_id: NodeId, handl
 }
 
 /// The editor's current document as plain text, blocks joined by `'\n'` — the
-/// same walk `main.rs`'s collaboration test uses (`doc_text`), kept private
+/// same walk `main.rs`'s collaboration test uses (`doc_text`), kept
 /// here so the label refresh can read the live model with no CRDT involved.
-fn doc_text(handle: &EditorHandle) -> String {
+pub(crate) fn doc_text(handle: &EditorHandle) -> String {
     fn collect(n: &EditorNode, out: &mut String) {
         if let Some(t) = n.text() {
             out.push_str(t);
@@ -588,7 +588,7 @@ mod tests {
         let store = AppStore::new();
         let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(256);
         let (_event_tx, event_rx) = bounded::<BackendEvent>(1);
-        store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+        store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
         (store, cmd_rx)
     }
 

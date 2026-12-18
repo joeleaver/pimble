@@ -373,9 +373,10 @@ desktop and the browser; only the file picker differs between them.
   however many ask, and asked again only when its `GetBlob` could not be sent or has been
   on its way a minute. That asking again is the retry timer's (below), never left to a
   look: while any ask is outstanding the timer runs, and each pass sends again every
-  `GetBlob` that never left (a full command queue) or whose answer has not come in a
-  minute (the event queue is bounded and drops what does not fit rather than hold every
-  picture's bytes); the answer reaches every waiter, so a picture comes with nobody
+  `GetBlob` that never left (the command queue was long) or whose answer has not come in a
+  minute (a picture behind a long event queue is dropped rather than held with every
+  other picture's bytes: `protocol/channels.rs`, the one place that says what either queue
+  may drop); the answer reaches every waiter, so a picture comes with nobody
   looking again. A picture that just arrived is kept out of eviction until those who
   waited on it have read it (a canvas drawn again), or a minute at most,
   and a read through `pictures::held_bytes` counts as a use. A canvas in text waiting on a picture is drawn again when that

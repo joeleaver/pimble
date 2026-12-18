@@ -16,7 +16,7 @@ fn store_with_commands() -> (AppStore, crossbeam_channel::Receiver<BackendComman
     let store = AppStore::new();
     let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(256);
     let (_event_tx, event_rx) = bounded::<BackendEvent>(1);
-    store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+    store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
     (store, cmd_rx)
 }
 
@@ -166,9 +166,11 @@ fn a_picture_that_cannot_be_sent_is_said() {
     crate::editor::stop_editing(store, P[0]);
 
     let store = AppStore::new();
-    let (cmd_tx, _full) = bounded::<BackendCommand>(0);
+    // The backend is gone (the app's queues are unbounded: this is how one fails).
+    let (cmd_tx, gone) = bounded::<BackendCommand>(1);
+    drop(gone);
     let (_event_tx, event_rx) = bounded::<BackendEvent>(1);
-    store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+    store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
     note(store);
     add(store);
     assert_eq!(said(store, P[0]), format!("The picture was not added. {NOT_SENT}"));

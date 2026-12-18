@@ -6,6 +6,68 @@ design of `docs/SHARING_CONTRACT.md` (cut 1 was built on `cloud/phase-2b` and re
 same day: recipients could edit note text but not the tree, because the share's tree was a
 one-way projection of the owner's). The questions in "Decisions for Joe" are questions.
 
+## In brief: sharing on node documents as built (2026-09-21; merged and shipped) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/NODE_DOCUMENT_CONTRACT.md` section 5. How to run it all on one machine:
+`scripts/local-stack/README.md`.
+
+- **A share is a scoped grant** `(user, store, root node, role)` on the owner's hosted
+  store; there is no second store and no copy. The token carries a role per shared root
+  (`stores: { S: { roots: { "<node>": "editor" } } }`; a whole-store grant stays
+  `"editor"`), which `pimble-server` reads as `Grant::{Whole, Scoped}`. A share has a name
+  of its own (the accounts service stores it); a member never learns the owner's name for
+  the store: the hosted server's `listStores` answers a scoped principal "Shared with you",
+  and a member's replica is named after the share ("Shared by <owner>" for several).
+- **Scope sets**: which documents a root reaches. A plain store computes them from its
+  tree; a vault store (ciphertext) keeps `<store>/scopes.json`, published by the owner's
+  devices (`setScope`) and extended by the server when a scoped member creates a document
+  naming a parent it may write. `Reach` in `handler/reach.rs` is the one place scoped reads,
+  writes and notification delivery are judged.
+- **Keys**: every document has a data key, stored beside it wrapped under each scope key
+  that may read it (`WrappedDek`, `vaultSetDocKeys`, `VaultFetchResponse.keys`). A new
+  document's wraps ride its first `vaultAppend` and are stored with it under one lock.
+  Resolution order: the cached data key, the document's wraps opened with a held scope
+  key, then a scope key directly (blobs from before data keys). `ShareMarker` in
+  `custom["share"]` names a share's key on its root node.
+- **The owner's side** (`crates/pimble-server/src/share/`, riding the vault link's
+  task): wrap data keys as nodes enter a share, publish scope sets, hand each member the
+  share's key (a sweep at connect, every 60 s and after an invite). None of it is in the
+  path of anyone's edit: two members co-author the tree with every owner device off.
+- **A member's desktop** holds a partial replica (`manifest.scope_roots`, `Store.roots`,
+  `Store.shared_by`, `Store.access`, `sync.json`'s `read_only_roots`), repaired per scope
+  root. The link reads the grant at every connect (`refresh_grant`) and asks again every
+  two minutes (`grant_shape`); a changed role, another share or a removal makes it connect
+  again with a fresh token. A root the account no longer holds leaves the explorer with a
+  one-line notice (`manifest.ended_roots`, `Store.ended_roots`, `SharesEnded`; Joe,
+  2026-09-21): nothing is deleted from disk until the replica is removed, it takes no
+  edits and search skips it, and a replica whose every share ended stays as a row that
+  says `no longer shared` and offers "Remove Replica...". Refusals are whole sentences: "You can read this, not change it."
+  (`StoreAccess::READ_ONLY_REFUSAL`), "no grant for this document".
+- **Nothing is hosted as a side effect**: `cloudShareNode` on a store that is neither
+  hosted nor relayed answers "Sharing needs this store hosted on Pimble Cloud or shared
+  from this computer."
+- **The relay tier** (`docs/RELAY_CONTRACT.md`; built and verified headless, in the
+  desktop app and in the browser, 2026-09-21): `cloudRelayStore` shares an unhosted store from the
+  computer it lives on. The owner's server runs a second Pimble server in its own process,
+  the relay face (`relay_face.rs`: JWT mode, loopback, the store's encrypted twin under
+  `<data dir>/pimble/relay/`), kept in step by an ordinary vault link (`sync.json` mode
+  `relay`) with share upkeep riding it, and a tunnel (`relay_tunnel.rs`) to the accounts
+  service's `/api/v1/relay`, which pipes members' connections and stores nothing. The
+  accounts service records the store as `tier: "relay"` with an empty name; `/token` names
+  each relayed store's endpoint in `stores`, each with a token that names that store alone,
+  the only kind the relay takes (Joe, 2026-09-21: it is handed to the owner's machine).
+  `Store.relay` says which end a device is; a member whose owner is off is plain `Offline`,
+  and `GetStoreSyncResponse.owner_offline` says so only when the relay did. The Share
+  dialog on an unhosted store offers both ways and chooses neither; the owner's row reads
+  `shared from here`, a member's `owner offline`; the browser's server keeps a relayed
+  store as a replica like the desktop's, says `owner offline` the same way and keeps it
+  editable (docs/ONE_CODEBASE_CONTRACT.md, wave 5 part 1).
+- **Known limits**, all in the contract or `docs/NEXT_SESSION.md`: a scoped editor can move
+  a node out of the share by setting its `parent_id`; no data-key rotation when a node or
+  a member leaves; a removed member's connection lives until its token expires if their
+  client does not ask; the hosted manifest still holds the store's name in the clear.
+
+
 ## The tenet (now a rule in `CLAUDE.md`)
 
 Everything is co-editable. Every piece of a person's data lives in a CRDT document that

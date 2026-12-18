@@ -8,6 +8,37 @@ way to upgrade? For at least some of the time multiple people might be sharing t
 store on different versions? It's ok if older versions reject and force an upgrade." His
 answers to its decisions are at the end.
 
+## In brief: the format gate as built (2026-12-11) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/FORMAT_GATE_CONTRACT.md`. A build reads and writes document formats
+(`pimble_core::format`: `READS = 2`, `WRITES = 2` since the move to yrs 0.28). Every
+connection announces its own in `X-Pimble-Format` (`reads=2; writes=2; app=<version>`) or
+the `pimble_format` query parameter (the browser); none is 1/1. `serverInfo` answers
+`formats`. A store's manifest holds `format` (absent = 1), raised when this server writes a
+document file, and before announcing a merged update or a vault append or snapshot from a
+writer of more; it is never lowered by any manifest write; the first raise to 2 makes the
+manifest version 5 (open takes 3, 4, 5). What is judged is the store's *gate format*
+(`StoreManager::gate_format`: a vault store's format; a local store's format or this
+build's `writes`, the higher, since this build encodes what it sends in its own). A store
+whose gate format is above a connection's `reads` is refused at every store-scoped RPC with
+**-32012 `update_required`** (`{store_id, format, reads}`), and a subscription that no
+longer reads it is ended before it is sent anything; a link whose remote reads less than
+the gate format, or that is refused with -32012, stops (`SyncState::UpdateRequired { by:
+Remote | This }`, badge "update required") until its link is started again. The relay's tunnel says
+`"formats": true` in `serve` and then gets members opened with kind 4 (`format\ntoken`).
+`openStore` on a manifest this build does not read is -32012 too, naming the store.
+
+The app (`crates/pimble-app/src/update_required.rs`): `Connector::update_required` turns
+every refused call into `BackendEvent::UpdateRequired`, kept in `AppStore::update_refused`;
+that or the link's state puts a banner over the store's panes and a line in the status bar,
+with **Update** (the desktop's updater, or the download page for a copy it does not manage;
+in the browser `PimbleHub.checkForUpdate()` at once and a reload once
+`pimble-update-ready` fires). A saved store a newer Pimble wrote reads `update required`
+with the same Update and stays saved. Every `/api/v1/token` carries `X-Pimble-Format`, and
+the accounts service keeps the last one per device for 30 days (`DeviceVersion`,
+`pimble-cloud --device-versions`, docs/DEPLOY.md). Diagnosis only.
+
+
 ## Why
 
 Pimble is moving to yrs 0.28 (rinch moved in joeleaver/rinch#3293). yrs 0.28 writes integers with lib0's integer tag; yrs 0.27 reads that tag as a

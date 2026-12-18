@@ -268,9 +268,7 @@ pub fn build_view() -> (AppStore, impl FnOnce(&mut RenderScope) -> NodeHandle) {
     // needed — the collab session persists edits live.)
     crate::startup::mark("window built");
     EVENT_PROCESSOR.with(|cell| {
-        *cell.borrow_mut() = Some(Box::new(move || {
-            process_backend_events(store, tree_state);
-        }));
+        *cell.borrow_mut() = Some(Box::new(move || process_backend_events(store, tree_state)));
     });
     // Build app component - parameter must be named __scope for the rsx! macro
     let app_component = move |__scope: &mut RenderScope| -> NodeHandle {

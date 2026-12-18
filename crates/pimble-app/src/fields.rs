@@ -64,7 +64,7 @@ mod tests {
         let store = AppStore::new();
         let (cmd_tx, commands) = bounded::<BackendCommand>(64);
         let (_event_tx, event_rx) = bounded::<BackendEvent>(1);
-        store.backend.set(Some(BackendHandle { cmd_tx, event_rx }));
+        store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
         let store_id = StoreId::new();
         let mut node = pimble_core::Node::document("Packing");
         node.metadata.fields = vec![("Rate".to_string(), "25".to_string())];

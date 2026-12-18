@@ -11,6 +11,80 @@ RhypeDB's query language has no relation-equality filter; the jkbase project id 
 certificates). Decided with Joe the same day: everything server-side runs on jkbase
 (`~/dev/jkbase`, Joe's own platform, live at jkbase.app).
 
+## In brief: cloud phase 1 as built (done and deployed 2026-09-15) (moved from `CLAUDE.md` 2026-12-17)
+
+Contract: `docs/CLOUD_CONTRACT.md`; operations: `docs/DEPLOY.md`. Everything server-side
+runs on jkbase (`~/dev/jkbase`, Joe's own platform; read it, never edit it) as one project
+`pimble` on one origin, `https://pimble.app` (the platform subdomain `pimble.jkbase.app`
+works too): `site/` at `/` (a named `[sites.site]`; jkbase ignores `[hosting]` once any
+`[sites.*]` exists), `web/` at `/app/`, `crates/pimble-cloud` at `/api/*`, and `pimble-cli
+server` at `/rpc`, all declared in `jkbase.toml`. Deploy with `git push jkbase` (the
+remote's refspec targets the platform's `main`); the root and `web/` lock files must pin
+the same `wasm-bindgen` (the trunk buildpack reads the root lock); the hosted server
+target takes about 12 minutes to build.
+
+- **Identity.** A user is a UUID `sub` with an argon2id password in the accounts service's
+  managed RhypeDB (`crates/pimble-cloud/schema.rhype`). A grant is `(user, store, role)`,
+  role `owner | editor | reader`; a store always keeps at least one owner. A token is an
+  EdDSA JWT minted by jkbase-Auth (`https://auth.jkbase.app/v1/projects/pimble`) or, in
+  development, by the service's own Ed25519 key; `aud` is `pimble` and the custom claims
+  carry `email` and `stores: { <store id>: <role> }`. Tokens live an hour, so Pimble servers
+  hold no account state: they verify against a JWKS and read grants from the token.
+- **pimble-server.** `AuthMiddleware` resolves a `Principal` per connection (`Service` for
+  the static token or a tokenless loopback server; `User { sub, email, grants }` for a JWT)
+  and attaches it to the request extensions; every store-scoped RPC declares
+  `with_extensions` in `pimble-rpc` and calls `authorize(principal, store_id, Read|Write)`
+  first. Readers read, editors and owners write, anything touching a mount authorizes
+  against the source store too, `listStores` and `search` filter to readable stores, and
+  store lifecycle RPCs (`createStore`, `openStore`, `closeStore`, `addRemoteStore`,
+  `listRemoteStores`, `setStoreSync`, `removeReplica`) are `Service`-only. Denied is
+  JSON-RPC `-32004`. Credentials arrive as `Authorization: Bearer`, `X-Api-Key`, or the
+  `access_token` query parameter (a browser WebSocket cannot set headers). An origin
+  allowlist (`--allow-origin` / `PIMBLE_ALLOW_ORIGINS`) admits browsers; the embedded app
+  server sets none and refuses every `Origin` as before. `pimble-cli server` takes
+  `--jwks`, `--issuer`, `--allow-origin`, `--stores-dir` (opens every `*.pimble` in it) and
+  env fallbacks for every flag (`PIMBLE_ADDR`, `PIMBLE_SERVER_TOKEN`, `PIMBLE_JWKS_URL`,
+  `PIMBLE_JWT_ISSUER`, `PIMBLE_ALLOW_ORIGINS`, `PIMBLE_STORES_DIR`).
+- **pimble-cloud.** axum under `/api/v1`: signup, login, logout, me, token, stores (create
+  goes through `createStore` on the hosted server with the static token), members,
+  releases (GitHub, cached), `.well-known/jwks.json`, health. Sessions are opaque 30-day
+  tokens hashed at rest, sent as the `pimble_session` cookie or a bearer header. Tests run
+  against a real `rhypedb-server` process (`~/dev/rhypedb/target/debug/rhypedb-server`) and
+  skip when it is absent.
+- **App split.** `pimble-app` is a library: UI, state, events, editor wiring,
+  `protocol/` (`BackendCommand`/`BackendEvent`), `commands/` (the adapter onto
+  `pimble_api::Pimble`, shared by both backends: `api_command` for every read and write of
+  a store, `host_command` for the server operator's RPCs, `change_events` for what the API
+  hears (the update for the views, the change, and `Shown` for the tree); docs/API_CONTRACT.md wave 5), `rinch_editor.rs` (the editor types from whichever rinch backend is
+  in play). The embedded server, tokio thread and persistence are behind the default
+  `native` feature; the `web` feature takes `rinch-web`'s collaboration adapter. rinch is
+  declared in `crates/pimble-app/Cargo.toml` with default features off, not in the root
+  workspace. `--no-default-features` alone means "the UI library"; the keyword-only desktop
+  build is `--no-default-features --features native`.
+- **web/** is its own cargo workspace (`pimble-web`, trunk, `public_url = "/app/"`, with
+  `worker/` building `crates/pimble-worker`). Since wave 5 of docs/ONE_CODEBASE_CONTRACT.md
+  the browser has one path: the same Pimble server the desktop embeds runs in a dedicated
+  worker of the leader tab (`web/hub.js`), keeps the account's keys (wrapped by a
+  remembered device key) and this browser's replicas (in OPFS, sealed; or in memory), and
+  syncs them through
+  the same vault and plain links; the page reaches it over a `MessagePort` through
+  `pimble_api::Pimble` and `pimble_app::commands` (`web/src/worker_mode/`). Sign-in and the
+  account page are that server's RPCs; signup and recovery are pages that call the accounts
+  service directly. `scripts/check-one-path.sh` (run by CI) fails if a second path (a
+  vault client, a `Backend` of the page's own, `server=old`) comes back. Check it with
+  `cargo check --workspace --target wasm32-unknown-unknown` in `web/` (CI does). All three
+  `Cargo.lock`s (the root, `web/`, `plugins/`) must pin the same rinch revision (`cd web &&
+  cargo update -p rinch --precise <sha>` alongside the root update, the same in `plugins/`;
+  CI checks it).
+- **Site and CI.** `site/` is static HTML/CSS/JS. `.github/workflows/ci.yml` checks and
+  tests; `release.yml` builds Linux and Windows packages on a `v*` tag and attaches them
+  to a GitHub release, which the download page reads through `/api/v1/releases`.
+- **Email verification (done 2026-09-15):** signup creates an unverified user and mails a
+  24-hour link through Resend (`m.pimble.app`; `LogMailer` logs the link when no key is
+  set); login refuses unverified accounts with `email_unverified`; resend is limited to one
+  per address per minute, counting signup's own send.
+
+
 ## Goal
 
 A person can go to the Pimble website, download the Linux or Windows build, or sign up for
