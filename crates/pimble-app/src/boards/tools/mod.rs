@@ -65,7 +65,7 @@ use geometry::{bases_of, snap_point, snap, constrain, shape_geom, move_delta, tr
 pub(crate) use arrange::delete_selected;
 pub(super) use arrange::{group, ungroup, duplicate, Order, reorder, toggle_lock, Align2, align, select};
 use arrange::{frame_membership, adopt_into_frame, nudge, select_all};
-pub(super) use style::{target_layer, new_style, load_selection_style, apply_style, clear_dash_pattern, apply_paint, apply_paint_quietly, combine, outline_stroke, apply_halo, apply_feather, put_text_on_path, release_from_path, flip, set_rule};
+pub(super) use style::{target_layer, find_target_layer, new_style, load_selection_style, apply_style, clear_dash_pattern, apply_paint, apply_paint_quietly, combine, outline_stroke, apply_halo, apply_feather, put_text_on_path, release_from_path, flip, set_rule};
 use style::with_layer;
 pub(crate) use text::end_text;
 pub(super) use text::{text_input, text_changed_elsewhere, place_text_box};

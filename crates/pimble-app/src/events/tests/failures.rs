@@ -46,3 +46,14 @@ fn a_failed_connection_shows_until_the_next_one() {
     pump(store);
     assert_eq!(store.connection_status.get(), "Connected");
 }
+
+/// A node that was not made is said as an error when no picture waited for
+/// it: a request nobody knows is never swallowed.
+#[test]
+fn a_node_that_was_not_made_is_an_error_when_no_picture_waits() {
+    let (store, events, _commands) = store_with_events();
+    events.send(BackendEvent::Failed { asked: Asked::CreateNode(7), message: "No room for it.".to_string() }).unwrap();
+    pump(store);
+    assert_eq!(store.notice.get(), "No room for it.");
+    assert!(store.pane(store.focused()).not_added.get().is_none());
+}

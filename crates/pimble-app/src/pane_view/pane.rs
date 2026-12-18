@@ -161,6 +161,16 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
         }
     };
 
+    // Pictures that could not be added, said over whatever the pane shows.
+    let not_added = crate::pictures::render_not_added(__scope, store, pane);
+    // Files dropped on the text that its editor did not take (not a picture,
+    // or a note that takes none) are answered too, never ignored.
+    #[cfg(feature = "native")]
+    {
+        let handler = __scope.register_file_drop_handler(move |paths: Vec<std::path::PathBuf>| crate::pictures::add_dropped_files(store, pane, paths));
+        content_wrap.set_attribute("data-onfiledrop", &handler.0.to_string());
+    }
+
     let empty_icon = render_tabler_icon(__scope, TablerIcon::FileText, TablerIconStyle::Outline);
     let hint_lines: Vec<NodeHandle> = hints
         .iter()
@@ -346,6 +356,7 @@ pub(super) fn render_pane(__scope: &mut RenderScope, store: AppStore, pane: Pane
                     {move || store.update_found_nothing.get().unwrap_or_default()}
                 }
             }
+            {not_added}
             // The same sentence a refused write comes back with, so a
             // reader meets one wording everywhere.
             div {

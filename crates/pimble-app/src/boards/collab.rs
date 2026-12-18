@@ -93,7 +93,7 @@ pub(crate) fn stop(store: AppStore, pane: PaneId) {
     tools::end_text(store, pane);
     // A picture not placed yet goes; a paint selection's pixels stay where
     // they were put.
-    let _ = paint_select::drop_placing(store, pane);
+    let _ = paint_place::drop_placing(store, pane);
     paint_select::commit(store, pane);
     remember_camera(pane, scale_of(pane));
     // A paint stroke under way ends here, and what it held goes out.

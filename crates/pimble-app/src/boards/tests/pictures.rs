@@ -19,6 +19,11 @@ pub(super) fn answer_put(store: AppStore, commands: &crossbeam_channel::Receiver
     assert!(stored(store, request_id, &Ok(StoredBlob { url, size: Some(size), notice: None })));
 }
 
+/// What pane 0 says of pictures that were not added.
+pub(super) fn said(store: AppStore) -> String {
+    store.pane(P[0]).not_added.get().map(|shown| shown.sentence()).unwrap_or_default()
+}
+
 pub(super) fn pictures_on(pane: PaneId) -> Vec<(Rect, String)> {
     with_session(pane, |s| {
         let snapshot = s.snapshot();
@@ -112,7 +117,7 @@ fn a_read_only_board_takes_no_pictures() {
     let _ = commands.try_iter().count();
     add_to_board(store, P[0], None, vec![(None, b"a".to_vec())]);
     assert!(commands.try_iter().all(|c| !matches!(c, BackendCommand::PutBlob { .. })));
-    assert_eq!(store.notice.get(), pimble_core::StoreAccess::READ_ONLY_REFUSAL);
+    assert_eq!(said(store), "The picture was not added. You can read this, not change it.");
     assert!(pictures_on(P[0]).is_empty());
     stop(store, P[0]);
 }
@@ -131,7 +136,7 @@ fn pictures_for_a_board_that_closed_are_not_placed() {
     start(store, P[0], other.0, other.1, &whiteboard_bytes());
     answer_put(store, &commands, held, 1, (40, 20));
     assert!(pictures_on(P[0]).is_empty());
-    assert!(store.notice.get().contains("closed"));
+    assert_eq!(said(store), "The picture was not added. The canvas was closed before the picture was ready.");
     stop(store, P[0]);
 }
 

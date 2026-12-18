@@ -52,10 +52,15 @@ pub struct BackendHandle {
 }
 
 impl BackendHandle {
-    /// Send a command to the backend (non-blocking), ignoring result
-    pub fn send(&self, cmd: BackendCommand) {
-        if let Err(e) = self.cmd_tx.try_send(cmd) {
-            tracing::error!("Backend channel send failed: {}", e);
+    /// Send a command to the backend (non-blocking). Answers whether it was
+    /// taken, for a caller that waits for an answer to it.
+    pub fn send(&self, cmd: BackendCommand) -> bool {
+        match self.cmd_tx.try_send(cmd) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::error!("Backend channel send failed: {}", e);
+                false
+            }
         }
     }
 

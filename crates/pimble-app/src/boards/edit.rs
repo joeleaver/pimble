@@ -28,10 +28,32 @@ pub(super) fn local_edit_said<R>(store: AppStore, pane: PaneId, f: impl FnOnce(&
     local_edit_saying(store, pane, true, f)
 }
 
-pub(super) fn local_edit_saying<R>(store: AppStore, pane: PaneId, say: bool, f: impl FnOnce(&mut BoardTxn<'_, '_>) -> pimble_board::doc::Result<R>) -> Option<R> {
-    let held = with_session(pane, |s| (s.store_id, s.node_id))?;
-    if !writable_or_say(store, pane) {
-        return None;
+/// Why a local edit changed nothing.
+#[derive(Debug)]
+pub(super) enum NotEdited {
+    /// The pane shows no board any more.
+    Closed,
+    /// This device may only read the node.
+    ReadOnly,
+    /// The board said no: a lock, or a tool that does not apply.
+    Refused(pimble_board::BoardError),
+}
+
+impl std::fmt::Display for NotEdited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotEdited::Closed => f.write_str(CANVAS_CLOSED),
+            NotEdited::ReadOnly => f.write_str(pimble_core::StoreAccess::READ_ONLY_REFUSAL),
+            NotEdited::Refused(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// [`local_edit`] that says nothing itself: the caller says why not.
+pub(super) fn try_local_edit<R>(store: AppStore, pane: PaneId, f: impl FnOnce(&mut BoardTxn<'_, '_>) -> pimble_board::doc::Result<R>) -> Result<R, NotEdited> {
+    let held = with_session(pane, |s| (s.store_id, s.node_id)).ok_or(NotEdited::Closed)?;
+    if !store.node_access(held.0, held.1).allows_write() {
+        return Err(NotEdited::ReadOnly);
     }
     first_mark(store, pane, held);
     let author = crate::shares::author_in(store, held.0, held.1);
@@ -40,21 +62,27 @@ pub(super) fn local_edit_saying<R>(store: AppStore, pane: PaneId, say: bool, f: 
         let edited = s.board.edit(Stamp::new(author.as_ref(), &now), f);
         s.sync_view();
         (edited.result, edited.update)
-    })?;
+    })
+    .ok_or(NotEdited::Closed)?;
     if let Some(bytes) = update {
         send_update(store, pane, held.0, held.1, bytes);
     }
     after_change(store, pane);
-    match result {
+    result.map_err(NotEdited::Refused)
+}
+
+pub(super) fn local_edit_saying<R>(store: AppStore, pane: PaneId, say: bool, f: impl FnOnce(&mut BoardTxn<'_, '_>) -> pimble_board::doc::Result<R>) -> Option<R> {
+    match try_local_edit(store, pane, f) {
         Ok(r) => Some(r),
+        Err(NotEdited::Closed) => None,
         // The tools check locks before they write; a lock that arrived from
         // someone else in between is said the way the board says it.
-        Err(e) if say || e.is_lock() => {
-            crate::events::show_notice(store, e.to_string());
+        Err(NotEdited::Refused(e)) if !say && !e.is_lock() => {
+            tracing::info!("a board edit was refused: {e}");
             None
         }
         Err(e) => {
-            tracing::info!("a board edit was refused: {e}");
+            crate::events::show_notice(store, e.to_string());
             None
         }
     }

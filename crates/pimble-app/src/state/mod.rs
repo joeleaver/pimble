@@ -614,10 +614,11 @@ impl AppStore {
 
     /// Send a command to the backend if connected.
     pub fn send(&self, cmd: crate::protocol::BackendCommand) {
-        self.backend.with(|b| {
-            if let Some(backend) = b {
-                backend.send(cmd);
-            }
-        });
+        let _ = self.try_send(cmd);
+    }
+
+    /// [`Self::send`], answering whether the backend took the command.
+    pub fn try_send(&self, cmd: crate::protocol::BackendCommand) -> bool {
+        self.backend.with(|b| b.as_ref().is_some_and(|backend| backend.send(cmd)))
     }
 }

@@ -105,6 +105,7 @@ pub(super) fn node_created(
     request: &Option<u64>,
 ) {
     if let Some(request) = request {
+        crate::boards::node_created(*request);
         crate::text_boards::node_created(store, *request, *store_id, *node_id);
         crate::sheets::in_text::node_created(store, *request, *store_id, *node_id);
         crate::sheets::node_created(store, *request, *store_id, *node_id);

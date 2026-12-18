@@ -40,6 +40,7 @@ pub(crate) fn split_pane(store: AppStore, pane: PaneId, direction: Direction) ->
 /// split from takes its space. The last pane is emptied instead.
 pub(crate) fn close_pane(store: AppStore, pane: PaneId) {
     crate::presence::follow::stop(pane);
+    crate::pictures::forget(store, pane);
     store.pane(pane).beside.set(None);
     for other in PaneId::ALL {
         if untracked(|| store.pane(other).beside.get()) == Some(pane) {
