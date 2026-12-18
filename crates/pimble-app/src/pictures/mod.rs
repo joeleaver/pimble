@@ -314,15 +314,15 @@ fn read_picture(store: AppStore, pane: PaneId, path: &std::path::Path) -> Option
     std::fs::read(path).inspect_err(|e| unreadable(store, pane, e)).ok()
 }
 
-/// Files dropped on pane `pane`'s text that its editor left alone: those that
-/// are no picture, every one when the note takes none, and the pictures rinch
-/// does not take itself (an AVIF, a very large one, a drop beside the text),
-/// which go in at the caret.
 /// How much of a dropped file is read to tell whether it is a picture: the
 /// longest signature `ImageMime::sniff` reads is an AVIF's `ftyp` box.
 #[cfg(feature = "native")]
 const SNIFFED: usize = 4096;
 
+/// Files dropped on pane `pane`'s text that its editor left alone: those that
+/// are no picture, every one when the note takes none, and the pictures rinch
+/// does not take itself (an AVIF, a very large one, a drop beside the text),
+/// which go in at the caret.
 #[cfg(feature = "native")]
 pub(crate) fn add_dropped_files(store: AppStore, pane: PaneId, paths: Vec<std::path::PathBuf>) {
     drop_begins(store, pane);

@@ -255,7 +255,9 @@ picture button) says it in one place, `pictures::not_added` (`pictures/failures.
   (`Asked::CreateNode`).
 - **Files dropped on a note's text that its editor leaves alone** (no picture, a locked
   note, an AVIF, one over rinch's 64 MiB) come to `pictures::add_dropped_files`, which puts
-  the pictures in at the caret and says the rest.
+  the pictures in at the caret and says the rest (judging each by its first bytes, so a
+  large file that is no picture is never read whole). Desktop only: in the browser such a
+  file is still ignored without a word.
 
 Still silent, inside rinch: a file it took and then could not read, and a paste or drop
 whose document was replaced before its bytes were read.

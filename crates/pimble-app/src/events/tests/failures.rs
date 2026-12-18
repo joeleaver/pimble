@@ -62,7 +62,7 @@ fn a_node_that_was_not_made_is_an_error_when_no_picture_waits() {
 /// made. That is said over the pane, and the backend's warning
 /// (`commands::process_command`) is the only line it leaves in the log.
 #[test]
-fn a_canvas_that_was_not_made_is_said_and_logged_once() {
+fn a_canvas_that_was_not_made_is_said_and_not_logged_again() {
     let (store, events, commands) = store_with_events();
     let (store_id, parent) = (StoreId::new(), NodeId::new());
     let png = {
