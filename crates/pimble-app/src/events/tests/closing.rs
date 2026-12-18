@@ -64,5 +64,5 @@ fn another_failure_to_close_is_an_error() {
     events.send(BackendEvent::StoreNotClosed { store_id: a, unsaved: None, message: "no such thing".into() }).unwrap();
     pump(store);
     assert!(!store.unsaved.get().shown);
-    assert!(store.connection_status.get().contains("no such thing"));
+    assert!(store.notice.get().contains("no such thing"));
 }
