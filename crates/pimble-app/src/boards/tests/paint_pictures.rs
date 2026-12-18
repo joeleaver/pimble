@@ -68,7 +68,7 @@ fn a_picture_pasted_into_a_paint_layer_is_placed_then_laid_down() {
     let _ = commands.try_iter().count();
 
     add_to_board(store, P[0], None, vec![(None, png_of(4000, 1000, [30, 60, 220, 255]))]);
-    assert!(paint_select::placing(P[0]), "placed first");
+    assert!(paint_place::placing(P[0]), "placed first");
     assert!(puts(&commands).is_empty() && op_kinds().is_empty(), "nothing stored or written while placing");
     assert!(pictures_on(P[0]).is_empty(), "not a picture element");
     let placed = with_session(P[0], |s| s.paint_sel.as_ref().unwrap().box_now().unwrap()).unwrap();
@@ -91,7 +91,7 @@ fn a_picture_pasted_into_a_paint_layer_is_placed_then_laid_down() {
     assert!((t.d - 2.0).abs() < 0.01 && (t.a - 1.0).abs() < 0.01, "{t:?}");
 
     key_event(store, "Enter");
-    assert!(!paint_select::placing(P[0]));
+    assert!(!paint_place::placing(P[0]));
     assert_eq!(untracked(|| store.pane(P[0]).board_ui.rasterizing.get()), Some("Placing the picture..."));
     let sent = puts(&commands);
     assert_eq!(sent.len(), 2, "a picture past 2,048 pixels goes in pieces");
@@ -138,14 +138,14 @@ fn a_placement_is_turned_kept_by_a_press_outside_and_escape_drops_it() {
 
     // Escape: nothing.
     add_to_board(store, P[0], None, vec![(None, png.clone())]);
-    assert!(paint_select::placing(P[0]));
+    assert!(paint_place::placing(P[0]));
     key_event(store, "Escape");
-    assert!(!paint_select::placing(P[0]));
+    assert!(!paint_place::placing(P[0]));
     assert!(puts(&commands).is_empty() && op_kinds().is_empty(), "Escape adds nothing");
     // Undo drops one too, and that is all it does.
     add_to_board(store, P[0], None, vec![(None, png.clone())]);
     tools::undo(store, P[0], false);
-    assert!(!paint_select::placing(P[0]) && puts(&commands).is_empty());
+    assert!(!paint_place::placing(P[0]) && puts(&commands).is_empty());
     assert_eq!(with_session(P[0], |s| s.snapshot().layer(&paint).is_some()).unwrap(), true);
 
     // Dropped at a point, turned a quarter, laid down by a press outside.
@@ -160,7 +160,7 @@ fn a_placement_is_turned_kept_by_a_press_outside_and_escape_drops_it() {
         sel.transform = pimble_board::PixelTransform::rotate(90.0, center);
     });
     mouse_click(store, on_screen(Point::new(center.x + 400.0, center.y + 400.0)));
-    assert!(!paint_select::placing(P[0]));
+    assert!(!paint_place::placing(P[0]));
     let sent = puts(&commands);
     assert_eq!(sent.len(), 1, "one piece");
     assert_eq!(sent[0].1, png, "stored as it came");

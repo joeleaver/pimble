@@ -3,7 +3,7 @@
 
 use super::{BackendCommand, BackendEvent};
 
-/// Which request a failure answers, for the commands a modal waits on
+/// Which request a failure answers, for the commands something waits on
 /// (docs/API_CONTRACT.md wave 5, "answers instead of guesses"): the error
 /// reaches the modal that asked because the adapter says which command it
 /// answers (`BackendEvent::Failed`), not because the modal happens to be
@@ -23,6 +23,8 @@ pub enum Asked {
     /// "Recently Deleted...": its list, and putting a tombstone back.
     ListDeleted,
     UndeleteNode,
+    /// A node made by a caller waiting to hear of it (`NodeInit::request`).
+    CreateNode(u64),
 }
 
 impl Asked {
@@ -36,6 +38,7 @@ impl Asked {
             BackendCommand::CreateMount { .. } => Asked::CreateMount,
             BackendCommand::ListDeleted { .. } => Asked::ListDeleted,
             BackendCommand::UndeleteNode { .. } => Asked::UndeleteNode,
+            BackendCommand::CreateNode { init: Some(init), .. } => Asked::CreateNode(init.request?),
             _ => return None,
         })
     }

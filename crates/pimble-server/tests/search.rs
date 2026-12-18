@@ -347,7 +347,7 @@ async fn reopening_a_store_preserves_its_search_index() {
     let before = search_until_found(&handler, "persistent", vec![store_id]).await;
     assert_eq!(before.results.len(), 1, "expected the node to be indexed before closing");
 
-    handler.close_store(&pimble_server::service_extensions(), CloseStoreRequest { store_id }).await.unwrap();
+    handler.close_store(&pimble_server::service_extensions(), CloseStoreRequest { store_id, force: false }).await.unwrap();
     handler.open_store(&pimble_server::service_extensions(), OpenStoreRequest { path: store_path }).await.unwrap();
     // The index opens in the background (docs/STARTUP_CONTRACT.md).
     assert!(wait_index_ready(&handler, store_id, INDEX_CATCH_UP).await, "the index opened again");
@@ -440,7 +440,7 @@ async fn a_locked_index_is_waited_for_and_never_rebuilt() {
     set_text(&handler, store_id, doc_id, "keepers of the lamp").await;
     assert!(wait_index_ready(&handler, store_id, INDEX_CATCH_UP).await);
     assert_eq!(search_until_found(&handler, "lamp", vec![store_id]).await.results.len(), 1);
-    handler.close_store(&pimble_server::service_extensions(), CloseStoreRequest { store_id }).await.unwrap();
+    handler.close_store(&pimble_server::service_extensions(), CloseStoreRequest { store_id, force: false }).await.unwrap();
 
     // Another program holds the index (as pimble-mcp's server did after a
     // hand-over, 2026-11-20).

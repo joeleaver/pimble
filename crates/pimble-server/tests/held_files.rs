@@ -210,7 +210,7 @@ async fn an_edit_is_announced_though_the_manifest_cannot_be_written() {
     let t = held().await;
     let service = service_extensions();
     let node_id = t.handler.create_node(&service, t.create()).await.unwrap().node_id;
-    t.handler.close_store(&service, CloseStoreRequest { store_id: t.store_id }).await.unwrap();
+    t.handler.close_store(&service, CloseStoreRequest { store_id: t.store_id, force: false }).await.unwrap();
     let store = t.dir.path().join("t.pimble");
     let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(store.join("manifest.json")).unwrap()).unwrap();
     manifest["version"] = 4.into();

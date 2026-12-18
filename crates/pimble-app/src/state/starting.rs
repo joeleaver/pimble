@@ -134,6 +134,7 @@ impl AppStore {
             waiting: Signal::new(HashMap::new()),
             out_of_step: Signal::new(HashMap::new()),
             notice: Signal::new(String::new()),
+            unsaved: Signal::new(Default::default()),
             update_ready: Signal::new(None),
             update_refused: Signal::new(HashSet::new()),
             update_wanted: Signal::new(false),

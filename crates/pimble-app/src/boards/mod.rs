@@ -68,6 +68,7 @@ mod measure;
 mod nav;
 mod nodes;
 mod paint;
+mod paint_place;
 mod paint_select;
 mod pane_ui;
 mod full_pictures;
@@ -104,6 +105,13 @@ use crate::protocol::{BackendCommand, NodeInit, StoredBlob};
 use crate::state::{ActiveEdit, AppStore};
 
 pub(crate) use paint::shared_cache as shared_paint_cache;
+/// Send the paint edits every pane holds back for a moment ([`paint`]).
+pub(crate) fn send_held(store: AppStore) {
+    for pane in PaneId::ALL {
+        paint::flush(store, pane, true);
+    }
+}
+
 pub(crate) use tools::delete_selected;
 pub(crate) use rail::status_hint;
 pub(crate) use toolbar::render_canvas_toolbar;
@@ -153,7 +161,10 @@ const DRAG_WRITE_EVERY_MS: f64 = 80.0;
 const REQUEST_BASE: u64 = 1 << 40;
 
 /// "New Canvas from Picture..." on a store that refuses pictures, or with nothing picked.
-const NOT_A_PICTURE: &str = "That file is not a picture Pimble can show.";
+pub(crate) const NOT_A_PICTURE: &str = "That file is not a picture Pimble can show.";
+/// The canvas a picture was for is not in its pane any more.
+pub(crate) const CANVAS_CLOSED: &str = "The canvas was closed before the picture was ready.";
+
 /// A tool refused on a locked layer or element (a guard against accidents,
 /// contract section 5, not a permission): `pimble-board`'s sentence.
 const LOCKED: &str = pimble_board::locks::ELEMENT_LOCKED;

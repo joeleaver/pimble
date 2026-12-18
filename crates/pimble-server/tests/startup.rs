@@ -35,7 +35,7 @@ async fn make_store(path: &Path, name: &str) -> StoreId {
         node.content = NodeDoc::from_plain_text(&text).unwrap().save();
         manager.create_node(store_id, node, Some(folder)).await.unwrap();
     }
-    manager.flush_all().await.unwrap();
+    assert!(manager.flush_all().await.is_empty());
     manager.close_store(store_id).await.unwrap();
     store_id
 }

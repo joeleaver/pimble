@@ -161,7 +161,7 @@ async fn restart_resolves_mount_via_source_path_hint() {
 
         // Flush everything to disk before "shutting down" — the same thing
         // `PimbleServer::stop` does on a real shutdown.
-        store_manager.write().await.flush_all().await.unwrap();
+        assert!(store_manager.write().await.flush_all().await.is_empty());
 
         (a_store, mount_resp.node_id, b_store, b_doc)
     };
@@ -222,7 +222,7 @@ async fn mount_source_directory_gone_is_unavailable() {
             .await
             .unwrap();
 
-        store_manager.write().await.flush_all().await.unwrap();
+        assert!(store_manager.write().await.flush_all().await.is_empty());
 
         (a_store, mount_resp.node_id)
     };

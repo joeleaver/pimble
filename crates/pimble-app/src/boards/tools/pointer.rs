@@ -419,7 +419,7 @@ fn press_button(store: AppStore, pane: PaneId, px: f32, py: f32, button: Surface
         SurfaceMouseButton::Left if space || tool == Tool::Hand => begin_pan(pane, px, py),
         // A picture being placed takes every press, whatever the tool: on
         // it or its handles a drag, elsewhere it is laid down.
-        SurfaceMouseButton::Left if super::paint_select::placing(pane) => super::paint_select::press(store, pane, tool, px, py),
+        SurfaceMouseButton::Left if super::paint_place::placing(pane) => super::paint_select::press(store, pane, tool, px, py),
         SurfaceMouseButton::Left => {
             if double && tool == Tool::DirectSelect {
                 if points::double_click(store, pane, px, py) {

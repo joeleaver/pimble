@@ -119,6 +119,9 @@ pub struct PaneState {
     /// The document the pane waits for, or could not open
     /// (`pane_view::opening`).
     pub opening: Signal<Option<Opening>>,
+    /// The pictures that could not be added here, said in a strip at the top
+    /// of the pane (`crate::pictures::NotAdded`) until dismissed.
+    pub not_added: Signal<Option<crate::pictures::NotAdded>>,
 }
 
 impl PaneState {
@@ -152,6 +155,7 @@ impl PaneState {
             theme_ui: crate::app::ThemeUi::new(),
             beside: Signal::new(None),
             opening: Signal::new(None),
+            not_added: Signal::new(None),
         }
     }
 }

@@ -146,12 +146,16 @@ async fn an_import_says_what_a_held_folder_left_out() {
     assert_eq!(pimble_crdt::NodeDoc::text_of(&one).trim(), "First.");
 }
 
-/// The test's own server, as the line's host.
-struct Fixed(Arc<PimbleClient>);
+/// The test's own server, as the line's host: a client of it, and its
+/// stores, written as `save_owned` writes those of the server the app owns.
+struct Fixed(Arc<PimbleClient>, Arc<tokio::sync::RwLock<pimble_store::StoreManager>>);
 
 impl Host for Fixed {
     async fn host(&self) -> Option<Arc<PimbleClient>> {
         Some(self.0.clone())
+    }
+    async fn save_all(&self) -> Vec<pimble_core::UnsavedStore> {
+        self.1.write().await.flush_all().await
     }
 }
 
@@ -200,7 +204,7 @@ async fn typing_during_an_import_is_not_held_behind_it() {
     let (ui, BackendSide { commands, events }) = channels();
     let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(url.clone()).await.unwrap()), "test"));
-    let running = run_line(commands, Fixed(c.clone()), api, events, signal);
+    let running = run_line(commands, Fixed(c.clone(), server.store_manager()), api, events, signal);
 
     const NOTES: usize = 300;
     ui.send(BackendCommand::Import { store_id, parent_id: Some(root), format: Format::Scrivener, name: "Big.scriv".into(), files: project(NOTES, false) });
@@ -243,6 +247,54 @@ async fn typing_during_an_import_is_not_held_behind_it() {
     running.join().unwrap();
 }
 
+/// Leaving during an import (#66's quit path): the save asked as the app is
+/// left is answered once what was typed before it is on disk, not after the
+/// import, and `Stop` ends the line while the import still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_during_an_import_saves_what_was_typed_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = PimbleServer::with_config(ServerConfig::in_dir(dir.path()));
+    server.start().await.unwrap();
+    let url = format!("http://{}", server.addr());
+    let c = Arc::new(PimbleClient::connect(url.clone()).await.unwrap());
+    let (store_id, root) = c.create_store(dir.path().join("t.pimble"), "T").await.unwrap();
+    let typed_in = c.create_node(store_id, Some(root), "document", "Typed in").await.unwrap();
+    let mut doc = pimble_crdt::NodeDoc::load(&c.get_node(store_id, typed_in).await.unwrap().content).unwrap();
+    let update = doc.replace_plain_text("typed before leaving").unwrap();
+
+    let (ui, BackendSide { commands, events }) = channels();
+    let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(url.clone()).await.unwrap()), "test"));
+    let running = run_line(commands, Fixed(c.clone(), server.store_manager()), api, events, signal);
+
+    ui.send(BackendCommand::Import { store_id, parent_id: Some(root), format: Format::Scrivener, name: "Big.scriv".into(), files: project(1000, false) });
+    ui.send(BackendCommand::BroadcastChanges { store_id, node_id: typed_in, update });
+    ui.send(BackendCommand::SaveAll { ask: 7 });
+
+    let mut heard = Vec::new();
+    let unsaved = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        loop {
+            match ui.try_recv() {
+                Some(BackendEvent::AllSaved { ask: 7, unsaved }) => return unsaved,
+                Some(event) => heard.push(crate::protocol::variant_name(&event)),
+                None => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await
+    .expect("SaveAll is answered");
+    assert!(unsaved.is_empty(), "{unsaved:?}");
+    assert!(!heard.iter().any(|n| n == "Imported"), "the save waited for the import: {heard:?}");
+    let file = std::fs::read(dir.path().join("t.pimble/nodes").join(format!("{typed_in}.yrs"))).unwrap();
+    assert_eq!(pimble_crdt::NodeDoc::text_of(&file).trim(), "typed before leaving", "the edit is on disk");
+
+    // `Stop` ends the line in its turn, without waiting for the import.
+    ui.send(BackendCommand::Stop);
+    let started = std::time::Instant::now();
+    running.join().unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "the line ended late: {:?}", started.elapsed());
+}
+
 /// What the person does to an import's notes while it runs stands, and the
 /// import goes on around it: a folder renamed and moved keeps its new name
 /// and place and the notes made after the move still go in it; once it is
@@ -261,7 +313,7 @@ async fn an_import_s_notes_may_be_renamed_moved_and_deleted_while_it_runs() {
     let (ui, BackendSide { commands, events }) = channels();
     let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let api = Arc::new(Pimble::new(RpcBackend::over(PimbleClient::connect(url.clone()).await.unwrap()), "test"));
-    let running = run_line(commands, Fixed(c.clone()), api, events, signal);
+    let running = run_line(commands, Fixed(c.clone(), server.store_manager()), api, events, signal);
 
     const NOTES: usize = 1000;
     ui.send(BackendCommand::Import { store_id, parent_id: Some(root), format: Format::Scrivener, name: "Big.scriv".into(), files: project(NOTES, true) });

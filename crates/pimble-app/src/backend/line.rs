@@ -10,23 +10,30 @@ use pimble_client::PimbleClient;
 use crate::commands::{process_command, Context};
 use crate::protocol::{BackendCommand, BackendEvent, EventSender};
 
-/// Where the line gets the connection to this computer's server, for what
-/// only its operator does: [`super::Local`] in the app, a test's own server
-/// in tests.
+/// This computer's server, as the line needs it: [`super::Local`] in the
+/// app, a test's own server in tests.
 #[allow(async_fn_in_trait)]
 pub(super) trait Host {
-    /// A live client, or `None` while none can be had.
+    /// A live client, for what only the server's operator does, or `None`
+    /// while none can be had.
     async fn host(&self) -> Option<Arc<PimbleClient>>;
+    /// Write every store the server this process owns holds, and say which
+    /// could not be (`BackendCommand::SaveAll`).
+    async fn save_all(&self) -> Vec<pimble_core::UnsavedStore>;
 }
 
 impl Host for super::Local {
     async fn host(&self) -> Option<Arc<PimbleClient>> {
         self.client().await.ok()
     }
+    async fn save_all(&self) -> Vec<pimble_core::UnsavedStore> {
+        super::Local::save_all(self).await
+    }
 }
 
 /// Answer the window's commands until it is gone (`cmd_rx` closed and
-/// drained).
+/// drained) or `Stop` comes (`super::finish`); the caller then stops the
+/// server this process owns.
 pub(super) async fn line(
     cmd_rx: &Receiver<BackendCommand>,
     local: &impl Host,
@@ -48,6 +55,20 @@ pub(super) async fn line(
             Some(cmd) => cmd,
             None => continue,
         };
+        if matches!(cmd, BackendCommand::Stop) {
+            break;
+        }
+        // The app is being left (`crate::leaving`): asked of the server this
+        // process owns, in its turn, so every edit sent before it is in, and
+        // without the connection, which may be the trouble. An import runs
+        // beside the line, so this is answered after what was typed, not
+        // after the import.
+        if let BackendCommand::SaveAll { ask } = cmd {
+            let unsaved = local.save_all().await;
+            event_tx.send(BackendEvent::AllSaved { ask, unsaved });
+            signal_ui();
+            continue;
+        }
         // What only the server's operator does goes over the connection
         // itself; asking for it here connects again first if it closed.
         let host = local.host().await;

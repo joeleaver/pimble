@@ -2,6 +2,10 @@
 //! a canvas node per picture under a node, or the pictures onto a board.
 
 use super::*;
+use crate::pictures::not_added;
+
+/// A picture was stored but no canvas could be made for it.
+const NOT_MADE: &str = "Pimble could not make a canvas for it. Try again in a moment.";
 
 // ── Making board nodes ──────────────────────────────────────────────────────
 
@@ -49,6 +53,47 @@ pub(crate) fn new_whiteboard(store: AppStore, store_id: StoreId, parent_id: Node
     }
 }
 
+thread_local! {
+    /// The canvas nodes being made for pictures already stored, by request.
+    static MAKING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+}
+
+/// A stored picture becomes a canvas node of its own under `parent_id`.
+fn make_image_node(store: AppStore, store_id: StoreId, parent_id: NodeId, title: &str, board: Vec<u8>) {
+    let request = NEXT_REQUEST.with(|n| n.replace(n.get() + 1));
+    let (title, init) = NodeInit::of(pimble_api::recipes::canvas(title, board, true), Some(request));
+    MAKING.with(|m| m.borrow_mut().insert(request));
+    if !store.try_send(BackendCommand::CreateNode { store_id, parent_id: Some(parent_id), title, init: Some(init), place: Default::default() }) {
+        not_made(store, request, NOT_MADE);
+        return;
+    }
+    crate::pictures::when_unanswered(move || not_made(store, request, crate::pictures::NO_ANSWER));
+}
+
+/// The node a request asked for was made (`NodeCreated`).
+pub(crate) fn node_created(request: u64) {
+    MAKING.with(|m| m.borrow_mut().remove(&request));
+}
+
+/// The node a request asked for was not made. Answers whether it was a
+/// picture's canvas, whose failure is then said as any picture's.
+/// The backend logged the failure already (`commands::process_command`).
+pub(crate) fn node_not_created(store: AppStore, request: u64, message: &str) -> bool {
+    let ours = MAKING.with(|m| m.borrow_mut().remove(&request));
+    if ours {
+        crate::pictures::not_added_logged(store, store.focused(), 1, message);
+    }
+    ours
+}
+
+/// A picture's canvas was never asked for, or no answer came: said and
+/// logged here, since nothing else did.
+pub(super) fn not_made(store: AppStore, request: u64, message: &str) {
+    if MAKING.with(|m| m.borrow_mut().remove(&request)) {
+        not_added(store, store.focused(), 1, message);
+    }
+}
+
 /// Where pictures that are being added go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Dest {
@@ -59,6 +104,17 @@ pub(crate) enum Dest {
     /// board"): at a point over its surface (physical pixels), or in the
     /// middle of the view.
     Board(PaneId, Option<(f32, f32)>),
+}
+
+impl Dest {
+    /// The pane that says what could not be added: the canvas's own, or the
+    /// one the person is in when the pictures go into the tree.
+    pub(crate) fn pane(self, store: AppStore) -> PaneId {
+        match self {
+            Dest::Under(..) => store.focused(),
+            Dest::Board(pane, _) => pane,
+        }
+    }
 }
 
 /// A picture on its way to becoming an image node, or onto a board.
@@ -126,8 +182,9 @@ pub(crate) fn add_pictures(store: AppStore, dest: Dest, pictures: Vec<(Option<St
 /// Make an image node per picture under `parent_id`, in order: dropped
 /// files, "New Canvas from Picture...", a paste on a tree row.
 pub(crate) fn add_image_nodes(store: AppStore, store_id: StoreId, parent_id: NodeId, pictures: Vec<(Option<String>, Vec<u8>)>) {
-    if !store.node_access(store_id, parent_id).allows_write() {
-        crate::events::show_notice(store, pimble_core::StoreAccess::READ_ONLY_REFUSAL.to_string());
+    let access = store.node_access(store_id, parent_id);
+    if !access.allows_write() {
+        not_added(store, store.focused(), pictures.len(), access.refusal());
         return;
     }
     IMAGE_QUEUE.with(|q| {
@@ -143,14 +200,26 @@ pub(crate) fn add_image_nodes(store: AppStore, store_id: StoreId, parent_id: Nod
 /// toolbar's picture button): refused on a board this device may only read
 /// and when every layer is locked, before anything is stored.
 pub(crate) fn add_to_board(store: AppStore, pane: PaneId, at: Option<(f32, f32)>, pictures: Vec<(Option<String>, Vec<u8>)>) {
-    let Some(held) = with_session(pane, |s| (s.store_id, s.node_id)) else { return };
-    // Into a paint layer (picked, or a paint tool in hand) a picture is
-    // placed as pixels (docs/DRAWING_WAVE6_CONTRACT.md section 5).
-    if let Some(layer) = paint_select::paints_into(store, pane) {
-        paint_select::place_pictures(store, pane, at, layer, pictures);
+    if pictures.is_empty() {
         return;
     }
-    if pictures.is_empty() || !writable_or_say(store, pane) || tools::target_layer(store, pane).is_none() {
+    let Some(held) = with_session(pane, |s| (s.store_id, s.node_id)) else {
+        not_added(store, pane, pictures.len(), CANVAS_CLOSED);
+        return;
+    };
+    // Into a paint layer (picked, or a paint tool in hand) a picture is
+    // placed as pixels (docs/DRAWING_WAVE6_CONTRACT.md section 5).
+    if let Some(layer) = paint_place::paints_into(store, pane) {
+        paint_place::place_pictures(store, pane, at, layer, pictures);
+        return;
+    }
+    let access = store.node_access(held.0, held.1);
+    if !access.allows_write() {
+        not_added(store, pane, pictures.len(), access.refusal());
+        return;
+    }
+    if let Err(e) = tools::find_target_layer(store, pane) {
+        not_added(store, pane, pictures.len(), &e.to_string());
         return;
     }
     let batch = NEXT_BATCH.with(|n| n.replace(n.get() + 1));
@@ -173,7 +242,7 @@ pub(super) fn pump(store: AppStore) {
     IN_FLIGHT.with(|f| *f.borrow_mut() = Some((request_id, next.store_id, next.node_id, next.title, next.batch)));
     // The picture is stored as a write of the node it goes under (which is
     // what making a child there is), or of the board it goes on.
-    store.send(BackendCommand::PutBlob { store_id: next.store_id, node_id: next.node_id, bytes: next.bytes, request_id });
+    crate::pictures::put(store, next.store_id, next.node_id, next.bytes, request_id);
 }
 
 /// The answer to an image node's or a board picture's `PutBlob`; answers
@@ -184,12 +253,15 @@ pub(crate) fn stored(store: AppStore, request_id: u64, result: &Result<StoredBlo
         return true;
     }
     // A picture placed in a paint layer.
-    if paint_select::placed_stored(store, request_id, result) {
+    if paint_place::placed_stored(store, request_id, result) {
         return true;
     }
     let Some((_, store_id, parent_id, title, batch)) = IN_FLIGHT.with(|f| f.borrow_mut().take_if(|(id, ..)| *id == request_id)) else {
         return false;
     };
+    // Where a failure is said: the canvas's own pane for a picture going onto
+    // one, the one the person is in for a canvas of its own.
+    let pane = batch.and_then(|batch| BATCHES.with(|b| b.borrow().get(&batch).map(|b| b.pane))).unwrap_or_else(|| store.focused());
     let size = match result {
         Ok(blob) => match blob.size {
             Some((w, h)) if w > 0 && h > 0 => {
@@ -199,20 +271,21 @@ pub(crate) fn stored(store: AppStore, request_id: u64, result: &Result<StoredBlo
                 Some((blob.url, w, h))
             }
             _ => {
-                crate::events::show_notice(store, NOT_A_PICTURE.to_string());
+                not_added(store, pane, 1, NOT_A_PICTURE);
                 None
             }
         },
-        Err(sentence) => {
-            crate::events::show_notice(store, sentence.clone());
+        Err(message) => {
+            not_added(store, pane, 1, message);
             None
         }
     };
     match batch {
         None => {
             if let Some((url, w, h)) = size {
-                if let Some(board) = new_board(Some((&url, w, h))) {
-                    create_board_node(store, store_id, parent_id, &title, true, board, None);
+                match new_board(Some((&url, w, h))) {
+                    Some(board) => make_image_node(store, store_id, parent_id, &title, board),
+                    None => not_added(store, pane, 1, NOT_MADE),
                 }
             }
         }
@@ -267,12 +340,18 @@ pub(super) fn place_batch(store: AppStore, batch: BoardBatch) {
     if batch.stored.is_empty() {
         return;
     }
-    let pane = batch.pane;
+    let (pane, count) = (batch.pane, batch.stored.len());
     if with_session(pane, |s| (s.store_id, s.node_id)) != Some(batch.held) {
-        crate::events::show_notice(store, "The canvas was closed before its pictures were ready, so they were not added.".to_string());
+        not_added(store, pane, count, CANVAS_CLOSED);
         return;
     }
-    let Some(layer) = tools::target_layer(store, pane) else { return };
+    let layer = match tools::find_target_layer(store, pane) {
+        Ok(layer) => layer,
+        Err(e) => {
+            not_added(store, pane, count, &e.to_string());
+            return;
+        }
+    };
     let Some((center, view)) = with_session(pane, |s| {
         let (w, h) = s.view.size();
         let center = match batch.at {
@@ -288,7 +367,7 @@ pub(super) fn place_batch(store: AppStore, batch: BoardBatch) {
     let sizes: Vec<(u32, u32)> = batch.stored.iter().map(|&(_, w, h)| (w, h)).collect();
     let rects = lay_out(&sizes, center, view);
     new_undo_step(pane);
-    let ids = local_edit(store, pane, |t| {
+    let placed = try_local_edit(store, pane, |t| {
         let mut ids = Vec::new();
         for ((url, w, h), rect) in batch.stored.iter().zip(rects) {
             let geom = PictureGeom { rect, src: url.to_string(), px_w: *w, px_h: *h, crop: None };
@@ -296,13 +375,16 @@ pub(super) fn place_batch(store: AppStore, batch: BoardBatch) {
         }
         Ok(ids)
     });
-    if let Some(ids) = ids {
-        // Placed pictures are moved and sized next, so the select tool.
-        if untracked(|| store.focused_pane.get()) == pane {
-            store.board_tool.set(Tool::Select);
+    match placed {
+        Ok(ids) => {
+            // Placed pictures are moved and sized next, so the select tool.
+            if untracked(|| store.focused_pane.get()) == pane {
+                store.board_tool.set(Tool::Select);
+            }
+            tools::select(store, pane, ids);
+            request_wanted_pictures();
         }
-        tools::select(store, pane, ids);
-        request_wanted_pictures();
+        Err(e) => not_added(store, pane, count, &e.to_string()),
     }
 }
 

@@ -68,12 +68,17 @@ impl PimbleClient {
         Ok(response.store)
     }
 
-    /// Close a store
+    /// Close a store. One whose changes cannot be written to disk stays
+    /// open, and the error is [`ClientError::UnsavedChanges`](crate::ClientError).
     pub async fn close_store(&self, store_id: StoreId) -> Result<()> {
-        let request = CloseStoreRequest { store_id };
+        self.client.close_store(CloseStoreRequest { store_id, force: false }).await.map_err(rpc_error)?;
+        Ok(())
+    }
 
-        self.client.close_store(request).await.map_err(rpc_error)?;
-
+    /// Close a store even when its changes cannot be written, dropping them:
+    /// for a person who was told.
+    pub async fn close_store_anyway(&self, store_id: StoreId) -> Result<()> {
+        self.client.close_store(CloseStoreRequest { store_id, force: true }).await.map_err(rpc_error)?;
         Ok(())
     }
 

@@ -78,6 +78,11 @@ pub enum StoreError {
     #[error("Store {store_id}: document {node_id} is held but its file {reason}")]
     DocumentUnreadable { store_id: StoreId, node_id: NodeId, reason: String },
 
+    /// A store whose changes could not all be written: they are in memory,
+    /// the store is open, and the message is why, in plain words.
+    #[error("{}", .0.reason)]
+    Unsaved(Box<pimble_core::UnsavedStore>),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

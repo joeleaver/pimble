@@ -54,6 +54,12 @@ pub enum RpcError {
     /// [`update_required_error`], which carries the numbers as data.
     #[error("{}", UPDATE_REQUIRED_MESSAGE)]
     UpdateRequired,
+
+    /// A store, or a server, was not closed because changes in it could not
+    /// be written to disk. Answered with [`unsaved_changes_error`], which
+    /// carries the stores as data.
+    #[error("{0}")]
+    UnsavedChanges(String),
 }
 
 /// The JSON-RPC code of an [`RpcError::UpdateRequired`] refusal.
@@ -78,6 +84,25 @@ pub fn update_required_error(store_id: pimble_core::StoreId, format: u32, reads:
     jsonrpsee::types::ErrorObjectOwned::owned(UPDATE_REQUIRED_CODE, UPDATE_REQUIRED_MESSAGE, Some(UpdateRequiredData { store_id, format, reads }))
 }
 
+/// The JSON-RPC code of an [`RpcError::UnsavedChanges`] refusal.
+pub const UNSAVED_CHANGES_CODE: i32 = -32013;
+
+/// What an [`RpcError::UnsavedChanges`] refusal carries as its data: the
+/// stores with changes on no disk. They are open and keep them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnsavedChangesData {
+    pub stores: Vec<pimble_core::UnsavedStore>,
+}
+
+/// The refusal to close something that still holds changes on no disk:
+/// `-32013 unsaved_changes`. `then` ends the message: what to do about it.
+pub fn unsaved_changes_error(stores: Vec<pimble_core::UnsavedStore>, then: &str) -> jsonrpsee::types::ErrorObjectOwned {
+    let mut message: Vec<String> = stores.iter().map(|store| store.sentence()).collect();
+    message.push(then.to_string());
+    let error = RpcError::UnsavedChanges(message.join(" "));
+    jsonrpsee::types::ErrorObjectOwned::owned(error.code(), error.to_string(), Some(UnsavedChangesData { stores }))
+}
+
 impl RpcError {
     pub fn code(&self) -> i32 {
         match self {
@@ -93,6 +118,7 @@ impl RpcError {
             RpcError::SnapshotRequired(_) => -32006,
             RpcError::EmailUnverified(_) => -32011,
             RpcError::UpdateRequired => UPDATE_REQUIRED_CODE,
+            RpcError::UnsavedChanges(_) => UNSAVED_CHANGES_CODE,
         }
     }
 }

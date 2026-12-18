@@ -6,7 +6,7 @@ use crossbeam_channel::bounded;
 use pimble_core::{Node, NodeId, StoreId, SyncState};
 use pimble_rpc::{MemberRole, ShareInfo, ShareMember, ShareMemberStatus};
 
-use crate::protocol::{BackendHandle, CloudOp};
+use crate::protocol::{Asked, BackendHandle, CloudOp};
 use crate::state::MountInfo;
 
 /// An `AppStore` with a backend whose events this test feeds by hand, and
@@ -130,6 +130,7 @@ fn shown(store_id: StoreId, nodes: Vec<Node>, lists: Vec<(NodeId, Vec<Node>)>, g
     BackendEvent::Shown { view: pimble_api::View { store: store_id, nodes, lists, gone } }
 }
 
+mod closing;
 mod column_view;
 mod failures;
 mod first_pull;

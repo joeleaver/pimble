@@ -389,6 +389,29 @@
     cursor: default;
 }
 
+/* Pictures that could not be added, until dismissed. */
+.pimble-pane__not-added {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--rinch-color-text);
+    background: var(--rinch-color-surface);
+    border-left: 3px solid var(--rinch-color-orange-6);
+    border-bottom: 1px solid var(--rinch-color-border);
+}
+
+.pimble-pane__not-added-dismiss {
+    color: var(--rinch-primary-color-6);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.pimble-pane__not-added-dismiss:hover {
+    text-decoration: underline;
+}
+
 /* What the last Update found when it found nothing. */
 .pimble-pane__update-required-found {
     color: var(--rinch-color-dimmed);
