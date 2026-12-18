@@ -91,7 +91,9 @@ impl StoreManager {
 async fn save(store: &mut LocalStore) -> std::result::Result<(), Box<UnsavedStore>> {
     let Err(e) = store.flush().await else { return Ok(()) };
     debug!("Store {}: {}", store.id, e);
-    let folder_gone = !store.disk().exists(&store.path).await;
+    // Not the folder itself: an index still being written can bring an empty
+    // one back.
+    let folder_gone = !store.disk().exists(&store.path.join("manifest.json")).await && !store.disk().exists(&store.path.join("nodes")).await;
     Err(Box::new(UnsavedStore {
         store_id: store.id,
         name: store.manifest().name.clone(),

@@ -151,7 +151,7 @@ async fn a_store_whose_folder_is_gone_closes_when_told_to() {
     assert!(unsaved.reason.contains("is no longer there"), "{unsaved:?}");
     t.close(true).await.unwrap();
     assert_eq!(t.children().await, None, "closed");
-    assert!(!folder.exists(), "closing brings no half of a store back");
+    assert!(!folder.join("manifest.json").exists() && !folder.join("nodes").exists(), "closing brings no half of a store back");
 }
 
 /// Nothing to save is nothing to refuse, whatever the folder is like.
@@ -195,10 +195,11 @@ async fn a_server_with_unsaved_changes_does_not_hand_over_and_says_what_stopping
     std::net::TcpListener::bind(addr).expect("it stopped, and its port is free");
 }
 
-/// A call that is answered while the server stops is written like any other,
-/// though the stores were written once before it got its turn.
+/// A call that comes in while the server stops is either made and written,
+/// or not made and refused: never answered and then lost. (jsonrpsee drops a
+/// call still waiting when its connection closes, so here it is refused.)
 #[tokio::test]
-async fn a_change_answered_while_the_server_stops_is_written() {
+async fn a_call_made_while_the_server_stops_is_written_or_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = PimbleServer::with_config(ServerConfig { addr: "127.0.0.1:0".parse().unwrap(), ..ServerConfig::in_dir(dir.path()) });
     server.start().await.unwrap();
@@ -216,7 +217,14 @@ async fn a_change_answered_while_the_server_stops_is_written() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     drop(held);
 
-    let note = making.await.unwrap().expect("the note was answered");
     stopping.await.unwrap().unwrap();
-    assert!(path.join("nodes").join(format!("{note}.yrs")).exists(), "and it is in its file");
+    let answer = making.await.unwrap();
+    let held = manager.read().await.tree(store_id).unwrap().ids();
+    let files = std::fs::read_dir(path.join("nodes")).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "yrs")).count();
+    assert_eq!(files, held.len(), "every document the server holds is in its file");
+    match answer {
+        Ok(note) => assert!(held.contains(&note), "an answered note is held, and so written"),
+        Err(_) => assert_eq!(held, vec![root], "a refused call made nothing"),
+    }
+    assert!(manager.read().await.unsaved_nodes(store_id).unwrap().is_empty());
 }
