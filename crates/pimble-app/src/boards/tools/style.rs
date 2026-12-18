@@ -12,11 +12,23 @@ use super::*;
 /// made above the picked layer. `None` (with a sentence) when that layer is
 /// locked, or every vector layer is.
 pub(in crate::boards) fn target_layer(store: AppStore, pane: PaneId) -> Option<String> {
+    match find_target_layer(store, pane) {
+        Ok(layer) => Some(layer),
+        Err(NotEdited::Closed) => None,
+        Err(e) => {
+            crate::events::show_notice(store, e.to_string());
+            None
+        }
+    }
+}
+
+/// [`target_layer`] that says nothing itself: the caller says why not.
+pub(in crate::boards) fn find_target_layer(store: AppStore, pane: PaneId) -> Result<String, NotEdited> {
     let chosen = untracked(|| store.pane(pane).board_ui.layer.get());
     enum Found {
         Layer(String),
         Make(Option<String>, String),
-        Refused(String),
+        Refused(pimble_board::BoardError),
     }
     let found = with_session(pane, |s| {
         let snapshot = s.snapshot();
@@ -35,24 +47,19 @@ pub(in crate::boards) fn target_layer(store: AppStore, pane: PaneId) -> Option<S
                 }
             }
             Err(pimble_board::BoardError::NoVectorLayer) => Found::Make(picked.map(str::to_string), new_layer_name(snapshot)),
-            Err(e) => Found::Refused(e.to_string()),
+            Err(e) => Found::Refused(e),
         }
     });
     match found {
-        Some(Found::Layer(id)) => Some(id),
+        Some(Found::Layer(id)) => Ok(id),
         Some(Found::Make(above, name)) => {
             let placement = above.map(Placement::Above).unwrap_or(Placement::Top);
-            let made = local_edit(store, pane, |t| t.add_layer(&name, placement));
-            if let Some(id) = &made {
-                store.pane(pane).board_ui.layer.set(Some(id.clone()));
-            }
-            made
+            let made = try_local_edit(store, pane, |t| t.add_layer(&name, placement))?;
+            store.pane(pane).board_ui.layer.set(Some(made.clone()));
+            Ok(made)
         }
-        Some(Found::Refused(sentence)) => {
-            crate::events::show_notice(store, sentence);
-            None
-        }
-        None => None,
+        Some(Found::Refused(e)) => Err(NotEdited::Refused(e)),
+        None => Err(NotEdited::Closed),
     }
 }
 

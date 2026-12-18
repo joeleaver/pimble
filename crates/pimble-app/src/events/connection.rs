@@ -98,6 +98,14 @@ pub(super) fn connection_failed(store: AppStore, message: &str) {
 
 /// `BackendEvent::Failed`.
 pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
+    // A canvas for a picture says it as every picture does; any other node
+    // that was not made is an error like the rest.
+    if let Asked::CreateNode(request) = asked {
+        if !crate::boards::node_not_created(store, *request, message) {
+            error(store, message);
+        }
+        return;
+    }
     // The adapter says which request failed, so its modal gets
     // the sentence (docs/API_CONTRACT.md wave 5).
     tracing::warn!("{asked:?} failed: {}", crate::protocol::unquoted(message));
@@ -133,6 +141,8 @@ pub(super) fn failed(store: AppStore, asked: &Asked, message: &String) {
             store.deleted_modal_pending.set(false);
             store.deleted_modal_error.set(message.clone());
         }
+        // Answered above.
+        Asked::CreateNode(_) => {}
     }
 }
 

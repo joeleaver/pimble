@@ -2,12 +2,15 @@
 //! the desktop, from file inputs, drops and pastes in the browser.
 
 use super::*;
+use crate::pictures::{forget, not_added};
 
 /// Files dropped on a tree row or a board, or picked: each picture where
 /// `dest` says, in order. Files that are not pictures are left out with a
 /// sentence.
 #[cfg(feature = "native")]
 pub(crate) fn add_image_files(store: AppStore, dest: Dest, paths: Vec<std::path::PathBuf>) {
+    let shown = dest.pane(store);
+    forget(store, shown);
     let mut pictures = Vec::new();
     let mut svgs = Vec::new();
     let mut skipped = 0;
@@ -21,12 +24,10 @@ pub(crate) fn add_image_files(store: AppStore, dest: Dest, paths: Vec<std::path:
                 pictures.push((path.file_name().map(|n| n.to_string_lossy().to_string()), bytes));
             }
             Ok(_) => skipped += 1,
-            Err(e) => crate::events::show_notice(store, format!("\"{}\" could not be read: {e}.", path.display())),
+            Err(e) => crate::pictures::unreadable(store, shown, &e),
         }
     }
-    if skipped > 0 {
-        crate::events::show_notice(store, NOT_A_PICTURE.to_string());
-    }
+    not_added(store, shown, skipped, NOT_A_PICTURE);
     if let (Dest::Board(pane, at), false) = (dest, svgs.is_empty()) {
         svg_import::import_files(store, pane, at, svgs);
     }
@@ -39,10 +40,12 @@ pub(crate) fn add_image_files(store: AppStore, dest: Dest, paths: Vec<std::path:
 /// an image node under the row), or Ctrl+V on a board (it goes on the board).
 #[cfg(feature = "native")]
 pub(crate) fn paste_image(store: AppStore, dest: Dest) {
+    let shown = dest.pane(store);
+    forget(store, shown);
     let image = match rinch::clipboard::paste_image() {
         Ok(image) => image,
         Err(_) => {
-            crate::events::show_notice(store, "There is no picture on the clipboard.".to_string());
+            not_added(store, shown, 1, "There is no picture on the clipboard.");
             return;
         }
     };
@@ -56,7 +59,7 @@ pub(crate) fn paste_image(store: AppStore, dest: Dest) {
         ::image::ExtendedColorType::Rgba8,
     );
     if encoded.is_err() {
-        crate::events::show_notice(store, NOT_A_PICTURE.to_string());
+        not_added(store, shown, 1, NOT_A_PICTURE);
         return;
     }
     add_pictures(store, dest, vec![(None, png)]);
@@ -66,25 +69,28 @@ pub(crate) fn paste_image(store: AppStore, dest: Dest) {
 /// hidden file input taking several pictures, read in order.
 #[cfg(not(feature = "native"))]
 pub(super) fn pick_in_browser(store: AppStore, dest: Dest) {
+    if open_picker(store, dest).is_none() {
+        not_added(store, dest.pane(store), 1, crate::pictures::NO_PICKER);
+    }
+}
+
+/// `None` when the page would not make or show the input.
+#[cfg(not(feature = "native"))]
+fn open_picker(store: AppStore, dest: Dest) -> Option<()> {
     use wasm_bindgen::JsCast;
 
     const INPUT_ID: &str = "pimble-image-node-input";
-    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+    let document = web_sys::window()?.document()?;
     if let Some(old) = document.get_element_by_id(INPUT_ID) {
         old.remove();
     }
-    let Some(input) = document.create_element("input").ok().and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok()) else {
-        return;
-    };
+    let input = document.create_element("input").ok()?.dyn_into::<web_sys::HtmlInputElement>().ok()?;
     input.set_id(INPUT_ID);
     input.set_type("file");
     input.set_multiple(true);
     input.set_accept("image/png,image/jpeg,image/gif,image/webp");
     input.set_hidden(true);
-    let Some(body) = document.body() else { return };
-    if body.append_child(&input).is_err() {
-        return;
-    }
+    document.body()?.append_child(&input).ok()?;
     let picked = input.clone();
     // Taken once: a browser may report the change twice, and a one-shot
     // closure called again throws.
@@ -99,11 +105,10 @@ pub(super) fn pick_in_browser(store: AppStore, dest: Dest) {
             read_files(store, dest, files, false);
         }
     });
-    if input.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref()).is_err() {
-        return;
-    }
+    input.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref()).ok()?;
     on_change.forget();
     input.click();
+    Some(())
 }
 
 /// Read a browser `FileList` in order and put each picture where `dest`
@@ -122,6 +127,8 @@ pub(super) fn read_files(store: AppStore, dest: Dest, files: web_sys::FileList, 
         return;
     }
     wasm_bindgen_futures::spawn_local(async move {
+        let shown = dest.pane(store);
+        forget(store, shown);
         let mut pictures = Vec::new();
         for file in files {
             let name = file.name();
@@ -131,10 +138,10 @@ pub(super) fn read_files(store: AppStore, dest: Dest, files: web_sys::FileList, 
                     if pimble_core::ImageMime::sniff(&bytes).is_some() {
                         pictures.push(((!pasted).then_some(name), bytes));
                     } else {
-                        crate::events::show_notice(store, NOT_A_PICTURE.to_string());
+                        not_added(store, shown, 1, NOT_A_PICTURE);
                     }
                 }
-                Err(_) => crate::events::show_notice(store, format!("\"{name}\" could not be read.")),
+                Err(_) => not_added(store, shown, 1, crate::pictures::UNREADABLE),
             }
         }
         if !pictures.is_empty() {

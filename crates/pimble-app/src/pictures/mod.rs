@@ -18,22 +18,33 @@
 //!   The same code serves the desktop and the browser: rinch-web wraps the
 //!   bytes in an object URL itself.
 //!
+//! A picture that is not added, whichever way it came, says so in one place
+//! ([`failures`]).
+//!
 //! [`PicturesPlugin`] is the rule for pasted HTML: an `<img>` that is not a
 //! picture of an open store is left out, so no `data:` or remote address
 //! enters a document by the back door.
 
+mod failures;
 mod showing;
+
+pub(crate) use failures::{answered, forget, not_added, not_added_logged, put, render_not_added, when_unanswered, NO_ANSWER};
+#[cfg(all(test, feature = "native"))]
+pub(crate) use failures::tests::logged;
+#[cfg(feature = "native")]
+pub(crate) use failures::unreadable;
+pub use failures::NotAdded;
 
 pub(crate) use showing::{ask_again_later, held_bytes, loaded, opening, retry_missing, want, Then, Want};
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pimble_core::{BlobUrl, NodeId, StoreId};
 use rinch_editor_core::{Fragment, Node, PasteContent, Plugin, PluginKey, Slice};
 
 use crate::panes::PaneId;
-use crate::protocol::{BackendCommand, StoredBlob};
+use crate::protocol::StoredBlob;
 use crate::rinch_editor::SelectionAnchor;
 use crate::state::AppStore;
 
@@ -41,7 +52,15 @@ use crate::state::AppStore;
 const NO_NOTE: &str = "Open a note to add a picture to it.";
 
 /// The picture was stored but its note had been closed meanwhile.
-const NOTE_CLOSED: &str = "The note was closed before the picture was ready, so it was not added.";
+const NOTE_CLOSED: &str = "The note was closed before the picture was ready.";
+
+/// The browser refused to make a file input.
+#[cfg(not(feature = "native"))]
+pub(crate) const NO_PICKER: &str = "The browser did not let Pimble ask for a file.";
+
+/// The browser could not read a picked or dropped file.
+#[cfg(not(feature = "native"))]
+pub(crate) const UNREADABLE: &str = "The browser could not read the file.";
 
 /// The picture was stored but the caret is where no picture can go.
 const NO_PLACE: &str = "A picture cannot go where the caret is.";
@@ -131,21 +150,28 @@ fn alt_from_name(name: Option<&str>, pasted: bool) -> String {
 /// appears when its bytes are stored ([`stored`]). A document this device
 /// may only read takes none, and says so.
 pub(crate) fn add_picture(store: AppStore, pane: PaneId, bytes: Vec<u8>, alt: String, anchor: SelectionAnchor) {
-    let Some(active) = rinch::prelude::untracked(|| store.pane(pane).active_edit.get()) else {
-        crate::events::show_notice(store, NO_NOTE.to_string());
-        return;
-    };
-    if !store.node_access(active.store_id, active.node_id).allows_write() {
-        crate::events::show_notice(store, store.node_access(active.store_id, active.node_id).refusal().to_string());
-        return;
-    }
+    let Some(active) = takes_pictures(store, pane) else { return };
     let request_id = NEXT_REQUEST.with(|next| next.replace(next.get() + 1));
     PENDING.with(|pending| {
         pending
             .borrow_mut()
             .insert(request_id, Pending { pane, store_id: active.store_id, node_id: active.node_id, anchor, alt })
     });
-    store.send(BackendCommand::PutBlob { store_id: active.store_id, node_id: active.node_id, bytes, request_id });
+    put(store, active.store_id, active.node_id, bytes, request_id);
+}
+
+/// The note in pane `pane` when it takes pictures; why it does not is said.
+fn takes_pictures(store: AppStore, pane: PaneId) -> Option<crate::state::ActiveEdit> {
+    let Some(active) = rinch::prelude::untracked(|| store.pane(pane).active_edit.get()) else {
+        not_added(store, pane, 1, NO_NOTE);
+        return None;
+    };
+    let access = store.node_access(active.store_id, active.node_id);
+    if !access.allows_write() {
+        not_added(store, pane, 1, access.refusal());
+        return None;
+    }
+    Some(active)
 }
 
 /// The answer to `PutBlob`: insert the image where it was aimed, and say what
@@ -154,15 +180,15 @@ pub(crate) fn stored(store: AppStore, request_id: u64, result: &Result<StoredBlo
     let Some(pending) = PENDING.with(|pending| pending.borrow_mut().remove(&request_id)) else { return };
     let blob = match result {
         Ok(blob) => blob,
-        Err(sentence) => {
-            crate::events::show_notice(store, sentence.clone());
+        Err(message) => {
+            not_added(store, pending.pane, 1, message);
             return;
         }
     };
     let holds = rinch::prelude::untracked(|| store.pane(pending.pane).active_edit.get())
         .is_some_and(|edit| (edit.store_id, edit.node_id) == (pending.store_id, pending.node_id));
     if !holds {
-        crate::events::show_notice(store, NOTE_CLOSED.to_string());
+        not_added(store, pending.pane, 1, NOTE_CLOSED);
         return;
     }
     // The anchor names the place the picture was aimed at however much was
@@ -183,10 +209,31 @@ pub(crate) fn stored(store: AppStore, request_id: u64, result: &Result<StoredBlo
         }
     };
     if !inserted {
-        crate::events::show_notice(store, NO_PLACE.to_string());
+        not_added(store, pending.pane, 1, NO_PLACE);
     } else if let Some(notice) = &blob.notice {
         crate::events::show_notice(store, notice.clone());
     }
+}
+
+thread_local! {
+    /// The panes a drop of files is being taken in.
+    static DROPPING: RefCell<HashSet<PaneId>> = RefCell::new(HashSet::new());
+}
+
+/// How far apart the files of one drop may be: they reach a note one by one,
+/// as each is read.
+const ONE_DROP_MS: u32 = 1_000;
+
+/// A file of a drop on pane `pane`'s text. The first clears what failed
+/// before; what is said of one file of a drop outlasts the next.
+fn drop_begins(store: AppStore, pane: PaneId) {
+    if !DROPPING.with(|d| d.borrow_mut().insert(pane)) {
+        return;
+    }
+    let _ = rinch::prelude::set_timeout(ONE_DROP_MS, move || {
+        DROPPING.with(|d| d.borrow_mut().remove(&pane));
+    });
+    forget(store, pane);
 }
 
 /// Take pictures pasted into or dropped on pane `pane`'s editor
@@ -195,9 +242,14 @@ pub(crate) fn stored(store: AppStore, request_id: u64, result: &Result<StoredBlo
 pub(crate) fn take_image_input(store: AppStore, pane: PaneId) {
     use crate::rinch_editor::ImageInputSource;
     crate::editor::editor(pane).on_image_input(move |input| {
-        if input.source == ImageInputSource::Paste {
+        if input.source == ImageInputSource::Drop {
+            drop_begins(store, pane);
+        } else {
+            forget(store, pane);
             if let Some(html) = copied_html_for(&input.bytes) {
-                crate::editor::editor(pane).paste(&PasteContent::new(None, Some(html)));
+                if !crate::editor::editor(pane).paste(&PasteContent::new(None, Some(html))) {
+                    not_added(store, pane, 1, NO_PLACE);
+                }
                 return None;
             }
         }
@@ -212,12 +264,8 @@ pub(crate) fn take_image_input(store: AppStore, pane: PaneId) {
 /// no note, or a note this device may only read, answers with a sentence.
 pub fn insert_image(store: AppStore) {
     let pane = store.focused();
-    let Some(active) = rinch::prelude::untracked(|| store.pane(pane).active_edit.get()) else {
-        crate::events::show_notice(store, NO_NOTE.to_string());
-        return;
-    };
-    if !store.node_access(active.store_id, active.node_id).allows_write() {
-        crate::events::show_notice(store, store.node_access(active.store_id, active.node_id).refusal().to_string());
+    forget(store, pane);
+    if takes_pictures(store, pane).is_none() {
         return;
     }
     // Taken before the dialog opens: the caret is the person's choice of
@@ -237,7 +285,7 @@ fn pick(store: AppStore, pane: PaneId, anchor: SelectionAnchor) {
     if let Ok(path) = std::env::var("PIMBLE_DEBUG_PICTURE") {
         let path = std::path::PathBuf::from(path);
         let name = path.file_name().map(|n| n.to_string_lossy().to_string());
-        let Some(bytes) = read_picture(store, &path) else { return };
+        let Some(bytes) = read_picture(store, pane, &path) else { return };
         let source = match std::env::var("PIMBLE_DEBUG_PICTURE_AS").as_deref() {
             Ok("paste") => Some(crate::rinch_editor::ImageInputSource::Paste),
             Ok("drop") => Some(crate::rinch_editor::ImageInputSource::Drop),
@@ -257,18 +305,44 @@ fn pick(store: AppStore, pane: PaneId, anchor: SelectionAnchor) {
         return;
     };
     let name = path.file_name().map(|n| n.to_string_lossy().to_string());
-    let Some(bytes) = read_picture(store, &path) else { return };
+    let Some(bytes) = read_picture(store, pane, &path) else { return };
     add_picture(store, pane, bytes, alt_from_name(name.as_deref(), false), anchor);
 }
 
 #[cfg(feature = "native")]
-fn read_picture(store: AppStore, path: &std::path::Path) -> Option<Vec<u8>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Some(bytes),
-        Err(e) => {
-            crate::events::show_notice(store, format!("\"{}\" could not be read: {e}.", path.display()));
-            None
+fn read_picture(store: AppStore, pane: PaneId, path: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(path).inspect_err(|e| unreadable(store, pane, e)).ok()
+}
+
+/// How much of a dropped file is read to tell whether it is a picture: the
+/// longest signature `ImageMime::sniff` reads is an AVIF's `ftyp` box.
+#[cfg(feature = "native")]
+const SNIFFED: usize = 4096;
+
+/// Files dropped on pane `pane`'s text that its editor left alone: those that
+/// are no picture, every one when the note takes none, and the pictures rinch
+/// does not take itself (an AVIF, a very large one, a drop beside the text),
+/// which go in at the caret.
+#[cfg(feature = "native")]
+pub(crate) fn add_dropped_files(store: AppStore, pane: PaneId, paths: Vec<std::path::PathBuf>) {
+    drop_begins(store, pane);
+    for path in paths {
+        // Its first bytes say whether it is a picture: a film or an archive
+        // dropped here is never read whole.
+        let mut head = Vec::with_capacity(SNIFFED);
+        let opened = std::fs::File::open(&path).and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, SNIFFED as u64), &mut head));
+        if let Err(error) = opened {
+            unreadable(store, pane, &error);
+            continue;
         }
+        if pimble_core::ImageMime::sniff(&head).is_none() {
+            not_added(store, pane, 1, crate::boards::NOT_A_PICTURE);
+            continue;
+        }
+        let Some(bytes) = read_picture(store, pane, &path) else { continue };
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string());
+        let anchor = crate::editor::editor(pane).anchor_selection();
+        add_picture(store, pane, bytes, alt_from_name(name.as_deref(), false), anchor);
     }
 }
 
@@ -276,24 +350,27 @@ fn read_picture(store: AppStore, path: &std::path::Path) -> Option<Vec<u8>> {
 /// a time; an input left behind by a cancelled dialog is replaced.
 #[cfg(not(feature = "native"))]
 fn pick(store: AppStore, pane: PaneId, anchor: SelectionAnchor) {
+    if open_picker(store, pane, anchor).is_none() {
+        not_added(store, pane, 1, NO_PICKER);
+    }
+}
+
+/// `None` when the page would not make or show the input.
+#[cfg(not(feature = "native"))]
+fn open_picker(store: AppStore, pane: PaneId, anchor: SelectionAnchor) -> Option<()> {
     use wasm_bindgen::JsCast;
 
     const INPUT_ID: &str = "pimble-picture-input";
-    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+    let document = web_sys::window()?.document()?;
     if let Some(old) = document.get_element_by_id(INPUT_ID) {
         old.remove();
     }
-    let Some(input) = document.create_element("input").ok().and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok()) else {
-        return;
-    };
+    let input = document.create_element("input").ok()?.dyn_into::<web_sys::HtmlInputElement>().ok()?;
     input.set_id(INPUT_ID);
     input.set_type("file");
     input.set_accept(ACCEPT);
     input.set_hidden(true);
-    let Some(body) = document.body() else { return };
-    if body.append_child(&input).is_err() {
-        return;
-    }
+    document.body()?.append_child(&input).ok()?;
     let picked = input.clone();
     let on_change = wasm_bindgen::closure::Closure::once_into_js(move |_: web_sys::Event| {
         let file = picked.files().and_then(|files| files.get(0));
@@ -306,17 +383,13 @@ fn pick(store: AppStore, pane: PaneId, anchor: SelectionAnchor) {
                     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
                     add_picture(store, pane, bytes, alt_from_name(Some(&name), false), anchor);
                 }
-                Err(e) => {
-                    tracing::warn!("A picked picture could not be read: {e:?}");
-                    crate::events::show_notice(store, format!("\"{name}\" could not be read."));
-                }
+                Err(_) => not_added(store, pane, 1, UNREADABLE),
             }
         });
     });
-    if input.add_event_listener_with_callback("change", on_change.unchecked_ref()).is_err() {
-        return;
-    }
+    input.add_event_listener_with_callback("change", on_change.unchecked_ref()).ok()?;
     input.click();
+    Some(())
 }
 
 // ── Pasted HTML ─────────────────────────────────────────────────────────────
@@ -413,224 +486,4 @@ fn strip_foreign_images(slice: &Slice, keep: &dyn Fn(&str) -> bool) -> Option<Sl
 }
 
 #[cfg(all(test, feature = "native"))]
-mod tests {
-    use super::*;
-    use crate::protocol::{BackendEvent, BackendHandle};
-    use crossbeam_channel::bounded;
-
-    const P: [PaneId; crate::panes::MAX_PANES] = PaneId::ALL;
-
-    fn png_of(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-        let image = image::RgbaImage::from_raw(width, height, rgba.to_vec()).unwrap();
-        let mut out = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    }
-
-    /// A picture copied from a note goes on the clipboard as pixels only; a
-    /// paste of those very pixels back into a note is that picture again (its
-    /// html, canvas and all), and any other picture is a picture.
-    #[test]
-    fn a_picture_copied_from_a_note_pastes_back_as_itself() {
-        let rgba: Vec<u8> = (0..2 * 3 * 4).map(|i| i as u8).collect();
-        remember_copy(2, 3, &rgba, "<img src=\"x\" data-board=\"b1\">".to_string());
-        assert_eq!(copied_html_for(&png_of(2, 3, &rgba)).as_deref(), Some("<img src=\"x\" data-board=\"b1\">"));
-        let mut other = rgba.clone();
-        other[5] ^= 1;
-        assert_eq!(copied_html_for(&png_of(2, 3, &other)), None, "another picture of the same size");
-        assert_eq!(copied_html_for(&png_of(3, 2, &rgba)), None, "the same bytes, another shape");
-        assert_eq!(copied_html_for(b"not a picture"), None);
-    }
-
-    fn store_with_commands() -> (AppStore, crossbeam_channel::Receiver<BackendCommand>) {
-        let store = AppStore::new();
-        let (cmd_tx, cmd_rx) = bounded::<BackendCommand>(256);
-        let (_event_tx, event_rx) = bounded::<BackendEvent>(1);
-        store.backend.set(Some(BackendHandle { cmd_tx: cmd_tx.into(), event_rx }));
-        (store, cmd_rx)
-    }
-
-    fn images(node: &Node, out: &mut Vec<(String, String)>) {
-        if node.type_name() == "image" {
-            let attr = |name| node.attrs().get_str(name).unwrap_or_default().to_string();
-            out.push((attr("src"), attr("alt")));
-        }
-        for child in node.content().iter() {
-            images(child, out);
-        }
-    }
-
-    fn images_in(pane: PaneId) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        images(&crate::editor::editor(pane).doc(), &mut out);
-        out
-    }
-
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-a-picture";
-
-    #[test]
-    fn a_name_becomes_alt_text_and_a_pasted_bitmap_has_none() {
-        assert_eq!(alt_from_name(Some("holiday.jpg"), false), "holiday");
-        assert_eq!(alt_from_name(Some("/home/a/two.words.png"), false), "two.words");
-        assert_eq!(alt_from_name(Some("noextension"), false), "noextension");
-        assert_eq!(alt_from_name(Some(".hidden"), false), ".hidden");
-        assert_eq!(alt_from_name(None, true), "");
-        assert_eq!(alt_from_name(Some("image.png"), true), "", "the browser's name for a clipboard bitmap");
-        assert_eq!(alt_from_name(Some("image.png"), false), "image");
-        assert_eq!(alt_from_name(Some("cat.png"), true), "cat", "a file copied in a file manager keeps its name");
-    }
-
-    /// The three ways in are one: a pasted picture is sent to be stored and
-    /// goes into the document, where it was aimed, when its URL comes back;
-    /// a refusal inserts nothing and is said; a read-only note takes none.
-    #[test]
-    fn a_picture_is_stored_first_and_inserted_when_its_url_comes_back() {
-        let (store, commands) = store_with_commands();
-        let (store_id, node_id) = (StoreId::new(), NodeId::new());
-        crate::editor::start_editing(store, P[0], store_id, node_id, &[]);
-        let handle = crate::editor::editor(P[0]);
-        assert!(handle.insert_text("before after"));
-        handle.set_selection(rinch_editor_core::Selection::cursor(rinch_editor_core::Pos(8)));
-        let _ = commands.try_iter().count();
-
-        use crate::rinch_editor::ImageInputSource;
-        assert!(!handle.offer_image_input(ImageInputSource::Drop, PNG.to_vec(), "image/png", Some("cat.png".to_string())), "the answer is later");
-        let sent: Vec<BackendCommand> = commands.try_iter().collect();
-        let request_id = match sent.as_slice() {
-            [BackendCommand::PutBlob { store_id: s, node_id: n, bytes, request_id }] => {
-                assert_eq!((*s, *n, bytes.as_slice()), (store_id, node_id, PNG));
-                *request_id
-            }
-            other => panic!("unexpected {other:?}"),
-        };
-        assert!(images_in(P[0]).is_empty(), "nothing enters the document until the picture is stored");
-
-        // Typed meanwhile, before the place the picture was aimed at.
-        handle.set_selection(rinch_editor_core::Selection::cursor(rinch_editor_core::Pos(1)));
-        assert!(handle.insert_text("typed "));
-
-        let url = BlobUrl::new(store_id, pimble_core::BlobId::new());
-        stored(store, request_id, &Ok(StoredBlob { url, size: None, notice: Some("It was scaled.".to_string()) }));
-        assert_eq!(images_in(P[0]), vec![(url.to_string(), "cat".to_string())]);
-        let doc = handle.doc();
-        let paragraph = doc.child(0);
-        assert_eq!(paragraph.child(0).text(), Some("typed before "), "where it was aimed, not where the caret went");
-        assert_eq!(paragraph.child(1).type_name(), "image");
-        assert_eq!(store.notice.get(), "It was scaled.");
-        assert!(
-            commands.try_iter().any(|c| matches!(c, BackendCommand::BroadcastChanges { node_id: n, .. } if n == node_id)),
-            "the insert is an ordinary edit and travels like typing"
-        );
-
-        // An answer nobody is waiting for does nothing.
-        stored(store, request_id, &Ok(StoredBlob { url, size: None, notice: None }));
-        assert_eq!(images_in(P[0]).len(), 1);
-
-        // A refusal: its sentence, and nothing inserted.
-        assert!(!handle.offer_image_input(ImageInputSource::Paste, b"<svg/>".to_vec(), "image/svg+xml", None));
-        let request_id = commands.try_iter().find_map(|c| match c {
-            BackendCommand::PutBlob { request_id, .. } => Some(request_id),
-            _ => None,
-        });
-        stored(store, request_id.expect("asked"), &Err(pimble_image::FitError::NotAnImage.to_string()));
-        assert_eq!(images_in(P[0]).len(), 1);
-        assert_eq!(store.notice.get(), pimble_image::FitError::NotAnImage.to_string());
-
-        // The note closed while a picture was on its way: stored, not added.
-        assert!(!handle.offer_image_input(ImageInputSource::Paste, PNG.to_vec(), "image/png", None));
-        let request_id = commands.try_iter().find_map(|c| match c {
-            BackendCommand::PutBlob { request_id, .. } => Some(request_id),
-            _ => None,
-        });
-        crate::editor::stop_editing(store, P[0]);
-        stored(store, request_id.expect("asked"), &Ok(StoredBlob { url, size: None, notice: None }));
-        assert_eq!(store.notice.get(), NOTE_CLOSED);
-
-        // No note in the pane: the menu says so and asks for nothing.
-        let _ = commands.try_iter().count();
-        store.focus_pane(P[0]);
-        insert_image(store);
-        assert_eq!(store.notice.get(), NO_NOTE);
-        assert!(commands.try_iter().all(|c| !matches!(c, BackendCommand::PutBlob { .. })));
-    }
-
-    /// A read-only editor is offered nothing by rinch, and `add_picture`
-    /// itself refuses a note this device may only read.
-    #[test]
-    fn a_read_only_note_takes_no_picture() {
-        let (store, commands) = store_with_commands();
-        let (store_id, node_id) = (StoreId::new(), NodeId::new());
-        crate::editor::start_editing(store, P[1], store_id, node_id, &[]);
-        let handle = crate::editor::editor(P[1]);
-        let _ = commands.try_iter().count();
-
-        crate::editor::set_read_only(P[1], true);
-        use crate::rinch_editor::ImageInputSource;
-        assert!(!handle.offer_image_input(ImageInputSource::Paste, PNG.to_vec(), "image/png", None));
-        assert!(commands.try_iter().all(|c| !matches!(c, BackendCommand::PutBlob { .. })), "a locked editor is offered nothing");
-        crate::editor::set_read_only(P[1], false);
-
-        // The server's word on the node, which is what the menu and
-        // `add_picture` go by.
-        let mut node = pimble_core::Node::new("document");
-        node.id = node_id;
-        node.access = pimble_core::StoreAccess::Read;
-        store.upsert_node(store_id, &node);
-        add_picture(store, P[1], PNG.to_vec(), String::new(), handle.anchor_selection());
-        store.focus_pane(P[1]);
-        insert_image(store);
-        assert!(commands.try_iter().all(|c| !matches!(c, BackendCommand::PutBlob { .. })));
-        assert_eq!(store.notice.get(), pimble_core::StoreAccess::READ_ONLY_REFUSAL);
-        assert!(images_in(P[1]).is_empty());
-        crate::editor::stop_editing(store, P[1]);
-    }
-
-    /// Pasted HTML keeps a picture of an open store and loses every other
-    /// `<img>`; the words around them are pasted as ever.
-    #[test]
-    fn pasted_html_keeps_only_pictures_of_an_open_store() {
-        let store = AppStore::new();
-        crate::links::set_app_store(store);
-        let open = pimble_core::Store::new_local("Notes", std::path::PathBuf::from("/nowhere/notes.pimble"));
-        let ours = BlobUrl::new(open.id, pimble_core::BlobId::new());
-        let elsewhere = BlobUrl::new(StoreId::new(), pimble_core::BlobId::new());
-        store.store_data.update(|map| {
-            map.insert(open.id, rinch::prelude::Signal::new(open));
-        });
-
-        let handle = crate::rinch_editor::create_editor();
-        handle.add_plugin(std::rc::Rc::new(PicturesPlugin { pane: P[0] }));
-        let html = format!(
-            "<p>one <img src=\"data:image/png;base64,AAAA\" alt=\"inline\"> two</p>\
-             <p><img src=\"https://example.com/a.png\"></p>\
-             <p><img src=\"{elsewhere}\"><img src=\"{ours}\" alt=\"kept\"> three</p>"
-        );
-        assert!(handle.paste(&PasteContent::new(Some("one two three".to_string()), Some(html))));
-        let mut found = Vec::new();
-        images(&handle.doc(), &mut found);
-        assert_eq!(found, vec![(ours.to_string(), "kept".to_string())]);
-        let doc = handle.doc();
-        let text: Vec<String> = (0..doc.child_count())
-            .map(|i| {
-                let block = doc.child(i);
-                (0..block.child_count()).filter_map(|j| block.child(j).text().map(str::to_string)).collect::<String>()
-            })
-            .collect();
-        assert_eq!(text, vec!["one  two".to_string(), " three".to_string()], "the block that held only a foreign picture is gone");
-
-        // Only foreign pictures: nothing is pasted, and no `data:` URL slips
-        // in through the default path.
-        let handle = crate::rinch_editor::create_editor();
-        handle.add_plugin(std::rc::Rc::new(PicturesPlugin { pane: P[0] }));
-        handle.paste(&PasteContent::new(None, Some("<img src=\"data:image/png;base64,AAAA\">".to_string())));
-        let mut found = Vec::new();
-        images(&handle.doc(), &mut found);
-        assert!(found.is_empty());
-
-        // No pictures at all: not this plugin's paste.
-        let handle = crate::rinch_editor::create_editor();
-        handle.add_plugin(std::rc::Rc::new(PicturesPlugin { pane: P[0] }));
-        assert!(handle.paste(&PasteContent::new(None, Some("<p>plain <b>words</b></p>".to_string()))));
-        assert_eq!(handle.doc().child(0).child_count(), 2);
-    }
-}
+mod tests;

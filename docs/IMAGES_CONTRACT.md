@@ -232,6 +232,36 @@ store's images stay on the machine.
   `attach_image` tool (a local file path in, a blob and an inserted image out) comes in
   the MCP's own waves.
 
+### When a picture is not added (2026-12-17)
+
+Before this a failure was a notice in the status bar for 8 seconds, with nothing in the
+log, and several failures said nothing at all. Now every way to add a picture (a paste, a
+drop, the Insert menu, the toolbar, a row's "Canvas from Picture...", a canvas's own
+picture button) says it in one place, `pictures::not_added` (`pictures/failures.rs`):
+
+- **A strip at the top of the pane** the person is looking at: "The picture was not added."
+  (or "3 pictures were not added.") and why, each reason once. It stays until dismissed,
+  until pictures are added there again, or until the pane closes. A picture for the tree is
+  said in the focused pane; one whose pane closed meanwhile, too.
+- **The reason is in plain words.** The system's own ("Access is denied. (os error 5)")
+  become ours by the error's kind: not allowed, no room, a disk that takes no changes, a
+  file in use, else "system error N".
+- **One warning in the log** per failure, with the error's kind and number and never a
+  file name, a path or a title.
+- **Nothing waits for ever.** `pictures::put` is the one way a picture being added is sent:
+  a command that cannot be sent fails at once, and one nobody answers within three minutes
+  fails then. An answer after that finds nothing waiting; the stored blob is unreferenced.
+- **A picture's canvas node that could not be made** is said as the picture's failure
+  (`Asked::CreateNode`).
+- **Files dropped on a note's text that its editor leaves alone** (no picture, a locked
+  note, an AVIF, one over rinch's 64 MiB) come to `pictures::add_dropped_files`, which puts
+  the pictures in at the caret and says the rest (judging each by its first bytes, so a
+  large file that is no picture is never read whole). Desktop only: in the browser such a
+  file is still ignored without a word.
+
+Still silent, inside rinch: a file it took and then could not read, and a paste or drop
+whose document was replaced before its bytes were read.
+
 ## rinch: what must go upstream (pull requests on joeleaver/rinch)
 
 1. **An app-installed image loader.** Today `App` hard-wires `NetworkImageLoader` (with

@@ -136,7 +136,7 @@ pub(crate) fn undo(store: AppStore, pane: PaneId, redo: bool) {
     points::finish_pen(store, pane);
     // A picture being placed goes (nothing of it was written), and that
     // is all this undo does.
-    if super::paint_select::drop_placing(store, pane) {
+    if super::paint_place::drop_placing(store, pane) {
         return;
     }
     super::paint_select::commit(store, pane);

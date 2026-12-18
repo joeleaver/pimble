@@ -93,6 +93,7 @@ mod editing;
 mod paint_layers;
 mod paint_pictures;
 mod paths;
+mod picture_failures;
 mod pictures;
 mod pointers;
 mod vector;

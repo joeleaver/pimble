@@ -336,10 +336,7 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
             }
 
             BackendEvent::BlobStored { request_id, result } => {
-                // An image node's picture, or a picture for a note's text.
-                if !crate::boards::stored(store, *request_id, result) {
-                    crate::pictures::stored(store, *request_id, result);
-                }
+                crate::pictures::answered(store, *request_id, result);
             }
 
             BackendEvent::BlobLoaded { url, result } => {
