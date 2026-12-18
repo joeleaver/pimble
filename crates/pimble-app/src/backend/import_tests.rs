@@ -288,11 +288,18 @@ async fn leaving_during_an_import_saves_what_was_typed_and_stops() {
     let file = std::fs::read(dir.path().join("t.pimble/nodes").join(format!("{typed_in}.yrs"))).unwrap();
     assert_eq!(pimble_crdt::NodeDoc::text_of(&file).trim(), "typed before leaving", "the edit is on disk");
 
-    // `Stop` ends the line in its turn, without waiting for the import.
+    // `Stop` ends the line in its turn, without waiting for the import (still
+    // running, or this proves nothing). `ui` stays open, so only `Stop` can.
+    while let Some(event) = ui.try_recv() {
+        assert!(!matches!(event, BackendEvent::Imported { .. }), "the import ended before Stop: the test proves nothing");
+    }
     ui.send(BackendCommand::Stop);
-    let started = std::time::Instant::now();
-    running.join().unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(10), "the line ended late: {:?}", started.elapsed());
+    let ended = tokio::task::spawn_blocking(move || running.join());
+    tokio::time::timeout(std::time::Duration::from_secs(10), ended)
+        .await
+        .expect("Stop ended the line")
+        .unwrap()
+        .unwrap();
 }
 
 /// What the person does to an import's notes while it runs stands, and the
