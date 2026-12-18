@@ -46,7 +46,7 @@ fn puts(commands: &crossbeam_channel::Receiver<BackendCommand>) -> Vec<u64> {
 }
 
 /// What `f` writes in the log at the level of a warning or above.
-fn logged(f: impl FnOnce()) -> String {
+pub(crate) fn logged(f: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Log(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Log {

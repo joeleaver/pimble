@@ -150,7 +150,23 @@ fn a_picture_whose_canvas_is_not_made_is_said() {
     assert!(!node_not_created(store, request, REFUSED), "nothing waits for it any more");
     assert_eq!(said(store), "");
 
-    add_image_nodes(store, store_id, parent, vec![(None, png)]);
+    add_image_nodes(store, store_id, parent, vec![(None, png.clone())]);
     crate::pictures::answered(store, puts(&commands)[0].0, &refused());
     assert_eq!(said(store), format!("The picture was not added. {REFUSED}"));
+
+    // No answer comes for the canvas: its timer says so. One that was made
+    // is not failed by its timer.
+    crate::pictures::forget(store, P[0]);
+    add_image_nodes(store, store_id, parent, vec![(None, png.clone())]);
+    answer_puts(store, &puts(&commands));
+    let request = made(&commands);
+    crate::boards::nodes::not_made(store, request, crate::pictures::NO_ANSWER);
+    assert_eq!(said(store), format!("The picture was not added. {}", crate::pictures::NO_ANSWER));
+    crate::pictures::forget(store, P[0]);
+    add_image_nodes(store, store_id, parent, vec![(None, png)]);
+    answer_puts(store, &puts(&commands));
+    let request = made(&commands);
+    crate::boards::node_created(request);
+    crate::boards::nodes::not_made(store, request, crate::pictures::NO_ANSWER);
+    assert_eq!(said(store), "");
 }

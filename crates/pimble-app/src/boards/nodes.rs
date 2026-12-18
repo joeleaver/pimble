@@ -64,8 +64,10 @@ fn make_image_node(store: AppStore, store_id: StoreId, parent_id: NodeId, title:
     let (title, init) = NodeInit::of(pimble_api::recipes::canvas(title, board, true), Some(request));
     MAKING.with(|m| m.borrow_mut().insert(request));
     if !store.try_send(BackendCommand::CreateNode { store_id, parent_id: Some(parent_id), title, init: Some(init), place: Default::default() }) {
-        node_not_created(store, request, NOT_MADE);
+        not_made(store, request, NOT_MADE);
+        return;
     }
+    crate::pictures::when_unanswered(move || not_made(store, request, crate::pictures::NO_ANSWER));
 }
 
 /// The node a request asked for was made (`NodeCreated`).
@@ -75,12 +77,21 @@ pub(crate) fn node_created(request: u64) {
 
 /// The node a request asked for was not made. Answers whether it was a
 /// picture's canvas, whose failure is then said as any picture's.
+/// The backend logged the failure already (`commands::process_command`).
 pub(crate) fn node_not_created(store: AppStore, request: u64, message: &str) -> bool {
     let ours = MAKING.with(|m| m.borrow_mut().remove(&request));
     if ours {
-        not_added(store, store.focused(), 1, message);
+        crate::pictures::not_added_logged(store, store.focused(), 1, message);
     }
     ours
+}
+
+/// A picture's canvas was never asked for, or no answer came: said and
+/// logged here, since nothing else did.
+pub(super) fn not_made(store: AppStore, request: u64, message: &str) {
+    if MAKING.with(|m| m.borrow_mut().remove(&request)) {
+        not_added(store, store.focused(), 1, message);
+    }
 }
 
 /// Where pictures that are being added go.

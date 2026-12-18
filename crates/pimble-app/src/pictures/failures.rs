@@ -21,7 +21,7 @@ use crate::state::AppStore;
 const NOT_SENT: &str = "Pimble could not save it just now. Try again in a moment.";
 
 /// Nobody answered within [`ANSWER_MS`].
-const NO_ANSWER: &str = "Pimble did not answer when asked to save it. Try again, and restart Pimble if it happens again.";
+pub(crate) const NO_ANSWER: &str = "Pimble did not answer when asked to save it. Try again, and restart Pimble if it happens again.";
 
 /// The server this window talks to went away.
 const NO_CONNECTION: &str = "Pimble lost the connection to its stores. Try again when it is back.";
@@ -148,20 +148,29 @@ fn said_in(store: AppStore, pane: PaneId) -> PaneId {
 /// `count` pictures on their way into pane `pane` were not added, because of
 /// `message`.
 pub(crate) fn not_added(store: AppStore, pane: PaneId, count: usize, message: &str) {
-    say(store, pane, count, Why::of(message));
+    say(store, pane, count, Why::of(message), true);
+}
+
+/// As [`not_added`], for a failure the backend has logged already: a command
+/// answered with an error is warned of where it failed, with its ids
+/// (`commands::process_command`), and a failure is logged once.
+pub(crate) fn not_added_logged(store: AppStore, pane: PaneId, count: usize, message: &str) {
+    say(store, pane, count, Why::of(message), false);
 }
 
 /// A picture's file could not be read.
 #[cfg(feature = "native")]
 pub(crate) fn unreadable(store: AppStore, pane: PaneId, error: &std::io::Error) {
-    say(store, pane, 1, Why::system(Doing::Reading, error));
+    say(store, pane, 1, Why::system(Doing::Reading, error), true);
 }
 
-fn say(store: AppStore, pane: PaneId, count: usize, why: Why) {
+fn say(store: AppStore, pane: PaneId, count: usize, why: Why, log: bool) {
     if count == 0 {
         return;
     }
-    tracing::warn!("{count} picture(s) not added: {}", why.logged);
+    if log {
+        tracing::warn!("{count} picture(s) not added: {}", why.logged);
+    }
     store.pane(said_in(store, pane)).not_added.update(|shown| {
         let shown = shown.get_or_insert_with(NotAdded::default);
         shown.count += count;
@@ -208,7 +217,13 @@ pub(crate) fn put(store: AppStore, store_id: StoreId, node_id: NodeId, bytes: Ve
         answered(store, request_id, &Err(NOT_SENT.to_string()));
         return;
     }
-    let _ = set_timeout(ANSWER_MS, move || unanswered(store, request_id));
+    when_unanswered(move || unanswered(store, request_id));
+}
+
+/// Run `then` once the time for an answer is up; it finds nothing waiting
+/// when the answer came.
+pub(crate) fn when_unanswered(then: impl FnOnce() + 'static) {
+    let _ = set_timeout(ANSWER_MS, then);
 }
 
 /// The time for an answer is up. Nothing waits for one that came.
@@ -226,4 +241,4 @@ pub(crate) fn answered(store: AppStore, request_id: u64, result: &Result<StoredB
 
 #[cfg(all(test, feature = "native"))]
 #[path = "failures_tests.rs"]
-mod tests;
+pub(super) mod tests;

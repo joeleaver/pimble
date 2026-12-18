@@ -28,7 +28,9 @@
 mod failures;
 mod showing;
 
-pub(crate) use failures::{answered, forget, not_added, put, render_not_added};
+pub(crate) use failures::{answered, forget, not_added, not_added_logged, put, render_not_added, when_unanswered, NO_ANSWER};
+#[cfg(all(test, feature = "native"))]
+pub(crate) use failures::tests::logged;
 #[cfg(feature = "native")]
 pub(crate) use failures::unreadable;
 pub use failures::NotAdded;
@@ -316,15 +318,28 @@ fn read_picture(store: AppStore, pane: PaneId, path: &std::path::Path) -> Option
 /// are no picture, every one when the note takes none, and the pictures rinch
 /// does not take itself (an AVIF, a very large one, a drop beside the text),
 /// which go in at the caret.
+/// How much of a dropped file is read to tell whether it is a picture: the
+/// longest signature `ImageMime::sniff` reads is an AVIF's `ftyp` box.
+#[cfg(feature = "native")]
+const SNIFFED: usize = 4096;
+
 #[cfg(feature = "native")]
 pub(crate) fn add_dropped_files(store: AppStore, pane: PaneId, paths: Vec<std::path::PathBuf>) {
     drop_begins(store, pane);
     for path in paths {
-        let Some(bytes) = read_picture(store, pane, &path) else { continue };
-        if pimble_core::ImageMime::sniff(&bytes).is_none() {
+        // Its first bytes say whether it is a picture: a film or an archive
+        // dropped here is never read whole.
+        let mut head = Vec::with_capacity(SNIFFED);
+        let opened = std::fs::File::open(&path).and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, SNIFFED as u64), &mut head));
+        if let Err(error) = opened {
+            unreadable(store, pane, &error);
+            continue;
+        }
+        if pimble_core::ImageMime::sniff(&head).is_none() {
             not_added(store, pane, 1, crate::boards::NOT_A_PICTURE);
             continue;
         }
+        let Some(bytes) = read_picture(store, pane, &path) else { continue };
         let name = path.file_name().map(|n| n.to_string_lossy().to_string());
         let anchor = crate::editor::editor(pane).anchor_selection();
         add_picture(store, pane, bytes, alt_from_name(name.as_deref(), false), anchor);
