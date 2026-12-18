@@ -21,7 +21,7 @@ use crossbeam_channel::Receiver;
 use pimble_api::rpc::{Connector, RpcBackend};
 use pimble_api::{ApiError, Pimble};
 use pimble_client::PimbleClient;
-use pimble_server::local::{ensure_connected, reconnect, server_addr, shut_down};
+use pimble_server::local::{ensure_connected, reconnect, save_owned, server_addr, shut_down};
 use pimble_server::PimbleServer;
 use tokio::runtime::Runtime;
 
@@ -38,12 +38,42 @@ impl BackendHandle {
     pub fn spawn(signal_ui: impl Fn() + Send + Sync + 'static) -> Self {
         let (handle, BackendSide { commands, events }) = channels();
 
+        // Closed when the loop ends: what `finish` waits for.
+        let (ended_tx, ended_rx) = crossbeam_channel::bounded::<()>(0);
         thread::spawn(move || {
             let rt = Runtime::new().expect("Failed to create tokio runtime");
             rt.block_on(backend_loop(commands, events, signal_ui));
+            // Before the runtime goes, which waits for whatever still runs
+            // on its blocking threads.
+            drop(ended_tx);
         });
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some((handle.cmd_tx.clone(), ended_rx));
 
         handle
+    }
+}
+
+/// The running backend: where to send, and the end of its loop.
+static RUNNING: std::sync::Mutex<Option<(crate::protocol::CommandSender, Receiver<()>)>> = std::sync::Mutex::new(None);
+
+/// How long the process waits for its server to stop once its window is
+/// gone, all of it: the commands still queued, the stop's first write, its
+/// links, the connections' drain (5 s at most) and its last write. Longer
+/// than a server takes when its files can be written; when one cannot, the
+/// person was asked already, and what the last write would add is lost.
+const FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The window is gone and the process is about to end: the backend does what
+/// it was still sent, and the server this process owns stops and writes what
+/// came in last (an agent's edit while the window closed). The person was
+/// asked about anything that could not be saved before this
+/// (`crate::leaving`), so a server that does not stop is not waited for long.
+pub(crate) fn finish() {
+    let Some((cmd_tx, ended)) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let until = std::time::Instant::now() + FINISH_WAIT;
+    cmd_tx.send(BackendCommand::Stop);
+    if matches!(ended.recv_deadline(until), Err(crossbeam_channel::RecvTimeoutError::Timeout)) {
+        tracing::warn!("Pimble's server did not stop within {FINISH_WAIT:?}; quitting without it");
     }
 }
 
@@ -210,6 +240,12 @@ impl Local {
         });
     }
 
+    /// Write every store the server this process owns holds, and say which
+    /// could not be. A server another process owns lives on and keeps trying.
+    async fn save_all(&self) -> Vec<pimble_core::UnsavedStore> {
+        save_owned(&self.inner.lock().await.owned).await
+    }
+
     /// The app is quitting: stop the server this process owns, writing every
     /// document it holds.
     async fn shut_down(&self) {
@@ -277,6 +313,18 @@ async fn backend_loop(cmd_rx: Receiver<BackendCommand>, event_tx: EventSender, s
             Some(cmd) => cmd,
             None => continue,
         };
+        if matches!(cmd, BackendCommand::Stop) {
+            break;
+        }
+        // The app is being left (`crate::leaving`): asked of the server this
+        // process owns, in its turn, so every edit sent before it is in, and
+        // without the connection, which may be the trouble.
+        if let BackendCommand::SaveAll { ask } = cmd {
+            let unsaved = local.save_all().await;
+            event_tx.send(BackendEvent::AllSaved { ask, unsaved });
+            signal_ui();
+            continue;
+        }
         // What only the server's operator does goes over the connection
         // itself; asking for it here connects again first if it closed.
         let host = local.client().await.ok();

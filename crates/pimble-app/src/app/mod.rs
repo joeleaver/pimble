@@ -42,6 +42,7 @@ mod theme_picker;
 mod theme_picker_list;
 mod theme_preview;
 mod tree_row;
+mod unsaved_modal;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "native"))]
@@ -318,6 +319,7 @@ pub fn build_view() -> (AppStore, impl FnOnce(&mut RenderScope) -> NodeHandle) {
         let import_modal = store_modals::render_import_modal(__scope, store);
         let mount_picker_modal = store_modals::render_mount_picker(__scope, store);
         let remove_replica_modal = store_modals::render_remove_replica_modal(__scope, store);
+        let unsaved_modal = unsaved_modal::render(__scope, store);
         let discussions_modal = crate::discussions::render_unread_modal(__scope, store);
         let deleted_modal = deleted_modal::render(__scope, store);
         let about_modal = crate::about::render_about(__scope, store);
@@ -386,6 +388,7 @@ pub fn build_view() -> (AppStore, impl FnOnce(&mut RenderScope) -> NodeHandle) {
                 {connect_modal}
                 {link_modal}
                 {remove_replica_modal}
+                {unsaved_modal}
                 {deleted_modal}
                 {discussions_modal}
                 {new_store_modal}
@@ -426,6 +429,7 @@ pub fn build_view() -> (AppStore, impl FnOnce(&mut RenderScope) -> NodeHandle) {
                 {connect_modal}
                 {link_modal}
                 {remove_replica_modal}
+                {unsaved_modal}
                 {deleted_modal}
                 {discussions_modal}
                 {new_store_modal}

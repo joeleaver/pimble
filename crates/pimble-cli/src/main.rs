@@ -804,11 +804,6 @@ async fn run_server(args: ServerArgs) -> Result<()> {
     pimble_server::wait_for_shutdown_signal().await;
     println!("Shutting down...");
     server.stop().await?;
-
-    let manager = server.store_manager();
-    let mut manager = manager.write().await;
-    manager.flush_all().await?;
-
     Ok(())
 }
 

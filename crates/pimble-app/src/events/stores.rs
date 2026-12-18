@@ -244,6 +244,9 @@ pub(super) fn store_closed(store: AppStore, store_id: &StoreId) {
 
     // Structural: remove store and all its signals
     store.remove_store(*store_id);
+    if untracked(|| store.unsaved.with(|u| !u.stores.is_empty())) {
+        store.unsaved.update(|u| u.closed(*store_id));
+    }
     store.store_themes.update(|all| {
         all.remove(store_id);
     });
@@ -255,6 +258,18 @@ pub(super) fn store_closed(store: AppStore, store_id: &StoreId) {
 
     // Structural change
     store.bump_tree_structure();
+}
+
+/// `BackendEvent::StoreNotClosed`: its row stays, and the dialog asks when
+/// it is the disk that stands in the way.
+pub(super) fn store_not_closed(store: AppStore, unsaved: Option<&pimble_core::UnsavedStore>, message: &str) {
+    match unsaved {
+        Some(unsaved) => store.unsaved.update(|u| u.refused(unsaved.clone())),
+        None => {
+            store.unsaved.update(|u| u.close_failed());
+            super::connection::error(store, message);
+        }
+    }
 }
 
 /// `BackendEvent::MountCreated`.

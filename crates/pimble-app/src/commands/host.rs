@@ -39,18 +39,30 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
             }
         }
 
-        BackendCommand::CloseStore { store_id } => {
+        BackendCommand::CloseStore { store_id, force } => {
             let Some(c) = ctx.host.as_ref() else {
-                return Some(not_connected());
+                return Some(BackendEvent::StoreNotClosed { store_id, unsaved: None, message: not_connected_sentence() });
             };
-            match c.close_store(store_id).await {
+            let closed = if force { c.close_store_anyway(store_id).await } else { c.close_store(store_id).await };
+            match closed {
                 Ok(()) => {
                     ctx.api.forget(store_id);
                     Some(BackendEvent::StoreClosed { store_id })
                 }
-                Err(e) => Some(BackendEvent::Error { message: e.to_string() }),
+                Err(e) => {
+                    let message = e.to_string();
+                    let unsaved = match e {
+                        pimble_client::ClientError::UnsavedChanges { stores, .. } => stores.into_iter().find(|s| s.store_id == store_id),
+                        _ => None,
+                    };
+                    Some(BackendEvent::StoreNotClosed { store_id, unsaved, message })
+                }
             }
         }
+
+        // The desktop's loop takes these itself, for the server it owns
+        // (`crate::backend`); a browser tab never sends them.
+        BackendCommand::SaveAll { .. } | BackendCommand::Stop => None,
 
         BackendCommand::SaveStore { store_id } => {
             let Some(c) = ctx.host.as_ref() else {
@@ -260,7 +272,11 @@ pub async fn host_command(ctx: &Context<'_>, cmd: BackendCommand) -> Option<Back
 /// no connection to it. The connection itself has been said to have failed
 /// already (`BackendEvent::ConnectionFailed`), by whoever tried to make it.
 fn not_connected() -> BackendEvent {
-    BackendEvent::Error { message: pimble_api::ApiError::from(pimble_client::ClientError::NotConnected).sentence() }
+    BackendEvent::Error { message: not_connected_sentence() }
+}
+
+fn not_connected_sentence() -> String {
+    pimble_api::ApiError::from(pimble_client::ClientError::NotConnected).sentence()
 }
 
 /// A store's sync answer as the event the UI takes it as: all of it, what

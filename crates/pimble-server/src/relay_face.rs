@@ -306,9 +306,9 @@ impl RelayHost {
             if self.disk.exists(path.join("manifest.json")).await {
                 return Ok(());
             }
-            let _ = face.handler.close_store(&ext, CloseStoreRequest { store_id }).await;
+            let _ = face.handler.close_store(&ext, CloseStoreRequest { store_id, force: false }).await;
         } else if open {
-            let _ = face.handler.close_store(&ext, CloseStoreRequest { store_id }).await;
+            let _ = face.handler.close_store(&ext, CloseStoreRequest { store_id, force: false }).await;
         }
         if fresh {
             remove_twin_dir(&self.disk, &self.dir, store_id).await;
@@ -318,7 +318,7 @@ impl RelayHost {
                 Ok(opened) if opened.store.id == store_id && opened.store.kind == StoreKind::Vault => return Ok(()),
                 Ok(opened) => {
                     warn!("Relay face: {} holds store {} ({:?}), not the twin of {}; building it again", path.display(), opened.store.id, opened.store.kind, store_id);
-                    let _ = face.handler.close_store(&ext, CloseStoreRequest { store_id: opened.store.id }).await;
+                    let _ = face.handler.close_store(&ext, CloseStoreRequest { store_id: opened.store.id, force: false }).await;
                 }
                 Err(e) => warn!("Relay face: the twin at {} does not open ({}); building it again", path.display(), e.message()),
             }
@@ -362,7 +362,7 @@ impl RelayHost {
                 let closed = if delete {
                     face.handler.delete_vault_store(&ext, DeleteVaultStoreRequest { store_id }).await.map(|_| ())
                 } else {
-                    face.handler.close_store(&ext, CloseStoreRequest { store_id }).await.map(|_| ())
+                    face.handler.close_store(&ext, CloseStoreRequest { store_id, force: false }).await.map(|_| ())
                 };
                 if let Err(e) = closed {
                     warn!("Relay face: could not let go of the twin of {}: {}", store_id, e.message());

@@ -58,7 +58,7 @@ pub(super) fn explorer_menu(
     let on_paste = move || crate::pasting::paste(store, &row());
     let on_close_store = move || {
         if let Some(s_id) = store_of() {
-            store.send(BackendCommand::CloseStore { store_id: s_id });
+            crate::unsaved::close(store, s_id);
         }
     };
     let on_link_to_remote = move || {

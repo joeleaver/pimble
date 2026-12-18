@@ -109,7 +109,7 @@ impl RpcHandler {
         Some(format!("{done}, but it could not be saved to disk yet ({e}). Pimble keeps trying while it is open."))
     }
 
-    fn retry_flush(&self, store_id: StoreId) {
+    pub(super) fn retry_flush(&self, store_id: StoreId) {
         let mut retries = self.flush_debouncer.retries.lock().unwrap();
         if retries.stopped {
             return;

@@ -300,6 +300,8 @@ pub(crate) fn process_backend_events(store: AppStore, tree_state: UseTreeReturn)
             }
 
             BackendEvent::StoreClosed { store_id } => stores::store_closed(store, store_id),
+            BackendEvent::StoreNotClosed { unsaved, message, .. } => stores::store_not_closed(store, unsaved.as_ref(), message),
+            BackendEvent::AllSaved { ask, unsaved } => crate::unsaved::all_saved(store, *ask, unsaved.clone()),
 
             BackendEvent::MountCreated { store_id, parent_id, node_id, mount_ref } => {
                 stores::mount_created(store, store_id, parent_id, node_id, mount_ref);

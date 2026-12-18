@@ -348,7 +348,9 @@ impl PimbleServer {
         true
     }
 
-    /// Stop the server
+    /// Stop the server: its links end, every store is written, and its port
+    /// is free. [`ServerError::Unsaved`](crate::ServerError::Unsaved) when a
+    /// store could not be written; the server has stopped all the same.
     pub async fn stop(&mut self) -> Result<()> {
         // No agent's MCP session outlives the server it reached.
         #[cfg(not(target_arch = "wasm32"))]
@@ -374,10 +376,7 @@ impl PimbleServer {
         // Flush any pending tree/content changes before the handle stops, so
         // an app shutdown never depends on the caller remembering to flush
         // (debounced content flushes in particular may still be pending).
-        {
-            let mut manager = self.store_manager.write().await;
-            manager.flush_all().await?;
-        }
+        self.store_manager.write().await.flush_all().await;
 
         // Stopped means the port is free: jsonrpsee's `stop` only asks, and
         // its listener stays bound until every connection has drained, so a
@@ -387,13 +386,22 @@ impl PimbleServer {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(handle) = self.handle.take() {
             // `stop` fails only when the server has gone already: its port is free.
-            handle.stop().map_err(|e| crate::ServerError::Server(e.to_string()))?;
+            if let Err(e) = handle.stop() {
+                tracing::debug!("The server had stopped already: {e}");
+            }
             if tokio::time::timeout(STOP_DRAIN, handle.stopped()).await.is_err() {
                 tracing::warn!("Pimble server: connections still open {STOP_DRAIN:?} after stopping; its port may stay in use until they close");
             }
             info!("Pimble server stopped");
         }
-        Ok(())
+        // Once more, now that no call is under way: one that was answered
+        // while the stores were written above is in no file yet.
+        let unsaved = self.store_manager.write().await.flush_all().await;
+        if unsaved.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::ServerError::Unsaved(unsaved))
+        }
     }
 
     /// Wait for the server to finish
@@ -522,12 +530,5 @@ pub async fn run_server(config: ServerConfig) -> Result<()> {
     wait_for_shutdown_signal().await;
 
     info!("Shutting down...");
-    server.stop().await?;
-
-    // Flush all stores
-    let manager = server.store_manager();
-    let mut manager = manager.write().await;
-    manager.flush_all().await.map_err(crate::ServerError::Store)?;
-
-    Ok(())
+    server.stop().await
 }

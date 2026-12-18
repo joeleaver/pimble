@@ -190,7 +190,7 @@ fn file_entries(store: AppStore) -> Vec<MenuEntry> {
         entries.push(MenuEntry::Separator);
         entries.push(MenuEntry::item("Close Store", "", move || {
             if let Some((store_id, _)) = store.selected_store_and_node() {
-                store.send(crate::protocol::BackendCommand::CloseStore { store_id });
+                crate::unsaved::close(store, store_id);
             }
         }));
         entries.push(MenuEntry::Separator);

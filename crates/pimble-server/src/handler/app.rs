@@ -91,6 +91,13 @@ impl RpcHandler {
         if !self.hands_over {
             return Err(pimble_rpc::forbidden_error("This server does not hand over; it is not this computer's own Pimble server."));
         }
+        // A server that cannot write what it holds keeps it, and its port:
+        // a newer one would open the files without those changes. The caller
+        // tells its person, who can free the files or quit this one.
+        let unsaved = self.store_manager.write().await.flush_all().await;
+        if !unsaved.is_empty() {
+            return Err(pimble_rpc::unsaved_changes_error(unsaved, "The Pimble that has it open keeps those changes while it runs."));
+        }
         let Some(handle) = self.hand_over.lock().unwrap().take() else {
             return Ok(EmptyResponse {});
         };
@@ -111,9 +118,6 @@ impl RpcHandler {
             handler.stop_flush_retries();
             handler.stop_links().await;
             handler.relay().stop().await;
-            if let Err(e) = handler.store_manager.write().await.flush_all().await {
-                tracing::warn!("Handing over: a document could not be written: {}", e);
-            }
             // Every store closed and every index let go before the port is
             // free: the newer server opens the same stores the moment it can
             // bind (docs/STARTUP_CONTRACT.md "Hand-over releases everything").

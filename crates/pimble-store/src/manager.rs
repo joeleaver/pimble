@@ -23,6 +23,7 @@ mod format;
 mod mounts;
 mod nodes;
 mod placement;
+mod saving;
 #[cfg(test)]
 mod tests;
 mod vault;
@@ -384,20 +385,6 @@ impl StoreManager {
         std::mem::take(&mut self.newly_opened)
     }
 
-    /// Close a store, `Plain` or `Vault`.
-    pub async fn close_store(&mut self, store_id: StoreId) -> Result<()> {
-        if let Some(mut store) = self.local_stores.remove(&store_id) {
-            store.flush().await?;
-            info!("Closed store {}", store_id);
-        } else if self.vault_stores.remove(&store_id).is_some() {
-            // A vault store has no in-memory dirty state to flush: every
-            // append/snapshot already wrote to disk synchronously.
-            info!("Closed vault store {}", store_id);
-        }
-        self.newly_opened.retain(|id| *id != store_id);
-        Ok(())
-    }
-
     /// Get store info
     pub fn get_store_info(&self, store_id: StoreId) -> Result<Store> {
         if let Some(store) = self.local_stores.get(&store_id) {
@@ -627,38 +614,6 @@ impl StoreManager {
     /// the `seq` it took as [`StoreManager::write_sync_config`] does.
     pub async fn clear_sync_config(&mut self, store_id: StoreId) -> Result<Option<EntryVersion>> {
         self.local_mut(store_id)?.clear_sync_config().await
-    }
-
-    /// Flush a store to disk
-    pub async fn flush(&mut self, store_id: StoreId) -> Result<()> {
-        self.local_mut(store_id)?.flush().await?;
-        self.trim();
-        Ok(())
-    }
-
-    /// Put documents `ids` of local store `store_id` on the disk now
-    /// (`LocalStore::flush_nodes_durably`).
-    pub async fn flush_nodes_durably(&mut self, store_id: StoreId, ids: &[NodeId]) -> Result<()> {
-        self.local_mut(store_id)?.flush_nodes_durably(ids).await?;
-        self.trim();
-        Ok(())
-    }
-
-    /// The documents of `store_id` no file holds the latest edits of yet
-    /// (`LocalStore::unsaved_nodes`).
-    pub fn unsaved_nodes(&self, store_id: StoreId) -> Result<Vec<NodeId>> {
-        Ok(self.local(store_id)?.unsaved_nodes())
-    }
-
-    /// Flush all stores to disk: every one is tried, and the first error is
-    /// the answer.
-    pub async fn flush_all(&mut self) -> Result<()> {
-        let mut answer = Ok(());
-        for store in self.local_stores.values_mut() {
-            answer = answer.and(store.flush().await);
-        }
-        self.trim();
-        answer
     }
 
     /// Get the root node ID for a store

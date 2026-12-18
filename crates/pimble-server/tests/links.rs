@@ -163,7 +163,7 @@ async fn this_device_opens_a_closed_store_it_knows_and_a_token_holder_does_not()
     let fx = Fixture::new();
     let (a, a_root) = fx.store("A").await;
     let note = fx.node(a, a_root, "Note").await;
-    fx.handler.close_store(&service_extensions(), CloseStoreRequest { store_id: a }).await.unwrap();
+    fx.handler.close_store(&service_extensions(), CloseStoreRequest { store_id: a, force: false }).await.unwrap();
 
     let reader = user(HashMap::from([(a, Grant::whole(Role::Reader))]));
     assert_eq!(fx.resolve_as(&reader, a, note).await, LinkResolution::StoreNotHere { store_id: a, node_id: note });

@@ -14,12 +14,14 @@ mod index_state;
 mod manifest;
 mod out_of_step;
 mod sync_state;
+mod unsaved;
 
 pub use computers::{version_older, OtherComputer};
 pub use index_state::IndexState;
 pub use manifest::{Readable, StoreManifest};
 pub use out_of_step::{waiting_phrase, OutOfStep, OutOfStepKind, WaitingDoc};
 pub use sync_state::{ConflictInfo, SyncState, UpdateBy};
+pub use unsaved::UnsavedStore;
 
 /// Unique identifier for a store
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

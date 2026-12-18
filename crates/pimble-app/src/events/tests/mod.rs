@@ -130,6 +130,7 @@ fn shown(store_id: StoreId, nodes: Vec<Node>, lists: Vec<(NodeId, Vec<Node>)>, g
     BackendEvent::Shown { view: pimble_api::View { store: store_id, nodes, lists, gone } }
 }
 
+mod closing;
 mod column_view;
 mod failures;
 mod first_pull;

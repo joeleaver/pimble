@@ -318,35 +318,27 @@ fn open_window() {
     crate::desktop::bring_to_front(None);
 }
 
-/// "Quit" in the tray and File > Quit: what this device remembers of how
-/// things looked is written, and the app exits, whether the window is shown
-/// or hidden.
+/// "Quit" in the tray and File > Quit: the app exits once its stores are
+/// saved (`crate::leaving`), whether the window is shown or hidden.
 pub fn quit() {
-    // The tray goes to a window waiting for it at once, while this one
-    // writes what it remembers.
-    crate::instance::resign();
-    crate::desktop::remember_views(None);
-    rinch::prelude::exit();
+    crate::leaving::leave(crate::unsaved::Leave::Quit);
 }
 
 /// The window is closing (its close button, or the system's: Alt+F4, the
-/// taskbar). What it does is `on_close`'s; whether the system should go on
-/// closing it is the answer.
-pub fn close_requested() -> bool {
+/// taskbar). What it does is `on_close`'s, and it is done from here: the
+/// window hides, or the app exits once its stores are saved, so the system
+/// never closes the window itself.
+pub fn close_requested() {
     let settings = crate::persistence::load_tray_settings();
-    crate::desktop::remember_views(None);
     match on_close(settings, icon_up()) {
-        OnClose::Quit => {
-            crate::instance::resign();
-            true
-        }
+        OnClose::Quit => quit(),
         OnClose::Hide { tell } => {
+            crate::desktop::remember_views(None);
             hide_current_window();
             if tell {
                 crate::persistence::save_tray_settings(TraySettings { notice_shown: true, ..settings });
                 tell_once();
             }
-            false
         }
     }
 }
