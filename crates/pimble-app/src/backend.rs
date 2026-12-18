@@ -58,7 +58,10 @@ impl BackendHandle {
 static RUNNING: std::sync::Mutex<Option<(Sender<BackendCommand>, Receiver<()>)>> = std::sync::Mutex::new(None);
 
 /// How long the process waits for its server to stop once its window is
-/// gone: longer than a server takes to let its connections go.
+/// gone, all of it: the commands still queued, the stop's first write, its
+/// links, the connections' drain (5 s at most) and its last write. Longer
+/// than a server takes when its files can be written; when one cannot, the
+/// person was asked already, and what the last write would add is lost.
 const FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The window is gone and the process is about to end: the backend does what
